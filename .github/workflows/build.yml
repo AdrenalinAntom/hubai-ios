@@ -1,0 +1,144 @@
+# Hubai iPhone-App (de.huntervsrunner.hubai): Build zu TestFlight.
+# Dieses Repo ist öffentlich und enthält nur den App-Code, keine Zugangsdaten (die liegen als verschlüsselte Secrets).
+# Der Code kommt automatisch aus dem privaten Hubai-Repo (Workflow „Hubai iPhone“ dort). Nicht hier ändern.
+name: Hubai iPhone
+
+on:
+  workflow_dispatch:
+    inputs:
+      bauen:
+        description: 'Bauen und zu TestFlight hochladen (sonst nur Kennung prüfen)'
+        type: boolean
+        default: true
+
+concurrency:
+  group: hubai-ios
+  cancel-in-progress: false
+
+env:
+  JVR_KENNUNG: de.huntervsrunner.hubai
+
+jobs:
+  kennung:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      kommunikation: ${{ steps.app.outputs.kommunikation }}
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      JVR_KENNUNG_NAME: Hubai
+      JVR_APP_NAME: Hubai
+      JVR_SKU: hubai
+      # Vor dem teuren Mac-Bau: ohne angelegte App in App Store Connect abbrechen
+      JVR_MUSS_DA: ${{ inputs.bauen && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: app
+        env:
+          # Push mit Bild je Art (Communication Notifications, Antonius 26.11.)
+          JVR_EXTRA_FAEHIGKEITEN: USERNOTIFICATIONS_COMMUNICATION
+        run: |
+          pip install -q 'pyjwt[crypto]'
+          cd mobile/scripts && python3 bundle_anlegen.py
+      - name: Kennung für die Push-Erweiterung
+        env:
+          JVR_KENNUNG: de.huntervsrunner.hubai.push
+          JVR_KENNUNG_NAME: Hubai Push
+          JVR_OHNE_FAEHIGKEITEN: '1'
+          JVR_MUSS_DA: ''
+          GITHUB_OUTPUT: ''
+        run: cd mobile/scripts && python3 bundle_anlegen.py
+      - name: Kennung für die Widgets
+        env:
+          JVR_KENNUNG: de.huntervsrunner.hubai.widgets
+          JVR_KENNUNG_NAME: Hubai Widgets
+          JVR_OHNE_FAEHIGKEITEN: '1'
+          JVR_MUSS_DA: ''
+          GITHUB_OUTPUT: ''
+        run: cd mobile/scripts && python3 bundle_anlegen.py
+
+  build:
+    needs: kennung
+    if: ${{ inputs.bauen }}
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Neuestes Xcode wählen
+        run: |
+          X=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          echo "Nehme $X"
+          sudo xcode-select -s "$X"
+          xcodebuild -version
+      - name: XcodeGen
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip || true
+          if unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xg" 2>/dev/null; then
+            XG="$RUNNER_TEMP/xg/xcodegen/bin/xcodegen"
+          else
+            brew install xcodegen; XG=xcodegen
+          fi
+          cd ios-hubai && "$XG" generate
+      - name: Bauen und zu TestFlight hochladen
+        working-directory: ios-hubai
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+          KOMMUNIKATION: ${{ needs.kennung.outputs.kommunikation }}
+        run: |
+          KEY="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
+          printf '%s\n' "$ASC_KEY_P8" > "$KEY"
+          AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KEY" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+          # Wie bei der Live-App: Archiv unsigniert bauen, beim Export signiert Apples Cloud-Zertifikat.
+          xcodebuild -project Hubai.xcodeproj -scheme Hubai -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/Hubai.xcarchive" \
+            DEVELOPMENT_TEAM="$TEAM" CURRENT_PROJECT_VERSION="$((GITHUB_RUN_NUMBER + 100))" \
+            CODE_SIGNING_ALLOWED=NO archive | tail -80
+          test ${PIPESTATUS[0]} -eq 0
+          APP_PATH="$RUNNER_TEMP/Hubai.xcarchive/Products/Applications/Hubai.app"
+          for f in "$APP_PATH"/Frameworks/*; do [ -e "$f" ] && codesign --force --sign - "$f"; done
+          # Widgets (HubaiWidgets.appex) vor der App signieren
+          for x in "$APP_PATH"/PlugIns/*.appex; do [ -e "$x" ] && codesign --force --sign - "$x"; done
+          ls "$APP_PATH"/PlugIns || true
+          # Push (aps-environment) muss in der Signatur stehen, sonst signiert der Export ohne Push.
+          # Communication Notifications nur, wenn Apple die Fähigkeit an der Kennung bestätigt hat.
+          if [ "$KOMMUNIKATION" != "1" ]; then
+            echo "Communication Notifications nicht an der Kennung: Push zeigt das Bild als Vorschau"
+            /usr/libexec/PlistBuddy -c 'Delete :com.apple.developer.usernotifications.communication' Hubai/Hubai.entitlements || true
+          fi
+          codesign --force --sign - --entitlements Hubai/Hubai.entitlements "$APP_PATH"
+          cat > "$RUNNER_TEMP/export.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>$TEAM</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Hubai.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/export.plist" -exportPath "$RUNNER_TEMP/export" \
+            "${AUTH[@]}" | tail -60
+          test ${PIPESTATUS[0]} -eq 0
+          rm -f "$KEY"
+
+  # Antonius (Konto-Nutzer) bekommt jeden Build sofort über die interne Gruppe, ohne Apples Beta-Prüfung.
+  intern:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          pip install -q 'pyjwt[crypto]'
+          cd mobile/scripts && python3 testflight_intern.py

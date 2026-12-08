@@ -1,0 +1,103 @@
+# iPhone-App „Hubai“ (Antonius 26.11.): Hülle um die Hubai-Zentrale. Seit 08.12. über https://hubai.berlinhunted.de/z (gekoppeltes Gerät, ohne Tailscale), sonst https://hubai.tail9c36b1.ts.net:8446/z.
+# Dazu nativ: Spracherkennung am iPhone, Face ID + Schlüsselbund fürs Hauptpasswort, Teilen, Datei-Vorschau.
+# Das Xcode-Projekt erzeugt XcodeGen im Workflow .github/workflows/hubai-ios.yml (nichts Generiertes im Repo).
+name: Hubai
+options:
+  bundleIdPrefix: de.huntervsrunner
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  # Deutsch als Grundsprache: Siri-Sätze („Hey Siri, Hubai“) und System-Texte auf Deutsch
+  developmentLanguage: de
+settings:
+  base:
+    MARKETING_VERSION: "1.1"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+targets:
+  Hubai:
+    type: application
+    platform: iOS
+    sources: [Hubai, Gemeinsam]
+    dependencies:
+      - target: HubaiWidgets
+      - target: HubaiPush
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: de.huntervsrunner.hubai
+        PRODUCT_NAME: Hubai
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: Hubai/Hubai.entitlements
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) HUBAI_APP"
+    info:
+      path: Hubai/Info.plist
+      properties:
+        CFBundleDisplayName: Hubai
+        CFBundleURLTypes:
+          - CFBundleURLName: de.huntervsrunner.hubai
+            CFBundleURLSchemes: [hubai]
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        LSRequiresIPhoneOS: true
+        UILaunchScreen:
+          UIColorName: Hintergrund
+        UIBackgroundModes: [remote-notification, location]
+        NSUserActivityTypes: [INSendMessageIntent]
+        UIStatusBarStyle: UIStatusBarStyleLightContent
+        UIViewControllerBasedStatusBarAppearance: true
+        UIUserInterfaceStyle: Dark
+        WKAppBoundDomains: [hubai.tail9c36b1.ts.net, hubai.berlinhunted.de]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        NSMicrophoneUsageDescription: Hubai hört zu, solange du den Sprechen-Knopf hältst, und schickt deine Worte als Text an Claude.
+        NSSpeechRecognitionUsageDescription: Deine Sprache wird auf dem iPhone in Text umgewandelt, damit du mit Claude sprechen kannst.
+        NSLocationWhenInUseUsageDescription: Hubai merkt sich, wo dein Zuhause ist.
+        NSLocationAlwaysAndWhenInUseUsageDescription: Hubai merkt sich sparsam, wo du warst (nur bei deutlichen Ortswechseln), und schaltet beim Kommen und Gehen Heizung, Licht oder Sauger so, wie du es eingestellt hast. Die Daten bleiben auf deinem Server hubai.
+        NSFaceIDUsageDescription: Mit Face ID öffnest du deinen Tresor, ohne jedes Mal das Hauptpasswort einzutippen.
+        NSCameraUsageDescription: Mit der Kamera scannst du Briefe und Dokumente direkt in deine Ablage.
+        NSPhotoLibraryUsageDescription: Fotos aus deiner Mediathek kannst du in deine Ablage hochladen.
+        NSPhotoLibraryAddUsageDescription: Geteilte Bilder kannst du in deinen Fotos sichern.
+  # Widgets, Sperrbildschirm und Kontrollzentrum (Antonius 26.11.); einstellbar über App Intents, Daten von /z/widget
+  HubaiWidgets:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources: [HubaiWidgets, Gemeinsam]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: de.huntervsrunner.hubai.widgets
+        PRODUCT_NAME: HubaiWidgets
+        CODE_SIGN_STYLE: Automatic
+        SKIP_INSTALL: YES
+    info:
+      path: HubaiWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: Hubai
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+  # Push mit Bild je Art (Antonius 26.11.): Notification Service Extension, Communication Notifications
+  HubaiPush:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources: [HubaiPush]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: de.huntervsrunner.hubai.push
+        PRODUCT_NAME: HubaiPush
+        CODE_SIGN_STYLE: Automatic
+        SKIP_INSTALL: YES
+    info:
+      path: HubaiPush/Info.plist
+      properties:
+        CFBundleDisplayName: Hubai
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService

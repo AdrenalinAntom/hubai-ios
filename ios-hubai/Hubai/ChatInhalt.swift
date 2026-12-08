@@ -1,0 +1,1208 @@
+// Hubai-Chat wie die Claude-App (Antonius 03.12.: „ich will da keinen Link haben … gedrückt halten … Link kopieren …
+// immer geordnet, ganz übersichtlich … wirklich ganz schön“). Entwürfe C1–C5 und H5 in /mnt/project-files/chat-entwurf/.
+// Hier: Antwort in Blöcke zerlegen (Markdown + Karten [[art:wert]]) und nativ zeichnen, Bilder mit Menü und Vollbild, Vorlesen.
+import UIKit
+import SwiftUI
+import AVFoundation
+import LinkPresentation
+import Photos
+
+// MARK: - Stil (Farben des gewählten Hubai-Stils, kommen von der Seite)
+
+struct ChatStil {
+    var akzent: Color
+    var bg: Color
+    var fl: Color
+    var fl2: Color
+    var rand: Color
+    var text: Color
+    var leise: Color
+    var hell: Bool
+
+    static func aus(_ d: [String: Any], akzent: UIColor, hintergrund: UIColor, hell: Bool) -> ChatStil {
+        func f(_ k: String, _ alt: UIColor) -> Color { Color(uiColor: UIColor(hubaiHex: d[k] as? String) ?? alt) }
+        return ChatStil(
+            akzent: Color(uiColor: akzent),
+            bg: Color(uiColor: hintergrund),
+            fl: f("fl", hell ? .white : UIColor(hubaiHex: "#161A22")!),
+            fl2: f("fl2", hell ? UIColor(hubaiHex: "#EEF0F4")! : UIColor(hubaiHex: "#1F242E")!),
+            rand: f("rand", hell ? UIColor(hubaiHex: "#E3E6EC")! : UIColor(hubaiHex: "#262C38")!),
+            text: f("text", hell ? UIColor(hubaiHex: "#11141B")! : UIColor(hubaiHex: "#F2F4F8")!),
+            leise: f("leise", hell ? UIColor(hubaiHex: "#646C7C")! : UIColor(hubaiHex: "#9AA3B2")!),
+            hell: hell)
+    }
+}
+
+// MARK: - Was der Chat-Bildschirm für die Karten tun kann
+
+struct ChatAktionen {
+    var oeffnen: (URL) -> Void = { _ in }                 // Datei groß ansehen (QuickLook)
+    var teilen: (URL, String?) -> Void = { _, _ in }      // Datei laden und Teilen-Menü
+    var gehe: ([String: Any]) -> Void = { _ in }          // Seite der App öffnen (Dateien, Vorgänge …)
+    var web: (URL) -> Void = { _ in }                     // Webseite in der App öffnen
+    var senden: (String) -> Void = { _ in }               // Antwort auf eine Frage-Karte
+    var fragen: (String) -> Void = { _ in }               // Datei an die nächste Nachricht hängen
+    var vollbild: ([String], Int) -> Void = { _, _ in }   // Bilder im Vollbild
+    var melden: (String) -> Void = { _ in }               // kurzer Hinweis oben („Gesichert“)
+}
+
+// MARK: - Blöcke
+
+enum ChatBlock: Identifiable {
+    case absatz(String)
+    case ueberschrift(Int, String)
+    case liste([(String, Int)], Bool)          // (Text, Ebene), nummeriert?
+    case tabelle([String], [[String]])
+    case code(String, String)
+    case zitat(String)
+    case linie
+    case link(URL, String?)
+    case bilder([String])
+    case datei(String)
+    case karte(String, String)                  // ordner, vorgang, passwort, angebot, kauf, balken, quellen
+    case frage(String, String, Int)             // art (frage|zahlung), wert, Nummer
+
+    var id: String {
+        switch self {
+        case .absatz(let t): return "a" + String(t.hashValue)
+        case .ueberschrift(let n, let t): return "u\(n)" + t
+        case .liste(let l, _): return "l" + l.map(\.0).joined(separator: "|")
+        case .tabelle(let k, let r): return "t" + k.joined() + "\(r.count)"
+        case .code(let s, let t): return "c" + s + String(t.hashValue)
+        case .zitat(let t): return "z" + t
+        case .linie: return "-" + UUID().uuidString
+        case .link(let u, _): return "w" + u.absoluteString
+        case .bilder(let l): return "b" + l.joined(separator: "|")
+        case .datei(let p): return "d" + p
+        case .karte(let a, let w): return "k" + a + w
+        case .frage(let a, let w, let n): return "f\(n)" + a + w
+        }
+    }
+}
+
+enum ChatParser {
+    static let karten = try! NSRegularExpression(pattern: "\\[\\[([a-z]+):([^\\]\\n]*)\\]\\]", options: [])
+    static let bildEndung: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic"]
+    static let videoEndung: Set<String> = ["mp4", "mov", "m4v"]
+
+    static func istBild(_ p: String) -> Bool { bildEndung.contains((p as NSString).pathExtension.lowercased()) }
+    static func istVideo(_ p: String) -> Bool { videoEndung.contains((p as NSString).pathExtension.lowercased()) }
+
+    /// Vorschläge ([[vorschlaege:A|B]]) stehen über der Eingabe, nicht in der Antwort
+    static func vorschlaege(_ t: String) -> [String] {
+        let ns = t as NSString
+        for m in karten.matches(in: t, range: NSRange(location: 0, length: ns.length)) where ns.substring(with: m.range(at: 1)) == "vorschlaege" {
+            return ns.substring(with: m.range(at: 2)).split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.prefix(4).map { $0 }
+        }
+        return []
+    }
+
+    /// Reiner Text zum Kopieren und Vorlesen (ohne Karten und Markdown-Zeichen)
+    static func klartext(_ t: String) -> String {
+        let ns = t as NSString
+        var s = karten.stringByReplacingMatches(in: t, range: NSRange(location: 0, length: ns.length), withTemplate: "")
+        s = s.replacingOccurrences(of: "\\[([^\\]]+)\\]\\([^)]+\\)", with: "$1", options: .regularExpression)
+        s = s.replacingOccurrences(of: "(?m)^#{1,6}\\s*", with: "", options: .regularExpression)
+        s = s.replacingOccurrences(of: "(?m)^\\s*\\|?\\s*:?-{2,}.*$", with: "", options: .regularExpression)
+        s = s.replacingOccurrences(of: "(?m)^>\\s?", with: "", options: .regularExpression)
+        s = s.replacingOccurrences(of: "```[a-zA-Z]*", with: "", options: .regularExpression)
+        for z in ["**", "__", "`"] { s = s.replacingOccurrences(of: z, with: "") }
+        s = s.replacingOccurrences(of: "|", with: " ")
+        s = s.replacingOccurrences(of: "\\n{3,}", with: "\n\n", options: .regularExpression)
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func bloecke(_ roh: String, live: Bool = false) -> [ChatBlock] {
+        var t = roh
+        // Während Hubai schreibt: halbe Karte am Ende noch nicht zeigen
+        if live, let r = t.range(of: "\\[\\[[^\\]]*$", options: .regularExpression) { t.removeSubrange(r) }
+        let ns = t as NSString
+        var aus: [ChatBlock] = []
+        var pos = 0
+        var frageNr = 0
+        func bilderDazu(_ p: String) {
+            if case .bilder(let l)? = aus.last { aus[aus.count - 1] = .bilder(l + [p]) } else { aus.append(.bilder([p])) }
+        }
+        for m in karten.matches(in: t, range: NSRange(location: 0, length: ns.length)) {
+            let vorher = ns.substring(with: NSRange(location: pos, length: m.range.location - pos))
+            let tb = text(vorher)
+            // Zwischen zwei Bildern nur Leerraum: zusammen als Galerie
+            if !tb.isEmpty { aus += tb }
+            pos = m.range.location + m.range.length
+            let art = ns.substring(with: m.range(at: 1))
+            let wert = ns.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespaces)
+            switch art {
+            case "datei", "bild": if istBild(wert) { bilderDazu(wert) } else { aus.append(.datei(wert)) }
+            case "frage", "zahlung": aus.append(.frage(art, wert, frageNr)); frageNr += 1
+            case "vorschlaege": break
+            default: aus.append(.karte(art, wert))
+            }
+        }
+        aus += text(ns.substring(from: pos))
+        return aus
+    }
+
+    // Markdown-Text (ohne Karten) → Blöcke
+    static func text(_ s: String) -> [ChatBlock] {
+        var aus: [ChatBlock] = []
+        let zeilen = s.components(separatedBy: "\n")
+        var absatz: [String] = []
+        var liste: [(String, Int)] = []
+        var nummeriert = false
+        var zitat: [String] = []
+        func schliessen() {
+            let a = absatz.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !a.isEmpty { aus.append(.absatz(a)) }
+            absatz = []
+            if !liste.isEmpty { aus.append(.liste(liste, nummeriert)); liste = [] }
+            if !zitat.isEmpty { aus.append(.zitat(zitat.joined(separator: "\n"))); zitat = [] }
+        }
+        var i = 0
+        while i < zeilen.count {
+            let z = zeilen[i]
+            let k = z.trimmingCharacters(in: .whitespaces)
+            // Codeblock
+            if k.hasPrefix("```") {
+                schliessen()
+                let sprache = String(k.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                var code: [String] = []
+                i += 1
+                while i < zeilen.count, !zeilen[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") { code.append(zeilen[i]); i += 1 }
+                aus.append(.code(sprache, code.joined(separator: "\n")))
+                i += 1
+                continue
+            }
+            // Tabelle
+            if k.hasPrefix("|"), k.hasSuffix("|"), i + 1 < zeilen.count, zeilen[i + 1].range(of: "^\\s*\\|?\\s*:?-{2,}", options: .regularExpression) != nil {
+                schliessen()
+                let zellen: (String) -> [String] = { r in
+                    var x = r.trimmingCharacters(in: .whitespaces)
+                    if x.hasPrefix("|") { x.removeFirst() }
+                    if x.hasSuffix("|") { x.removeLast() }
+                    return x.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+                }
+                let kopf = zellen(z)
+                var rumpf: [[String]] = []
+                i += 2
+                while i < zeilen.count {
+                    let r = zeilen[i].trimmingCharacters(in: .whitespaces)
+                    guard r.hasPrefix("|") else { break }
+                    rumpf.append(zellen(r)); i += 1
+                }
+                aus.append(.tabelle(kopf, rumpf))
+                continue
+            }
+            if k.isEmpty { schliessen(); i += 1; continue }
+            if let m = k.range(of: "^#{1,4}\\s+", options: .regularExpression) {
+                schliessen()
+                aus.append(.ueberschrift(k[m].filter { $0 == "#" }.count, String(k[m.upperBound...])))
+                i += 1; continue
+            }
+            if k.range(of: "^(-{3,}|\\*{3,}|_{3,})$", options: .regularExpression) != nil { schliessen(); aus.append(.linie); i += 1; continue }
+            if k.hasPrefix(">") {
+                if !absatz.isEmpty || !liste.isEmpty { let z2 = zitat; zitat = []; schliessen(); zitat = z2 }
+                zitat.append(String(k.dropFirst()).trimmingCharacters(in: .whitespaces)); i += 1; continue
+            }
+            let einzug = z.prefix { $0 == " " }.count / 2
+            if let m = k.range(of: "^[-*•]\\s+", options: .regularExpression) {
+                if !absatz.isEmpty || !zitat.isEmpty || (nummeriert && !liste.isEmpty) { schliessen() }
+                nummeriert = false
+                liste.append((String(k[m.upperBound...]), min(einzug, 2))); i += 1; continue
+            }
+            if let m = k.range(of: "^\\d{1,3}[.)]\\s+", options: .regularExpression) {
+                if !absatz.isEmpty || !zitat.isEmpty || (!nummeriert && !liste.isEmpty) { schliessen() }
+                nummeriert = true
+                liste.append((String(k[k.startIndex..<m.upperBound]).trimmingCharacters(in: .whitespaces) + " " + String(k[m.upperBound...]), min(einzug, 2))); i += 1; continue
+            }
+            // Link allein in einer Zeile → Vorschaukarte
+            if let l = alleinLink(k) { schliessen(); aus.append(.link(l.0, l.1)); i += 1; continue }
+            if !liste.isEmpty && einzug > 0, let letzt = liste.last { liste[liste.count - 1] = (letzt.0 + " " + k, letzt.1); i += 1; continue }
+            if !liste.isEmpty || !zitat.isEmpty { schliessen() }
+            absatz.append(z)
+            i += 1
+        }
+        schliessen()
+        return aus
+    }
+
+    static func alleinLink(_ k: String) -> (URL, String?)? {
+        if k.range(of: "^https?://\\S+$", options: .regularExpression) != nil, let u = URL(string: k) { return (u, nil) }
+        if let r = k.range(of: "^\\[([^\\]]+)\\]\\((https?://[^)\\s]+)\\)$", options: .regularExpression) {
+            let inner = String(k[r]).dropFirst()
+            guard let zu = inner.firstIndex(of: "]") else { return nil }
+            let titel = String(inner[inner.startIndex..<zu])
+            let url = String(inner[inner.index(zu, offsetBy: 2)...].dropLast())
+            if let u = URL(string: url) { return (u, titel) }
+        }
+        return nil
+    }
+
+    static let nackteURL = try! NSRegularExpression(pattern: "(?<![\\(<\\[\"])(https?://[^\\s)\\]>]+)", options: [])
+    /// Fließtext: Markdown fett/kursiv/Code/Links; nackte Adressen werden zum kurzen Namen (Antonius: „ich will da keinen Link haben“)
+    static func inline(_ t: String) -> AttributedString {
+        let ns = t as NSString
+        var s = t
+        var ersatz: [(NSRange, String)] = []
+        for m in nackteURL.matches(in: t, range: NSRange(location: 0, length: ns.length)) {
+            var u = ns.substring(with: m.range(at: 1))
+            while let l = u.last, ".,;:!?".contains(l) { u.removeLast() }
+            let host = URL(string: u)?.host?.replacingOccurrences(of: "www.", with: "") ?? u
+            ersatz.append((NSRange(location: m.range(at: 1).location, length: (u as NSString).length), "[\(host)](\(u))"))
+        }
+        for (r, x) in ersatz.reversed() { s = (s as NSString).replacingCharacters(in: r, with: x) }
+        if let a = try? AttributedString(markdown: s, options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)) { return a }
+        return AttributedString(s)
+    }
+
+    /// Zahl aus „39,99 €“, „1.250“ …
+    static func zahl(_ s: String) -> Double? {
+        let x = s.replacingOccurrences(of: ".", with: "").replacingOccurrences(of: ",", with: ".")
+        guard let r = x.range(of: "-?\\d+(\\.\\d+)?", options: .regularExpression) else { return nil }
+        return Double(x[r])
+    }
+}
+
+// MARK: - Bilder laden (mit Zwischenspeicher)
+
+final class BildLader {
+    static let shared = BildLader()
+    private let cache = NSCache<NSURL, UIImage>()
+    private var laufend: [URL: [(UIImage?) -> Void]] = [:]
+    init() { cache.totalCostLimit = 120 * 1024 * 1024 }
+
+    func sofort(_ u: URL) -> UIImage? { cache.object(forKey: u as NSURL) }
+
+    func laden(_ u: URL, fertig: @escaping (UIImage?) -> Void) {
+        if let b = cache.object(forKey: u as NSURL) { return fertig(b) }
+        DispatchQueue.main.async {
+            if self.laufend[u] != nil { self.laufend[u]!.append(fertig); return }
+            self.laufend[u] = [fertig]
+            var r = URLRequest(url: u, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 60)
+            r.setValue("1", forHTTPHeaderField: "x-zentrale")
+            URLSession.shared.dataTask(with: r) { d, _, _ in
+                var bild: UIImage? = nil
+                if let d = d, let b = UIImage(data: d) {
+                    // groß genug fürs Vollbild, aber nicht riesig im Speicher
+                    bild = b.preparingThumbnail(of: BildLader.zielGroesse(b.size)) ?? b
+                    self.cache.setObject(bild!, forKey: u as NSURL, cost: Int(bild!.size.width * bild!.size.height * 4))
+                }
+                DispatchQueue.main.async {
+                    let l = self.laufend.removeValue(forKey: u) ?? []
+                    for f in l { f(bild) }
+                }
+            }.resume()
+        }
+    }
+    static func zielGroesse(_ s: CGSize) -> CGSize {
+        let maxSeite: CGFloat = 2200
+        let f = min(1, maxSeite / max(s.width, s.height, 1))
+        return CGSize(width: s.width * f, height: s.height * f)
+    }
+
+    /// Rohdaten (zum Sichern in Fotos, Kopieren)
+    static func daten(_ u: URL) async -> Data? {
+        var r = URLRequest(url: u, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 60)
+        r.setValue("1", forHTTPHeaderField: "x-zentrale")
+        return try? await URLSession.shared.data(for: r).0
+    }
+}
+
+struct HubaiBild: View {
+    let pfad: String
+    var fuellen = false
+    @State private var bild: UIImage?
+    @State private var fehler = false
+
+    var body: some View {
+        let u = HubaiAPI.dateiURL(pfad)
+        Group {
+            if let b = bild ?? BildLader.shared.sofort(u) {
+                if fuellen { Image(uiImage: b).resizable().scaledToFill() } else { Image(uiImage: b).resizable().aspectRatio(b.size, contentMode: .fit) }
+            } else {
+                ZStack {
+                    Rectangle().fill(Color(uiColor: .tertiarySystemFill))
+                    if fehler { Image(systemName: "photo").font(.title).foregroundColor(.secondary) } else { ProgressView() }
+                }
+                .aspectRatio(fuellen ? nil : 16 / 9, contentMode: .fit)
+            }
+        }
+        .onAppear {
+            guard bild == nil else { return }
+            BildLader.shared.laden(u) { b in if let b = b { withAnimation(.easeOut(duration: 0.2)) { bild = b } } else { fehler = true } }
+        }
+    }
+}
+
+// MARK: - Antwort zeichnen
+
+struct AntwortInhalt: View {
+    let text: String
+    let stil: ChatStil
+    let aktionen: ChatAktionen
+    var antwort: String? = nil     // nächste eigene Nachricht (dann sind Fragen beantwortet)
+    var live = false
+    var nachrichtID = ""
+
+    var body: some View {
+        let bl = ChatParser.bloecke(text, live: live)
+        let fragen = bl.filter { if case .frage = $0 { return true } else { return false } }.count
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(bl.enumerated()), id: \.offset) { _, b in block(b, fragen: fragen) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .environment(\.openURL, OpenURLAction { u in
+            if u.scheme == "http" || u.scheme == "https" { aktionen.web(u); return .handled }
+            return .systemAction
+        })
+    }
+
+    @ViewBuilder private func block(_ b: ChatBlock, fragen: Int) -> some View {
+        switch b {
+        case .absatz(let t):
+            Text(ChatParser.inline(t)).font(.body).foregroundColor(stil.text).tint(stil.akzent).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+        case .ueberschrift(let n, let t):
+            Text(ChatParser.inline(t)).font(n <= 2 ? .title3.weight(.bold) : .headline).foregroundColor(stil.text).padding(.top, 4)
+        case .liste(let l, let nr):
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(Array(l.enumerated()), id: \.offset) { _, e in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        if nr, let r = e.0.range(of: "^\\S+", options: .regularExpression) {
+                            Text(String(e.0[r])).font(.body.weight(.semibold).monospacedDigit()).foregroundColor(stil.leise).frame(minWidth: 18, alignment: .trailing)
+                            Text(ChatParser.inline(String(e.0[r.upperBound...]).trimmingCharacters(in: .whitespaces))).foregroundColor(stil.text).tint(stil.akzent).fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Circle().fill(e.1 == 0 ? stil.akzent : stil.leise).frame(width: 6, height: 6).offset(y: -3)
+                            Text(ChatParser.inline(e.0)).foregroundColor(stil.text).tint(stil.akzent).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(.leading, CGFloat(e.1) * 18)
+                }
+            }
+        case .tabelle(let k, let r): TabelleAnsicht(kopf: k, zeilen: r, stil: stil)
+        case .code(let s, let t): CodeAnsicht(sprache: s, code: t, stil: stil, melden: aktionen.melden)
+        case .zitat(let t):
+            HStack(spacing: 10) {
+                RoundedRectangle(cornerRadius: 2).fill(stil.akzent.opacity(0.8)).frame(width: 3)
+                Text(ChatParser.inline(t)).foregroundColor(stil.text.opacity(0.88)).tint(stil.akzent).fixedSize(horizontal: false, vertical: true)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        case .linie: Rectangle().fill(stil.rand).frame(height: 1).padding(.vertical, 4)
+        case .link(let u, let t): LinkKarte(url: u, titel: t, stil: stil, aktionen: aktionen)
+        case .bilder(let l): BilderAnsicht(pfade: l, stil: stil, aktionen: aktionen)
+        case .datei(let p): DateiKarte(pfad: p, stil: stil, aktionen: aktionen)
+        case .karte(let a, let w): KartenAnsicht(art: a, wert: w, stil: stil, aktionen: aktionen)
+        case .frage(let a, let w, let n): FrageKarte(art: a, wert: w, nr: n, anzahl: fragen, antwort: antwort, stil: stil, aktionen: aktionen, nachrichtID: nachrichtID)
+        }
+    }
+}
+
+// MARK: Tabelle
+
+struct TabelleAnsicht: View {
+    let kopf: [String]
+    let zeilen: [[String]]
+    let stil: ChatStil
+
+    var body: some View {
+        let zahl = kopf.indices.map { i in !zeilen.isEmpty && zeilen.allSatisfy { r in i >= r.count || r[i].isEmpty || r[i].range(of: "^[-+]?[\\d.,]+\\s*(€|%|[A-Za-z/]{0,8})?\\**$", options: .regularExpression) != nil || r[i].range(of: "^\\*\\*[-+]?[\\d.,]+", options: .regularExpression) != nil } }
+        ScrollView(.horizontal, showsIndicators: false) {
+            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+                GridRow {
+                    ForEach(kopf.indices, id: \.self) { i in
+                        Text(ChatParser.inline(kopf[i])).font(.caption.weight(.semibold)).foregroundColor(stil.leise)
+                            .frame(maxWidth: .infinity, alignment: zahl[i] ? .trailing : .leading)
+                            .padding(.horizontal, 10).padding(.vertical, 8)
+                            .frame(maxHeight: .infinity)
+                            .background(stil.fl2)
+                    }
+                }
+                ForEach(zeilen.indices, id: \.self) { j in
+                    GridRow {
+                        ForEach(kopf.indices, id: \.self) { i in
+                            zelle(zeilen[j], i, rechts: zahl[i])
+                        }
+                    }
+                }
+            }
+            .frame(minWidth: UIScreen.main.bounds.width - 32)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
+    }
+}
+
+extension TabelleAnsicht {
+    func zelle(_ r: [String], _ i: Int, rechts: Bool) -> some View {
+        let best = r.contains { $0.hasPrefix("**") }
+        return Text(ChatParser.inline(i < r.count ? r[i] : "")).font(.subheadline).foregroundColor(stil.text)
+            .frame(maxWidth: 220, alignment: rechts ? .trailing : .leading)
+            .frame(maxWidth: .infinity, alignment: rechts ? .trailing : .leading)
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .frame(maxHeight: .infinity)
+            .background(best ? Color.green.opacity(stil.hell ? 0.10 : 0.09) : Color.clear)
+            .overlay(Rectangle().fill(stil.rand).frame(height: 0.5), alignment: .top)
+    }
+}
+
+// MARK: Code
+
+struct CodeAnsicht: View {
+    let sprache: String
+    let code: String
+    let stil: ChatStil
+    let melden: (String) -> Void
+    @State private var kopiert = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(sprache.isEmpty ? "Code" : sprache).font(.caption).foregroundColor(stil.leise)
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = code
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    withAnimation { kopiert = true }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { withAnimation { kopiert = false } }
+                } label: {
+                    Label(kopiert ? "Kopiert" : "Kopieren", systemImage: kopiert ? "checkmark" : "doc.on.doc").font(.caption.weight(.medium)).foregroundColor(kopiert ? .green : stil.leise)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .background(stil.fl2)
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(code).font(.system(.footnote, design: .monospaced)).foregroundColor(stil.text).textSelection(.enabled)
+                    .padding(12).fixedSize(horizontal: true, vertical: true)
+            }
+        }
+        .background(stil.hell ? Color(uiColor: .secondarySystemBackground) : Color.black.opacity(0.35))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
+    }
+}
+
+// MARK: Bilder (C1–C3)
+
+struct BilderAnsicht: View {
+    let pfade: [String]
+    let stil: ChatStil
+    let aktionen: ChatAktionen
+
+    var body: some View {
+        if pfade.count <= 3 {
+            VStack(spacing: 8) {
+                ForEach(Array(pfade.enumerated()), id: \.offset) { i, p in
+                    einzeln(p, i, fuellen: false).frame(maxHeight: 460)
+                }
+            }
+        } else {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                ForEach(Array(pfade.enumerated()), id: \.offset) { i, p in
+                    Color.clear.aspectRatio(1, contentMode: .fit).overlay(einzeln(p, i, fuellen: true))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+            }
+        }
+    }
+
+    private func einzeln(_ p: String, _ i: Int, fuellen: Bool) -> some View {
+        HubaiBild(pfad: p, fuellen: fuellen)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .onTapGesture { UIImpactFeedbackGenerator(style: .light).impactOccurred(); aktionen.vollbild(pfade, i) }
+            .contextMenu { BildMenue(pfad: p, aktionen: aktionen) } preview: {
+                HubaiBild(pfad: p).frame(width: UIScreen.main.bounds.width - 32)
+            }
+    }
+}
+
+/// Menü beim langen Drücken auf ein Bild (Entwurf C2)
+struct BildMenue: View {
+    let pfad: String
+    let aktionen: ChatAktionen
+    var body: some View {
+        let u = HubaiAPI.dateiURL(pfad)
+        Button { aktionen.teilen(u, (pfad as NSString).lastPathComponent) } label: { Label("Teilen …", systemImage: "square.and.arrow.up") }
+        Button { Task { await DateiHelfer.inFotos(u, melden: aktionen.melden) } } label: { Label("In Fotos sichern", systemImage: "square.and.arrow.down") }
+        Button {
+            BildLader.shared.laden(u) { b in if let b = b { UIPasteboard.general.image = b; aktionen.melden("Bild kopiert") } }
+        } label: { Label("Bild kopieren", systemImage: "doc.on.doc") }
+        Button { UIPasteboard.general.url = u; aktionen.melden("Link kopiert") } label: { Label("Link kopieren", systemImage: "link") }
+        Divider()
+        Button { aktionen.gehe(["b": "dateien", "ordner": (pfad as NSString).deletingLastPathComponent]) } label: { Label("Im Ordner zeigen", systemImage: "folder") }
+        Button { aktionen.fragen(pfad) } label: { Label("Hubai dazu fragen", systemImage: "bubble.left") }
+    }
+}
+
+enum DateiHelfer {
+    @MainActor
+    static func inFotos(_ u: URL, melden: @escaping (String) -> Void) async {
+        guard let d = await BildLader.daten(u) else { return melden("Laden ging nicht") }
+        let st = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard st == .authorized || st == .limited else { return melden("Fotos-Zugriff ist aus (Einstellungen → Hubai)") }
+        let video = ChatParser.istVideo(u.path)
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                let r = PHAssetCreationRequest.forAsset()
+                r.addResource(with: video ? .video : .photo, data: d, options: nil)
+            }
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            melden("In Fotos gesichert")
+        } catch {
+            melden("Sichern ging nicht")
+        }
+    }
+
+    static func symbol(_ p: String) -> (String, Color) {
+        switch (p as NSString).pathExtension.lowercased() {
+        case "pdf": return ("doc.richtext.fill", Color(red: 1, green: 0.42, blue: 0.42))
+        case "doc", "docx", "pages", "rtf", "txt", "md": return ("doc.text.fill", Color(red: 0.3, green: 0.55, blue: 1))
+        case "xls", "xlsx", "numbers", "csv": return ("tablecells.fill", Color(red: 0.24, green: 0.84, blue: 0.55))
+        case "ppt", "pptx", "key": return ("rectangle.on.rectangle.angled.fill", Color(red: 0.96, green: 0.65, blue: 0.14))
+        case "zip", "rar", "7z": return ("doc.zipper", Color.gray)
+        case "mp3", "m4a", "wav", "aac": return ("waveform", Color(red: 0.96, green: 0.65, blue: 0.14))
+        case "mp4", "mov", "m4v": return ("film.fill", Color(red: 0.72, green: 0.58, blue: 1))
+        default: return ("doc.fill", Color(red: 0.6, green: 0.64, blue: 0.7))
+        }
+    }
+
+    private static var groessen: [String: String] = [:]
+    /// „PDF · 240 KB“
+    static func info(_ p: String) async -> String {
+        let art = (p as NSString).pathExtension.uppercased()
+        if let g = DateiHelfer.groessen[p] { return g }
+        var r = URLRequest(url: HubaiAPI.dateiURL(p), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        r.httpMethod = "HEAD"
+        r.setValue("1", forHTTPHeaderField: "x-zentrale")
+        var s = art
+        if let erg = try? await URLSession.shared.data(for: r), let h = erg.1 as? HTTPURLResponse, h.expectedContentLength > 0 {
+            s = art + " · " + ByteCountFormatter.string(fromByteCount: h.expectedContentLength, countStyle: .file)
+        }
+        await MainActor.run { DateiHelfer.groessen[p] = s }
+        return s
+    }
+}
+
+// MARK: Datei-Karte (C5)
+
+struct DateiKarte: View {
+    let pfad: String
+    let stil: ChatStil
+    let aktionen: ChatAktionen
+    @State private var info = ""
+
+    var body: some View {
+        let u = HubaiAPI.dateiURL(pfad)
+        let sf = DateiHelfer.symbol(pfad)
+        let name = ((pfad as NSString).lastPathComponent as NSString).deletingPathExtension
+        Button { aktionen.oeffnen(u) } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous).fill(sf.1.opacity(0.16))
+                    Image(systemName: sf.0).font(.system(size: 20, weight: .semibold)).foregroundColor(sf.1)
+                }
+                .frame(width: 42, height: 48)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name).font(.subheadline.weight(.semibold)).foregroundColor(stil.text).lineLimit(2).multilineTextAlignment(.leading)
+                    Text(info.isEmpty ? (pfad as NSString).pathExtension.uppercased() : info).font(.caption).foregroundColor(stil.leise)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundColor(stil.leise.opacity(0.7))
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(stil.fl))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button { aktionen.oeffnen(u) } label: { Label("Öffnen", systemImage: "eye") }
+            Button { aktionen.teilen(u, (pfad as NSString).lastPathComponent) } label: { Label("Teilen …", systemImage: "square.and.arrow.up") }
+            Button { UIPasteboard.general.url = u; aktionen.melden("Link kopiert") } label: { Label("Link kopieren", systemImage: "link") }
+            Divider()
+            Button { aktionen.gehe(["b": "dateien", "ordner": (pfad as NSString).deletingLastPathComponent]) } label: { Label("Im Ordner zeigen", systemImage: "folder") }
+            Button { aktionen.fragen(pfad) } label: { Label("Hubai dazu fragen", systemImage: "bubble.left") }
+        }
+        .task { info = await DateiHelfer.info(pfad) }
+    }
+}
+
+// MARK: Link-Vorschau (C5)
+
+final class LinkVorschau {
+    static let shared = LinkVorschau()
+    private var fertig: [URL: (String?, UIImage?)] = [:]
+    @MainActor
+    func holen(_ u: URL) async -> (String?, UIImage?) {
+        if let f = fertig[u] { return f }
+        let p = LPMetadataProvider()
+        p.timeout = 8
+        guard let m = try? await p.startFetchingMetadata(for: u) else { fertig[u] = (nil, nil); return (nil, nil) }
+        var bild: UIImage? = nil
+        if let ip = m.imageProvider ?? m.iconProvider {
+            bild = await withCheckedContinuation { (c: CheckedContinuation<UIImage?, Never>) in
+                ip.loadObject(ofClass: UIImage.self) { o, _ in c.resume(returning: o as? UIImage) }
+            }
+        }
+        let e = (m.title, bild)
+        fertig[u] = e
+        return e
+    }
+}
+
+struct LinkKarte: View {
+    let url: URL
+    let titel: String?
+    let stil: ChatStil
+    let aktionen: ChatAktionen
+    @State private var meta: (String?, UIImage?) = (nil, nil)
+
+    var body: some View {
+        let host = url.host?.replacingOccurrences(of: "www.", with: "") ?? url.absoluteString
+        Button { aktionen.web(url) } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                if let b = meta.1, b.size.width > 200 {
+                    Image(uiImage: b).resizable().scaledToFill().frame(height: 130).frame(maxWidth: .infinity).clipped()
+                }
+                HStack(spacing: 10) {
+                    if let b = meta.1, b.size.width <= 200 {
+                        Image(uiImage: b).resizable().scaledToFit().frame(width: 28, height: 28).clipShape(RoundedRectangle(cornerRadius: 6))
+                    } else if meta.1 == nil {
+                        Image(systemName: "globe").font(.title3).foregroundColor(stil.akzent).frame(width: 28, height: 28)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(meta.0 ?? titel ?? host).font(.subheadline.weight(.semibold)).foregroundColor(stil.text).lineLimit(2).multilineTextAlignment(.leading)
+                        Text(host).font(.caption).foregroundColor(stil.leise)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(11)
+            }
+            .background(stil.fl)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button { aktionen.web(url) } label: { Label("Öffnen", systemImage: "safari") }
+            Button { UIPasteboard.general.url = url; aktionen.melden("Link kopiert") } label: { Label("Link kopieren", systemImage: "link") }
+            Button { aktionen.teilen(url, nil) } label: { Label("Teilen …", systemImage: "square.and.arrow.up") }
+        }
+        .task { meta = await LinkVorschau.shared.holen(url) }
+    }
+}
+
+// MARK: Weitere Karten: Ordner, Vorgang, Passwort, Einkauf, Balken, Quellen
+
+struct KartenAnsicht: View {
+    let art: String
+    let wert: String
+    let stil: ChatStil
+    let aktionen: ChatAktionen
+
+    var body: some View {
+        switch art {
+        case "balken": BalkenAnsicht(wert: wert, stil: stil)
+        case "quellen": QuellenChips(wert: wert, stil: stil, aktionen: aktionen)
+        case "ordner":
+            zeile(symbol: "folder.fill", farbe: Color(red: 0.96, green: 0.65, blue: 0.14), titel: (wert as NSString).lastPathComponent, unter: (wert as NSString).deletingLastPathComponent.isEmpty ? "Ordner" : "Ordner · " + (wert as NSString).deletingLastPathComponent) {
+                aktionen.gehe(["b": "dateien", "ordner": wert])
+            }
+        case "vorgang":
+            zeile(symbol: "doc.text.fill", farbe: Color(red: 0.72, green: 0.58, blue: 1), titel: wert, unter: "Vorgang") { aktionen.gehe(["b": "vorgaenge", "name": wert]) }
+        case "passwort":
+            zeile(symbol: "key.fill", farbe: Color(red: 0.72, green: 0.58, blue: 1), titel: wert, unter: "Im Tresor ansehen (Face ID)") { aktionen.gehe(["b": "tresor"]) }
+        case "angebot", "kauf":
+            zeile(symbol: art == "kauf" ? "cart.fill" : "tag.fill", farbe: Color(red: 0.24, green: 0.84, blue: 0.55), titel: art == "kauf" ? "Kauf ansehen" : "Angebot ansehen", unter: "Mit Bild, Preis und Kaufen-Knopf") { aktionen.gehe(["b": "hubai", "web": true]) }
+        default: EmptyView()
+        }
+    }
+
+    private func zeile(symbol: String, farbe: Color, titel: String, unter: String, tippen: @escaping () -> Void) -> some View {
+        Button(action: tippen) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(farbe.opacity(0.16))
+                    Image(systemName: symbol).font(.system(size: 18, weight: .semibold)).foregroundColor(farbe)
+                }
+                .frame(width: 42, height: 42)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(titel).font(.subheadline.weight(.semibold)).foregroundColor(stil.text).lineLimit(1)
+                    Text(unter).font(.caption).foregroundColor(stil.leise).lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundColor(stil.leise.opacity(0.7))
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(stil.fl))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct BalkenAnsicht: View {
+    let wert: String
+    let stil: ChatStil
+    static let farben: [Color] = [Color(red: 0.48, green: 0.67, blue: 1), Color(red: 0.24, green: 0.84, blue: 0.55), Color(red: 0.96, green: 0.65, blue: 0.14), Color(red: 0.72, green: 0.58, blue: 1), Color(red: 1, green: 0.42, blue: 0.42), Color(red: 0.35, green: 0.82, blue: 0.9)]
+
+    var body: some View {
+        let teile = wert.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+        let titel = teile.first ?? ""
+        let l: [(String, String, Double)] = teile.dropFirst().compactMap { (p: String) -> (String, String, Double)? in
+            guard let i = p.lastIndex(of: "=") else { return nil }
+            let t = String(p[p.index(after: i)...]).trimmingCharacters(in: .whitespaces)
+            guard let w = ChatParser.zahl(t) else { return nil }
+            return (String(p[..<i]).trimmingCharacters(in: .whitespaces), t, w)
+        }
+        let maxW = max(l.map { abs($0.2) }.max() ?? 1, 0.0001)
+        VStack(alignment: .leading, spacing: 8) {
+            if !titel.isEmpty { Text(titel).font(.caption.weight(.semibold)).foregroundColor(stil.leise) }
+            ForEach(Array(l.prefix(20).enumerated()), id: \.offset) { i, x in
+                HStack(spacing: 8) {
+                    Text(x.0).font(.footnote).foregroundColor(stil.text).frame(width: 84, alignment: .leading).lineLimit(1)
+                    GeometryReader { g in
+                        Capsule().fill(Self.farben[i % Self.farben.count]).frame(width: max(6, g.size.width * CGFloat(abs(x.2) / maxW)), height: 10).frame(maxHeight: .infinity, alignment: .center)
+                    }
+                    .frame(height: 14)
+                    Text(x.1).font(.footnote.monospacedDigit()).foregroundColor(stil.text).frame(minWidth: 56, alignment: .trailing)
+                }
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(stil.fl))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
+    }
+}
+
+struct QuellenChips: View {
+    let wert: String
+    let stil: ChatStil
+    let aktionen: ChatAktionen
+    var body: some View {
+        let urls = wert.split(separator: "|").compactMap { URL(string: $0.trimmingCharacters(in: .whitespaces)) }.filter { $0.scheme?.hasPrefix("http") == true }.prefix(6)
+        FlussLayout(abstand: 6) {
+            ForEach(Array(urls.enumerated()), id: \.offset) { i, u in
+                Button { aktionen.web(u) } label: {
+                    HStack(spacing: 5) {
+                        RoundedRectangle(cornerRadius: 3).fill(BalkenAnsicht.farben[i % BalkenAnsicht.farben.count]).frame(width: 10, height: 10)
+                        Text(u.host?.replacingOccurrences(of: "www.", with: "") ?? "Quelle").font(.caption).foregroundColor(stil.text.opacity(0.85))
+                    }
+                    .padding(.horizontal, 9).padding(.vertical, 5)
+                    .background(Capsule().fill(stil.fl2))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+/// Knöpfe und Chips, die in die nächste Zeile umbrechen
+struct FlussLayout: Layout {
+    var abstand: CGFloat = 8
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let breite = proposal.width ?? 320
+        var x: CGFloat = 0, y: CGFloat = 0, zeile: CGFloat = 0, maxX: CGFloat = 0
+        for s in subviews {
+            let g = s.sizeThatFits(.unspecified)
+            if x > 0 && x + g.width > breite { x = 0; y += zeile + abstand; zeile = 0 }
+            x += g.width + abstand; zeile = max(zeile, g.height); maxX = max(maxX, x - abstand)
+        }
+        return CGSize(width: min(maxX, breite), height: y + zeile)
+    }
+    func placeSubviews(in b: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = b.minX, y = b.minY, zeile: CGFloat = 0
+        for s in subviews {
+            let g = s.sizeThatFits(.unspecified)
+            if x > b.minX && x + g.width > b.maxX { x = b.minX; y += zeile + abstand; zeile = 0 }
+            s.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(g))
+            x += g.width + abstand; zeile = max(zeile, g.height)
+        }
+    }
+}
+
+// MARK: Frage- und Zahlungskarten (Antwort-Knöpfe)
+
+/// Mehrere Fragen in einer Nachricht: Antworten sammeln und zusammen schicken („Frage → Antwort“ je Zeile)
+final class FragenSammler: ObservableObject {
+    static var alle: [String: FragenSammler] = [:]
+    static func fuer(_ id: String) -> FragenSammler { if let s = alle[id] { return s }; let s = FragenSammler(); alle[id] = s; return s }
+    @Published var antworten: [Int: (String, String)] = [:]
+}
+
+struct FrageKarte: View {
+    let art: String
+    let wert: String
+    let nr: Int
+    let anzahl: Int
+    let antwort: String?
+    let stil: ChatStil
+    let aktionen: ChatAktionen
+    let nachrichtID: String
+    @State private var eigen = ""
+    @State private var eigenAuf = false
+    @ObservedObject private var sammler: FragenSammler
+
+    init(art: String, wert: String, nr: Int, anzahl: Int, antwort: String?, stil: ChatStil, aktionen: ChatAktionen, nachrichtID: String) {
+        self.art = art; self.wert = wert; self.nr = nr; self.anzahl = anzahl; self.antwort = antwort; self.stil = stil; self.aktionen = aktionen; self.nachrichtID = nachrichtID
+        _sammler = ObservedObject(wrappedValue: FragenSammler.fuer(nachrichtID))
+    }
+
+    private var teile: [String] { wert.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+    private var frageText: String {
+        if art == "zahlung" { let t = teile; return (t.count > 3 ? t[3] : "Soll ich das jetzt schicken?") + " (" + (t.count > 2 ? t[2] : "") + " an " + (t.count > 1 ? t[1] : "") + ")" }
+        return teile.first ?? ""
+    }
+    private var gewaehlt: String? {
+        if let a = sammler.antworten[nr] { return a.1.lowercased() }
+        guard var a = antwort?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        if anzahl > 1 {
+            let z = a.components(separatedBy: "\n").first { $0.lowercased().hasPrefix(frageText.lowercased() + " →") }
+            a = z.map { String($0.dropFirst(frageText.count + 2)).trimmingCharacters(in: .whitespaces) } ?? ""
+        }
+        return a.lowercased()
+    }
+    private var fertig: Bool { antwort != nil || sammler.antworten[nr] != nil }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if anzahl > 1 && !fertig { Text("Frage \(nr + 1) von \(anzahl)").font(.caption2.weight(.semibold)).foregroundColor(stil.leise) }
+            if art == "zahlung" { zahlung } else { frage }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(stil.fl))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
+        .opacity(fertig && gewaehlt == nil ? 0.6 : 1)
+    }
+
+    private func waehlen(_ t: String) {
+        guard !fertig else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        if anzahl <= 1 { sammler.antworten[nr] = (frageText, t); aktionen.senden(t); return }
+        sammler.antworten[nr] = (frageText, t)
+        if sammler.antworten.count >= anzahl {
+            let text = (0..<anzahl).compactMap { sammler.antworten[$0] }.map { "\($0.0) → \($0.1)" }.joined(separator: "\n")
+            aktionen.senden(text)
+        }
+    }
+
+    private func knopf(_ t: String, haupt: Bool) -> some View {
+        let an = gewaehlt == t.lowercased()
+        return Button { waehlen(t) } label: {
+            HStack(spacing: 6) {
+                if an { Image(systemName: "checkmark").font(.footnote.weight(.bold)) }
+                Text(t).font(.subheadline.weight(.semibold)).lineLimit(2)
+            }
+            .foregroundColor(haupt || an ? .white : stil.text)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 11).padding(.horizontal, 10)
+            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(an ? stil.akzent : (haupt && !fertig ? stil.akzent : stil.fl2)))
+        }
+        .buttonStyle(.plain)
+        .disabled(fertig)
+    }
+
+    @ViewBuilder private var frage: some View {
+        let t = teile
+        let opt = Array(t.dropFirst())
+        let eigenOpt = opt.first { $0.lowercased().hasPrefix("eigen:") }
+        let wahl = opt.filter { !$0.lowercased().hasPrefix("eigen:") }
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: wahl.contains { ChatParser.zahl($0) != nil && $0.contains("€") } ? "eurosign.circle.fill" : "questionmark.circle.fill").foregroundColor(stil.akzent)
+            Text(ChatParser.inline(t.first ?? "")).font(.subheadline.weight(.semibold)).foregroundColor(stil.text).fixedSize(horizontal: false, vertical: true)
+        }
+        if wahl.count == 2, wahl[0].lowercased().hasPrefix("ja"), wahl[1].lowercased().hasPrefix("nein") {
+            HStack(spacing: 8) { knopf(wahl[1], haupt: false); knopf(wahl[0], haupt: true) }
+        } else if wahl.count > 4 || wahl.contains(where: { $0.contains(" – ") }) {
+            VStack(spacing: 6) {
+                ForEach(wahl, id: \.self) { o in
+                    let tt = o.components(separatedBy: " – ")
+                    let an = gewaehlt == tt[0].lowercased()
+                    Button { waehlen(tt[0]) } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(tt[0]).font(.subheadline.weight(.semibold)).foregroundColor(stil.text)
+                                if tt.count > 1 { Text(tt[1]).font(.caption).foregroundColor(stil.leise) }
+                            }
+                            Spacer()
+                            Image(systemName: an ? "checkmark.circle.fill" : "chevron.right").foregroundColor(an ? stil.akzent : stil.leise)
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 10)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(stil.fl2))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(fertig)
+                }
+            }
+        } else {
+            FlussLayout(abstand: 8) {
+                ForEach(wahl, id: \.self) { o in
+                    let an = gewaehlt == o.lowercased()
+                    Button { waehlen(o) } label: {
+                        Text(o).font(.subheadline.weight(.medium)).foregroundColor(an ? .white : stil.text)
+                            .padding(.horizontal, 14).padding(.vertical, 9)
+                            .background(Capsule().fill(an ? stil.akzent : stil.fl2))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(fertig)
+                }
+            }
+        }
+        if let e = eigenOpt, !fertig {
+            HStack(spacing: 8) {
+                TextField(String(e.dropFirst(6)).isEmpty ? "Eigene Antwort" : String(e.dropFirst(6)), text: $eigen)
+                    .padding(.horizontal, 12).padding(.vertical, 9)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(stil.fl2))
+                    .submitLabel(.send)
+                    .onSubmit { if !eigen.isEmpty { waehlen(eigen) } }
+                Button("OK") { if !eigen.isEmpty { waehlen(eigen) } }.font(.subheadline.weight(.semibold)).foregroundColor(stil.akzent)
+            }
+        }
+    }
+
+    @ViewBuilder private var zahlung: some View {
+        let t = teile
+        VStack(alignment: .leading, spacing: 4) {
+            Text((t.first ?? "") + " → " + (t.count > 1 ? t[1] : "")).font(.footnote).foregroundColor(stil.leise)
+            Text(t.count > 2 ? t[2] : "").font(.title2.weight(.bold).monospacedDigit()).foregroundColor(stil.text)
+            Text(t.count > 3 ? t[3] : "Soll ich das jetzt schicken?").font(.subheadline).foregroundColor(stil.text)
+        }
+        HStack(spacing: 8) { knopf("Nein", haupt: false); knopf("Ja, schicken", haupt: true) }
+        if !fertig { Label("Tageslimit wird beim Senden geprüft", systemImage: "shield").font(.caption).foregroundColor(stil.leise) }
+    }
+}
+
+// MARK: - Bilder im Vollbild (Entwurf C3)
+
+struct VollbildAuswahl: Identifiable {
+    let id = UUID()
+    let pfade: [String]
+    let start: Int
+}
+
+struct BildVollbild: View {
+    let auswahl: VollbildAuswahl
+    let aktionen: ChatAktionen
+    let schliessen: () -> Void
+    @State private var seite = 0
+    @State private var versatz: CGFloat = 0
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(1.0 - min(0.6, Double(abs(versatz)) / 500.0)).ignoresSafeArea()
+            TabView(selection: $seite) {
+                ForEach(Array(auswahl.pfade.enumerated()), id: \.offset) { i, p in
+                    ZoomBild(url: HubaiAPI.dateiURL(p)).tag(i).ignoresSafeArea()
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .offset(y: versatz)
+            .simultaneousGesture(DragGesture(minimumDistance: 20)
+                .onChanged { v in if abs(v.translation.height) > abs(v.translation.width) { versatz = v.translation.height } }
+                .onEnded { v in
+                    if abs(v.translation.height) > 130 && abs(v.translation.height) > abs(v.translation.width) { schliessen() }
+                    else { withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { versatz = 0 } }
+                })
+            VStack {
+                HStack {
+                    rund("xmark") { schliessen() }
+                    Spacer()
+                    if auswahl.pfade.count > 1 { Text("\(seite + 1) von \(auswahl.pfade.count)").font(.subheadline.weight(.semibold)).foregroundColor(.white) }
+                    Spacer()
+                    Menu { BildMenue(pfad: auswahl.pfade[min(seite, auswahl.pfade.count - 1)], aktionen: aktionen) } label: {
+                        Image(systemName: "ellipsis").font(.system(size: 16, weight: .bold)).foregroundColor(.white).frame(width: 36, height: 36).background(Circle().fill(Color.white.opacity(0.16)))
+                    }
+                }
+                .padding(.horizontal, 16)
+                Spacer()
+                let p = auswahl.pfade[min(seite, auswahl.pfade.count - 1)]
+                Text(((p as NSString).lastPathComponent as NSString).deletingPathExtension).font(.caption).foregroundColor(.white.opacity(0.65)).lineLimit(1).padding(.horizontal, 20)
+                if auswahl.pfade.count > 1 {
+                    HStack(spacing: 6) { ForEach(0..<auswahl.pfade.count, id: \.self) { i in Circle().fill(i == seite ? Color.white : Color.white.opacity(0.35)).frame(width: 7, height: 7) } }.padding(.top, 8)
+                }
+                HStack {
+                    leistenKnopf("square.and.arrow.up", "Teilen") { aktionen.teilen(HubaiAPI.dateiURL(p), (p as NSString).lastPathComponent) }
+                    leistenKnopf("square.and.arrow.down", "Sichern") { Task { await DateiHelfer.inFotos(HubaiAPI.dateiURL(p), melden: aktionen.melden) } }
+                    leistenKnopf("bubble.left", "Hubai fragen") { schliessen(); aktionen.fragen(p) }
+                    leistenKnopf("folder", "Ordner") { schliessen(); aktionen.gehe(["b": "dateien", "ordner": (p as NSString).deletingLastPathComponent]) }
+                }
+                .padding(.top, 14).padding(.bottom, 6)
+            }
+            .opacity(abs(versatz) > 20 ? 0 : 1)
+            .animation(.easeOut(duration: 0.15), value: versatz == 0)
+        }
+        .onAppear { seite = auswahl.start }
+        .statusBarHidden(true)
+    }
+
+    private func rund(_ s: String, _ tippen: @escaping () -> Void) -> some View {
+        Button(action: tippen) { Image(systemName: s).font(.system(size: 15, weight: .bold)).foregroundColor(.white).frame(width: 36, height: 36).background(Circle().fill(Color.white.opacity(0.16))) }
+    }
+    private func leistenKnopf(_ s: String, _ t: String, _ tippen: @escaping () -> Void) -> some View {
+        Button(action: tippen) {
+            VStack(spacing: 5) { Image(systemName: s).font(.system(size: 20)); Text(t).font(.caption2) }.foregroundColor(.white).frame(maxWidth: .infinity)
+        }
+    }
+}
+
+/// Bild zum Zoomen mit zwei Fingern (doppelt tippen = Zoom an/aus)
+struct ZoomBild: UIViewRepresentable {
+    let url: URL
+    func makeCoordinator() -> Helfer { Helfer() }
+    func makeUIView(context: Context) -> UIScrollView {
+        let s = UIScrollView()
+        s.delegate = context.coordinator
+        s.minimumZoomScale = 1
+        s.maximumZoomScale = 5
+        s.showsHorizontalScrollIndicator = false
+        s.showsVerticalScrollIndicator = false
+        s.backgroundColor = .clear
+        s.contentInsetAdjustmentBehavior = .never
+        let iv = UIImageView()
+        iv.contentMode = .scaleAspectFit
+        iv.isUserInteractionEnabled = true
+        s.addSubview(iv)
+        context.coordinator.bild = iv
+        let d = UITapGestureRecognizer(target: context.coordinator, action: #selector(Helfer.doppelt(_:)))
+        d.numberOfTapsRequired = 2
+        s.addGestureRecognizer(d)
+        let c = context.coordinator
+        BildLader.shared.laden(url) { [weak s] b in iv.image = b; if let s = s { c.anpassen(s) } }
+        return s
+    }
+    func updateUIView(_ s: UIScrollView, context: Context) { DispatchQueue.main.async { context.coordinator.anpassen(s) } }
+    final class Helfer: NSObject, UIScrollViewDelegate {
+        weak var bild: UIImageView?
+        func viewForZooming(in s: UIScrollView) -> UIView? { bild }
+        func anpassen(_ s: UIScrollView) {
+            guard let iv = bild, s.zoomScale == 1 else { return }
+            iv.frame = s.bounds
+            s.contentSize = s.bounds.size
+        }
+        @objc func doppelt(_ g: UITapGestureRecognizer) {
+            guard let s = g.view as? UIScrollView else { return }
+            if s.zoomScale > 1 { s.setZoomScale(1, animated: true) }
+            else { let p = g.location(in: bild); s.zoom(to: CGRect(x: p.x - 60, y: p.y - 60, width: 120, height: 120), animated: true) }
+        }
+    }
+}
+
+// MARK: - Vorlesen (Entwurf H5)
+
+final class Vorleser: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
+    static let shared = Vorleser()
+    private let synth = AVSpeechSynthesizer()
+    @Published var aktiv: String?          // id der Nachricht, die gerade gelesen wird
+    @Published var fortschritt: Double = 0
+    @Published var pausiert = false
+    @Published var tempo: Double = 1.0     // 1.0 / 1.25 / 1.5
+    private var laenge = 1
+    private var fertig: (() -> Void)?
+
+    override init() {
+        super.init()
+        synth.delegate = self
+        tempo = UserDefaults.standard.double(forKey: "vorleseTempo") == 0 ? 1.0 : UserDefaults.standard.double(forKey: "vorleseTempo")
+    }
+
+    /// Beste deutsche Stimme auf dem iPhone (Premium vor Erweitert vor Standard)
+    static var stimme: AVSpeechSynthesisVoice? {
+        let de = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("de") }
+        return de.max { a, b in a.quality.rawValue < b.quality.rawValue } ?? AVSpeechSynthesisVoice(language: "de-DE")
+    }
+
+    func lesen(_ text: String, id: String, fertig: (() -> Void)? = nil) {
+        if aktiv == id { if synth.isPaused { synth.continueSpeaking(); pausiert = false } else { synth.pauseSpeaking(at: .word); pausiert = true }; return }
+        stopp()
+        let t = ChatParser.klartext(text)
+        guard !t.isEmpty else { fertig?(); return }
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        try? AVAudioSession.sharedInstance().setActive(true)
+        let u = AVSpeechUtterance(string: t)
+        u.voice = Self.stimme
+        u.rate = Float(Double(AVSpeechUtteranceDefaultSpeechRate) * (0.98 + (tempo - 1) * 0.55))
+        u.preUtteranceDelay = 0.05
+        laenge = max(1, (t as NSString).length)
+        aktiv = id; fortschritt = 0; pausiert = false
+        self.fertig = fertig
+        synth.speak(u)
+    }
+    func stopp() {
+        fertig = nil
+        if synth.isSpeaking || synth.isPaused { synth.stopSpeaking(at: .immediate) }
+        aktiv = nil; fortschritt = 0; pausiert = false
+    }
+    func tempoWechseln() {
+        tempo = tempo >= 1.5 ? 1.0 : tempo + 0.25
+        UserDefaults.standard.set(tempo, forKey: "vorleseTempo")
+    }
+
+    func speechSynthesizer(_ s: AVSpeechSynthesizer, willSpeakRangeOfSpeechString r: NSRange, utterance: AVSpeechUtterance) {
+        DispatchQueue.main.async { self.fortschritt = Double(r.location + r.length) / Double(self.laenge) }
+    }
+    func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) {
+        DispatchQueue.main.async {
+            let f = self.fertig; self.fertig = nil
+            self.aktiv = nil; self.fortschritt = 0
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            f?()
+        }
+    }
+}
+
+/// Wiedergabe-Leiste unter einer Antwort, solange vorgelesen wird
+struct VorleseLeiste: View {
+    @ObservedObject var v = Vorleser.shared
+    let stil: ChatStil
+    var body: some View {
+        HStack(spacing: 10) {
+            Button { if let a = v.aktiv { v.lesen("", id: a) } } label: {
+                Image(systemName: v.pausiert ? "play.fill" : "pause.fill").font(.system(size: 12, weight: .bold)).foregroundColor(.white)
+                    .frame(width: 30, height: 30).background(Circle().fill(stil.akzent))
+            }
+            HStack(spacing: 2) {
+                ForEach(0..<18, id: \.self) { i in
+                    let h: [CGFloat] = [6, 12, 18, 10, 14, 8, 16, 12, 6, 14, 9, 16, 7, 12, 18, 9, 13, 6]
+                    Capsule().fill(Double(i) / 18 < v.fortschritt ? stil.akzent : stil.leise.opacity(0.35)).frame(width: 3, height: h[i])
+                }
+            }
+            Button { v.tempoWechseln() } label: {
+                Text(String(format: "%g", v.tempo).replacingOccurrences(of: ".", with: ",") + "×").font(.caption.weight(.semibold).monospacedDigit()).foregroundColor(stil.leise)
+            }
+            Button { v.stopp() } label: { Image(systemName: "xmark").font(.caption.weight(.bold)).foregroundColor(stil.leise) }
+        }
+        .padding(.leading, 6).padding(.trailing, 12).padding(.vertical, 6)
+        .background(Capsule().fill(stil.fl))
+        .overlay(Capsule().stroke(stil.rand, lineWidth: 0.5))
+    }
+}
+
+// MARK: - Text auswählen (wie in Claude: lange drücken → Text auswählen)
+
+struct TextAuswahl: View {
+    let text: String
+    let schliessen: () -> Void
+    var body: some View {
+        NavigationView {
+            AuswahlText(text: text)
+                .navigationTitle("Text auswählen")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig", action: schliessen) } }
+        }
+    }
+}
+
+struct AuswahlText: UIViewRepresentable {
+    let text: String
+    func makeUIView(context: Context) -> UITextView {
+        let t = UITextView()
+        t.isEditable = false
+        t.isSelectable = true
+        t.font = .preferredFont(forTextStyle: .body)
+        t.textContainerInset = UIEdgeInsets(top: 16, left: 14, bottom: 30, right: 14)
+        t.text = text
+        t.dataDetectorTypes = [.link]
+        return t
+    }
+    func updateUIView(_ t: UITextView, context: Context) {}
+}

@@ -98,7 +98,7 @@ final class Weckwort {
         guard laeuft else { return }
         stopIntern()
         UINotificationFeedbackGenerator().notificationOccurred(.success)
-        HubaiStart.oeffnen("sprechen")
+        Task { @MainActor in HubaiStart.oeffnen("sprechen") }
         // Der Sprachmodus übernimmt das Mikrofon (pause/weiter); falls er nicht aufgeht, nach 8 s wieder zuhören
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) { self.starten() }
     }

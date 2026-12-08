@@ -6,6 +6,7 @@ import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
 import Combine
+import LocalAuthentication
 
 // MARK: - Farben
 
@@ -33,6 +34,17 @@ enum HubaiAPI {
             throw NSError(domain: "Hubai", code: h.statusCode, userInfo: [NSLocalizedDescriptionKey: (j["fehler"] as? String) ?? "Fehler \(h.statusCode)"])
         }
         return j
+    }
+
+    /// Schutz je Sache (Umbau Schritt 3): mit Face ID entsperren (15 Minuten), z. B. vor dem Ja auf einer Karte im Chat.
+    /// Geht nur, wenn das Hauptpasswort im Schlüsselbund gemerkt ist; sonst false.
+    static func entsperren(grund: String) async -> Bool {
+        guard Schluessel.vorhanden() else { return false }
+        let ctx = LAContext()
+        ctx.localizedCancelTitle = "Abbrechen"
+        ctx.localizedFallbackTitle = "Code eingeben"
+        guard let ok = try? await ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: grund), ok, let pw = Schluessel.lesen() else { return false }
+        return (try? await post("sitzung", ["passwort": pw, "faceid": true])) != nil
     }
 
     /// Datei in die Ablage (Ordner Eingang), Antwort: abgelegter Pfad
@@ -273,6 +285,8 @@ struct ChatFreigabe: Identifiable, Equatable {
     let id: String
     let aufgabe: String
     let status: String
+    /// "entsperren" = Ja mit Face ID, "iphone" = von einem anderen Gerät gefragt, sonst leer
+    var braucht: String = ""
 }
 
 @MainActor
@@ -337,7 +351,7 @@ final class ChatModell: ObservableObject {
             let e = j["entwurf"] as? String ?? ""
             if neu != nachrichten { nachrichten = neu }
             if e != entwurf { entwurf = e }
-            let f = (j["freigaben"] as? [[String: Any]] ?? []).map { ChatFreigabe(id: $0["id"] as? String ?? "", aufgabe: $0["aufgabe"] as? String ?? "", status: $0["status"] as? String ?? "") }
+            let f = (j["freigaben"] as? [[String: Any]] ?? []).map { ChatFreigabe(id: $0["id"] as? String ?? "", aufgabe: $0["aufgabe"] as? String ?? "", status: $0["status"] as? String ?? "", braucht: $0["braucht"] as? String ?? "") }
             if f != freigaben { freigaben = f }
             let l = j["laeuft"] as? Bool ?? false
             if l != laeuft {
@@ -424,7 +438,14 @@ final class ChatModell: ObservableObject {
     }
 
     func freigabe(_ f: ChatFreigabe, ja: Bool) async {
-        do { _ = try await HubaiAPI.post("freigabe", ["id": f.id, "ja": ja]); UINotificationFeedbackGenerator().notificationOccurred(ja ? .success : .warning) } catch { fehler = error.localizedDescription }
+        do { _ = try await HubaiAPI.post("freigabe", ["id": f.id, "ja": ja]); UINotificationFeedbackGenerator().notificationOccurred(ja ? .success : .warning) }
+        catch {
+            // Verlangt der Server Face ID (403 „erst entsperren“): hier fragen und das Ja noch einmal senden
+            let e = error as NSError
+            if ja, e.code == 403, e.localizedDescription.contains("entsperren"), await HubaiAPI.entsperren(grund: "„\(f.aufgabe)“ bestätigen") {
+                do { _ = try await HubaiAPI.post("freigabe", ["id": f.id, "ja": true]); UINotificationFeedbackGenerator().notificationOccurred(.success) } catch { fehler = error.localizedDescription }
+            } else { fehler = e.localizedDescription }
+        }
         await laden()
     }
 
@@ -890,7 +911,7 @@ struct ChatAnsicht: View {
             Label("Hubai fragt: Darf ich „\(f.aufgabe)“ ausführen?", systemImage: "checkmark.shield").font(.subheadline.weight(.semibold)).foregroundColor(stil.text)
             HStack {
                 Button("Nein") { Task { await m.freigabe(f, ja: false) } }.buttonStyle(.bordered)
-                Button("Ja") { Task { await m.freigabe(f, ja: true) } }.buttonStyle(.borderedProminent).tint(akzent)
+                Button(f.braucht == "entsperren" ? "Ja, mit Face ID" : "Ja") { Task { await m.freigabe(f, ja: true) } }.buttonStyle(.borderedProminent).tint(akzent)
             }
         }
         .padding(14)

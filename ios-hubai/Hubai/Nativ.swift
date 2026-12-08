@@ -134,11 +134,17 @@ final class HubaiLeiste: UIView {
         lang?()
     }
 
-    func setzen(_ k: [LeistenKnopf], akzent a: UIColor?, hintergrund bg: UIColor? = nil) {
+    // Stelle des Hubai-Knopfs unter den Knöpfen (Antonius 08.12.: frei setzbar): 0 = ganz links, anzahl = ganz rechts
+    private var anzahl = 0
+    private var stelle = 0
+
+    func setzen(_ k: [LeistenKnopf], akzent a: UIColor?, hintergrund bg: UIColor? = nil, hubai h: Int? = nil) {
         if let a = a { akzent = a }
         if let bg = bg { farbe.backgroundColor = bg.withAlphaComponent(0.92) }
         for s in [links, rechts] { for v in s.arrangedSubviews { s.removeArrangedSubview(v); v.removeFromSuperview() } }
-        let halb = (k.count + 1) / 2
+        var halb = (k.count + 1) / 2
+        if let h = h, h >= 0, h <= k.count { halb = h }
+        anzahl = k.count; stelle = halb
         let nurSymbol = k.count > 8
         for (i, x) in k.enumerated() { (i < halb ? links : rechts).addArrangedSubview(knopf(x, nurSymbol: nurSymbol)) }
         setNeedsLayout()
@@ -200,10 +206,13 @@ final class HubaiLeiste: UIView {
         linie.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 1 / UIScreen.main.scale)
         let h = HubaiLeiste.hoehe
         let mitte: CGFloat = 66
-        let seite = (bounds.width - mitte - 4) / 2
-        links.frame = CGRect(x: 2, y: 0, width: seite, height: h)
-        rechts.frame = CGRect(x: bounds.width - 2 - seite, y: 0, width: seite, height: h)
-        fab.frame = CGRect(x: (bounds.width - 52) / 2, y: h / 2 - 26 - 8, width: 52, height: 52)
+        // Alle Knöpfe gleich breit; der Hubai-Knopf sitzt zwischen den beiden Seiten, auch ganz links oder ganz rechts
+        let platz = max(bounds.width - mitte - 4, 0)
+        let breit = anzahl > 0 ? platz / CGFloat(anzahl) : 0
+        let l = anzahl > 0 ? breit * CGFloat(stelle) : platz / 2
+        links.frame = CGRect(x: 2, y: 0, width: l, height: h)
+        rechts.frame = CGRect(x: 2 + l + mitte, y: 0, width: platz - l, height: h)
+        fab.frame = CGRect(x: 2 + l + (mitte - 52) / 2, y: h / 2 - 26 - 8, width: 52, height: 52)
         fabVerlauf.frame = fab.bounds
         fabGlanz.frame = fab.bounds
     }

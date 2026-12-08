@@ -59,7 +59,7 @@ enum HubaiAPI {
 
 // MARK: - Leiste unten (echtes iOS-Bauteil, Entwurf N1)
 
-struct LeistenKnopf { let id: String; let titel: String; let symbol: String; let an: Bool }
+struct LeistenKnopf { let id: String; let titel: String; let symbol: String; let an: Bool; var farbe: UIColor? = nil }  // farbe: Bereichsfarbe (einheitliches Design 08.12.)
 
 final class HubaiLeiste: UIView {
     var tippen: ((String) -> Void)?
@@ -77,6 +77,7 @@ final class HubaiLeiste: UIView {
     private let rechts = UIStackView()
     private let fab = UIButton(type: .custom)
     private let fabVerlauf = CAGradientLayer()
+    private let fabGlanz = CAGradientLayer()
     private var akzent = AKZENT
 
     override init(frame: CGRect) {
@@ -87,21 +88,26 @@ final class HubaiLeiste: UIView {
         linie.backgroundColor = UIColor.separator.withAlphaComponent(0.5)
         addSubview(linie)
         for s in [links, rechts] { s.axis = .horizontal; s.distribution = .fillEqually; s.alignment = .fill; addSubview(s) }
-        // Hubai-Knopf wie vorher in der Web-Leiste: Verlauf Hellblau → Blau → Violett, leichter Glanz
+        // Einheitliches Design (08.12.): Hubai-Kugel wie in App, Windows, Android und Auto – Verlauf Blau → Violett → Lila, Glanzpunkt oben links
         fab.layer.cornerRadius = 26
         fabVerlauf.cornerRadius = 26
-        fabVerlauf.type = .radial
-        fabVerlauf.startPoint = CGPoint(x: 0.3, y: 0.15)
-        fabVerlauf.endPoint = CGPoint(x: 1.3, y: 1.3)
-        fabVerlauf.colors = [UIColor(hubaiHex: "#B9D4FF")!.cgColor, UIColor(hubaiHex: "#4C8DFF")!.cgColor, UIColor(hubaiHex: "#7A4CFF")!.cgColor]
-        fabVerlauf.locations = [0, 0.38, 1]
+        fabVerlauf.type = .conic
+        fabVerlauf.startPoint = CGPoint(x: 0.5, y: 0.5)
+        fabVerlauf.endPoint = CGPoint(x: 0.5, y: 0)
+        fabVerlauf.colors = [UIColor(hubaiHex: "#5B9BFF")!.cgColor, UIColor(hubaiHex: "#7A5CFF")!.cgColor, UIColor(hubaiHex: "#B45CFF")!.cgColor, UIColor(hubaiHex: "#5B9BFF")!.cgColor]
+        fabVerlauf.masksToBounds = true
         fab.layer.insertSublayer(fabVerlauf, at: 0)
-        fab.layer.shadowColor = UIColor(red: 92 / 255, green: 110 / 255, blue: 1, alpha: 1).cgColor
+        fabGlanz.type = .radial
+        fabGlanz.colors = [UIColor.white.withAlphaComponent(0.55).cgColor, UIColor.white.withAlphaComponent(0).cgColor]
+        fabGlanz.startPoint = CGPoint(x: 0.32, y: 0.28)
+        fabGlanz.endPoint = CGPoint(x: 0.75, y: 0.7)
+        fabGlanz.cornerRadius = 26
+        fab.layer.insertSublayer(fabGlanz, above: fabVerlauf)
+        fab.layer.shadowColor = UIColor(hubaiHex: "#7A5CFF")!.cgColor
         fab.layer.shadowOpacity = 0.55
         fab.layer.shadowRadius = 12
         fab.layer.shadowOffset = CGSize(width: 0, height: 5)
         // Entwurf H1: leuchtende Kugel mit Funkeln; tippen = neuer Chat, lange drücken = Menü
-        fab.setImage(UIImage(systemName: "sparkles", withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .semibold)), for: .normal)
         fab.menu = UIMenu(children: [
             UIAction(title: "Neuer Chat", image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in self?.fabMenue?("neu") },
             UIAction(title: "Letzter Chat", image: UIImage(systemName: "clock.arrow.circlepath")) { [weak self] _ in self?.fabMenue?("letzter") },
@@ -140,14 +146,23 @@ final class HubaiLeiste: UIView {
 
     private func knopf(_ x: LeistenKnopf, nurSymbol: Bool) -> UIControl {
         let b = UIControl()
-        let farbe = x.an ? akzent : UIColor.secondaryLabel
+        let farbe = x.an ? (x.farbe ?? akzent) : UIColor.secondaryLabel
         let bild = UIImageView(image: (UIImage(systemName: x.symbol) ?? UIImage(systemName: "circle"))?.withConfiguration(UIImage.SymbolConfiguration(pointSize: nurSymbol ? 22 : 20, weight: x.an ? .semibold : .medium)))
         bild.tintColor = farbe
         bild.contentMode = .center
         bild.isUserInteractionEnabled = false
         bild.translatesAutoresizingMaskIntoConstraints = false
+        // Aktiver Bereich: weiche Pille in der Bereichsfarbe hinter dem Symbol (wie in der Web-App)
+        let pille = UIView()
+        pille.backgroundColor = x.an ? farbe.withAlphaComponent(0.18) : .clear
+        pille.layer.cornerRadius = 13
+        pille.isUserInteractionEnabled = false
+        pille.translatesAutoresizingMaskIntoConstraints = false
+        b.addSubview(pille)
         b.addSubview(bild)
-        var c = [bild.centerXAnchor.constraint(equalTo: b.centerXAnchor), bild.heightAnchor.constraint(equalToConstant: 26)]
+        var c = [bild.centerXAnchor.constraint(equalTo: b.centerXAnchor), bild.heightAnchor.constraint(equalToConstant: 26),
+                 pille.centerXAnchor.constraint(equalTo: bild.centerXAnchor), pille.centerYAnchor.constraint(equalTo: bild.centerYAnchor),
+                 pille.widthAnchor.constraint(equalToConstant: 46), pille.heightAnchor.constraint(equalToConstant: 26)]
         if nurSymbol {
             c.append(bild.centerYAnchor.constraint(equalTo: b.centerYAnchor))
         } else {
@@ -190,6 +205,7 @@ final class HubaiLeiste: UIView {
         rechts.frame = CGRect(x: bounds.width - 2 - seite, y: 0, width: seite, height: h)
         fab.frame = CGRect(x: (bounds.width - 52) / 2, y: h / 2 - 26 - 8, width: 52, height: 52)
         fabVerlauf.frame = fab.bounds
+        fabGlanz.frame = fab.bounds
     }
 
     // Der Hubai-Knopf ragt oben heraus: dort auch Tipps annehmen

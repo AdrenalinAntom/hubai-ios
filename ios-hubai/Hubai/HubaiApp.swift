@@ -480,7 +480,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         case "leiste":
             // Knöpfe der echten Leiste: [{id, titel, symbol, an}], dazu sichtbar und Akzentfarbe
             let roh = d["knoepfe"] as? [[String: Any]] ?? []
-            let k = roh.map { LeistenKnopf(id: $0["id"] as? String ?? "", titel: $0["titel"] as? String ?? "", symbol: $0["symbol"] as? String ?? "circle", an: $0["an"] as? Bool ?? false) }
+            let k = roh.map { LeistenKnopf(id: $0["id"] as? String ?? "", titel: $0["titel"] as? String ?? "", symbol: $0["symbol"] as? String ?? "circle", an: $0["an"] as? Bool ?? false, farbe: UIColor(hubaiHex: $0["farbe"] as? String)) }
             leiste.setzen(k, akzent: UIColor(hubaiHex: d["akzent"] as? String), hintergrund: UIColor(hubaiHex: d["bg"] as? String))
             let sichtbar = (d["sichtbar"] as? Bool ?? true) && !k.isEmpty
             if sichtbar != leisteAn {

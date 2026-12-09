@@ -56,6 +56,43 @@ struct ChatEintrag: Identifiable, Equatable {
     let projekt: String?
     let angeheftet: Bool
     let treffer: String?
+    var ki: String? = nil
+}
+
+/// Ein laufender Lauf aus dem gemeinsamen Strom (/z/live): Chat, Projekt oder Zeitplan (Entwurf U2 „Läuft gerade“)
+struct LaufKurz: Identifiable, Equatable {
+    let id: String
+    let titel: String
+    let ki: String
+    let schritt: String
+    let chat: String?
+}
+
+enum KiFarbe {
+    static func farbe(_ ki: String?) -> Color {
+        switch ki ?? "" {
+        case "claude": return Color(red: 0.91, green: 0.55, blue: 0.38)
+        case "chatgpt": return Color(red: 0.13, green: 0.77, blue: 0.56)
+        case "gemini": return Color(red: 0.36, green: 0.58, blue: 1)
+        default: return Color(red: 0.55, green: 0.58, blue: 0.65)
+        }
+    }
+    static func name(_ ki: String?) -> String {
+        switch ki ?? "" {
+        case "claude": return "Claude"
+        case "chatgpt": return "ChatGPT"
+        case "gemini": return "Gemini"
+        default: return ""
+        }
+    }
+    /// „14:12“ für heute und gestern, sonst „8. Dez.“
+    static func wann(_ d: Date) -> String {
+        let k = Calendar.current
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "de_DE")
+        f.dateFormat = (k.isDateInToday(d) || k.isDateInYesterday(d)) ? "HH:mm" : "d. MMM"
+        return f.string(from: d)
+    }
 }
 
 @MainActor
@@ -64,11 +101,12 @@ final class ChatListe: ObservableObject {
     @Published var laeuft: Set<String> = []
     @Published var projekte: [(String, String)] = []
     @Published var treffer: [ChatEintrag]?
+    @Published var laeufe: [LaufKurz] = []
 
     static func eintraege(_ j: [String: Any]) -> [ChatEintrag] {
         (j["gespraeche"] as? [[String: Any]] ?? []).compactMap { g in
             guard let id = g["id"] as? String else { return nil }
-            return ChatEintrag(id: id, titel: g["titel"] as? String ?? "Chat", zeit: Date(timeIntervalSince1970: (g["zeit"] as? Double ?? 0) / 1000), projekt: g["projekt"] as? String, angeheftet: g["angeheftet"] != nil && !(g["angeheftet"] is NSNull), treffer: g["treffer"] as? String)
+            return ChatEintrag(id: id, titel: g["titel"] as? String ?? "Chat", zeit: Date(timeIntervalSince1970: (g["zeit"] as? Double ?? 0) / 1000), projekt: g["projekt"] as? String, angeheftet: g["angeheftet"] != nil && !(g["angeheftet"] is NSNull), treffer: g["treffer"] as? String, ki: g["ki"] as? String)
         }
     }
 
@@ -79,6 +117,18 @@ final class ChatListe: ObservableObject {
         }
         if let j = try? await HubaiAPI.post("projekte", [:]) {
             projekte = (j["projekte"] as? [[String: Any]] ?? []).compactMap { p in (p["id"] as? String).map { ($0, p["name"] as? String ?? "Projekt") } }
+        }
+        if let j = try? await HubaiAPI.post("live", [:]) {
+            let roh = j["laeufe"] as? [[String: Any]] ?? []
+            var l: [LaufKurz] = []
+            for x in roh {
+                guard let id = x["id"] as? String else { continue }
+                let schritte = x["schritte"] as? [[String: Any]] ?? []
+                let ziel = x["ziel"] as? [String: Any] ?? [:]
+                let chat: String? = (ziel["b"] as? String) == "hubai" ? (ziel["id"] as? String) : nil
+                l.append(LaufKurz(id: id, titel: x["titel"] as? String ?? "Hubai arbeitet", ki: x["ki"] as? String ?? "", schritt: schritte.last?["text"] as? String ?? "", chat: chat))
+            }
+            laeufe = l
         }
     }
 
@@ -151,6 +201,11 @@ struct ChatSeitenleiste: View {
                     } else {
                         aktion("square.and.pencil", "Neuer Chat", Color(red: 0.3, green: 0.55, blue: 1)) { waehlen("neu", "") }
                         aktion("waveform", "Sprachmodus", Color(red: 0.96, green: 0.65, blue: 0.14)) { sprachmodus() }
+                        aktion("bolt.fill", "Live & Verlauf", Color(red: 0.24, green: 0.84, blue: 0.55)) { gehe(["b": "live", "hb": 1]) }
+                        if !liste.laeufe.isEmpty {
+                            abschnitt("LÄUFT GERADE")
+                            ForEach(liste.laeufe) { l in laufZeile(l) }
+                        }
                         if !liste.projekte.isEmpty {
                             abschnitt("PROJEKTE")
                             ForEach(Array(liste.projekte.prefix(6).enumerated()), id: \.offset) { i, p in
@@ -170,7 +225,7 @@ struct ChatSeitenleiste: View {
                 Button { gehe(["b": "start"]) } label: { Label("Zur App", systemImage: "house").font(.subheadline.weight(.medium)).foregroundColor(stil.text) }
                 Spacer()
                 Button { gehe(["b": "aussehen"]) } label: { Image(systemName: "paintbrush").foregroundColor(stil.leise) }.accessibilityLabel("Aussehen")
-                Button { gehe(["b": "hubai"]) } label: { Image(systemName: "square.grid.2x2").foregroundColor(stil.leise) }.accessibilityLabel("Projekte & Chats")
+                Button { gehe(["b": "hubai"]) } label: { Image(systemName: "square.grid.2x2").foregroundColor(stil.leise) }.accessibilityLabel("Hubai: Chats, Projekte, Live")
             }
             .padding(.horizontal, 18).padding(.vertical, 14)
         }
@@ -211,11 +266,13 @@ struct ChatSeitenleiste: View {
     private func chatZeile(_ c: ChatEintrag) -> some View {
         let laeuft = liste.laeuft.contains(c.id) || (c.id == aktuell && laeuftHier)
         return Button { waehlen(c.id, c.titel) } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 if laeuft { Circle().fill(Color.green).frame(width: 7, height: 7).shadow(color: .green, radius: 4) }
+                else { Circle().fill(KiFarbe.farbe(c.ki)).frame(width: 7, height: 7) }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(c.titel).font(.body).foregroundColor(stil.text).lineLimit(1)
                     if let t = c.treffer, !t.isEmpty { Text(t).font(.caption).foregroundColor(stil.leise).lineLimit(2) }
+                    else { Text(laeuft ? "Hubai arbeitet" : unterzeile(c)).font(.caption).foregroundColor(stil.leise).lineLimit(1) }
                 }
                 Spacer(minLength: 0)
                 if c.angeheftet { Image(systemName: "pin.fill").font(.caption2).foregroundColor(stil.leise) }
@@ -231,6 +288,37 @@ struct ChatSeitenleiste: View {
             Button { Task { await liste.anheften(c) } } label: { Label(c.angeheftet ? "Nicht mehr anheften" : "Anheften", systemImage: c.angeheftet ? "pin.slash" : "pin") }
             Button(role: .destructive) { loeschen = c } label: { Label("Löschen", systemImage: "trash") }
         }
+    }
+}
+
+extension ChatSeitenleiste {
+    /// „Claude · 14:12“ (Entwurf U2)
+    func unterzeile(_ c: ChatEintrag) -> String {
+        let n = KiFarbe.name(c.ki)
+        let w = KiFarbe.wann(c.zeit)
+        return n.isEmpty ? w : n + " · " + w
+    }
+
+    /// Ein laufender Lauf: Tipp öffnet den Chat dazu, sonst die Live-Seite
+    func laufZeile(_ l: LaufKurz) -> some View {
+        let unten: String = [KiFarbe.name(l.ki), l.schritt].filter { !$0.isEmpty }.joined(separator: " · ")
+        return Button {
+            if let c = l.chat { waehlen(c, l.titel) } else { gehe(["b": "live", "hb": 1]) }
+        } label: {
+            HStack(spacing: 10) {
+                Circle().fill(KiFarbe.farbe(l.ki)).frame(width: 7, height: 7)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(l.titel).font(.body).foregroundColor(stil.text).lineLimit(1)
+                    if !unten.isEmpty { Text(unten).font(.caption).foregroundColor(stil.leise).lineLimit(1) }
+                }
+                Spacer(minLength: 0)
+                Circle().fill(Color.green).frame(width: 7, height: 7).shadow(color: .green, radius: 4)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 9)
+            .padding(.horizontal, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 

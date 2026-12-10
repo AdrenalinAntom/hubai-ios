@@ -334,20 +334,35 @@ final class SprachSteuerung: ObservableObject {
     private var aktiv = true
     private var verwerfen = false
     private var prueft = false   // Mikrofon ist aus, hubai prüft den Text noch (genaue Erkennung)
+    // Antonius 10.12.: „genau so gut wie bei Claude und Hubai am Auto“. Die Antwort wird schon vorgelesen, während Hubai
+    // schreibt, und er kann dazwischenreden: Dafür läuft das Mikrofon mit, solange Hubai spricht.
+    private var runde = 0            // zählt Frage und Antwort: Was zu einer alten Runde gehört, meldet sich nicht mehr
+    private var mikroMit = false     // Mikrofon läuft, während Hubai spricht
+    private var mikroStartet = false // … und geht gerade erst an: Der Text wartet so lange
+    private var wartet: (text: String, id: String, ende: Bool)?
+    private var nachUnterbrechen = false   // die laufende Aufnahme begann damit, dass er dazwischengeredet hat
+
+    /// Dazwischenreden: an, solange er es nicht abschaltet. Über Bluetooth nicht (das offene Mikrofon drückt den Ton dort auf Telefon-Qualität).
+    private var perStimme: Bool { (UserDefaults.standard.object(forKey: "sprachUnterbrechen") as? Bool ?? true) && !Sprache.tonUeberBluetooth }
 
     func start(_ m: ChatModell) { self.m = m; aktiv = true; hoeren() }
 
     func hoeren() {
         guard aktiv else { return }
+        runde += 1
         Vorleser.shared.stopp()
+        Vorleser.shared.fremdeSitzung = false
+        mikroMit = false; mikroStartet = false; wartet = nil; nachUnterbrechen = false
         verwerfen = false; prueft = false
         zustand = .hoert; duText = ""; pegel = 0
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        Sprache.shared.start(melden: { [weak self] d in Task { @MainActor in self?.empfang(d) } }, pauseBeendet: true)
+        Sprache.shared.start(melden: { [weak self] d in Task { @MainActor in self?.empfang(d) } }, pauseBeendet: true, echo: perStimme)
     }
 
     private func empfang(_ d: [String: Any]) {
-        guard aktiv, zustand == .hoert || prueft else { return }
+        guard aktiv else { return }
+        if d["art"] as? String == "unterbrochen" { unterbrochen(); return }
+        guard zustand == .hoert || prueft else { return }
         if d["art"] as? String == "pegel" { pegel = (d["wert"] as? Float).map(Double.init) ?? (d["wert"] as? Double) ?? 0; return }
         duText = d["text"] as? String ?? duText
         // Er ist fertig mit Reden, hubai prüft den Text noch: Die Kugel zeigt schon „denkt“
@@ -358,43 +373,140 @@ final class SprachSteuerung: ObservableObject {
         let t = duText.trimmingCharacters(in: .whitespacesAndNewlines)
         if let f = d["fehler"] as? String, t.isEmpty { hubaiText = f; zustand = .stumm; return }
         if t.isEmpty { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in if self?.zustand == .hoert { self?.hoeren() } }; return }
+        // Nur „Stopp“ oder „Warte“ dazwischengerufen: Hubai schweigt und hört einfach wieder zu, ohne darauf zu antworten
+        let nurStopp = nachUnterbrechen && Self.nurStopp(t)
+        nachUnterbrechen = false
+        if nurStopp { hoeren(); return }
         senden(t)
+    }
+    static func nurStopp(_ t: String) -> Bool {
+        let w = Sprache.woerter(t)
+        let dazu: Set<String> = ["bitte", "mal", "kurz", "ok", "okay", "danke", "jetzt", "sei", "still"]
+        return !w.isEmpty && w.count <= 4 && w.allSatisfy { Sprache.stoppWoerter.contains($0) || dazu.contains($0) } && w.contains { Sprache.stoppWoerter.contains($0) }
     }
 
     private func senden(_ t: String) {
         guard let m = m else { return }
+        runde += 1
+        let r = runde
         zustand = .denkt
         hubaiText = ""
         Task {
-            let ok = await m.senden(t, sprache: true)
-            guard ok else { hubaiText = m.fehler ?? "Das hat nicht geklappt."; zustand = .stumm; return }
-            // warten, bis Hubai fertig ist
-            var n = 0
-            while aktiv && (m.laeuft || m.sendet) && n < 1500 {
+            // Hat er Hubai gerade unterbrochen, läuft die abgebrochene Antwort auf hubai noch kurz aus: so lange warten (höchstens 5 s)
+            var warte = 0
+            while m.laeuft, warte < 12, aktiv, runde == r {
                 try? await Task.sleep(nanoseconds: 400_000_000)
-                n += 1
-                if !m.laeuft { await m.laden() }
+                await m.laden()
+                warte += 1
             }
-            guard aktiv else { return }
-            guard let a = m.nachrichten.last, a.wer != "du" else { zustand = .stumm; return }
-            sprechen(a)
+            guard aktiv, runde == r else { return }
+            let ok = await m.senden(t, sprache: true, gespraech: true)
+            guard aktiv, runde == r else { return }
+            guard ok else { hubaiText = m.fehler ?? "Das hat nicht geklappt."; zustand = .stumm; return }
+            // Während Hubai schreibt: fertige Sätze schon vorlesen
+            let id = "sprache-\(r)-\(Int(Date().timeIntervalSince1970))"
+            var letzter = ""
+            var n = 0
+            while aktiv && runde == r && (m.laeuft || m.sendet) && n < 1500 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                n += 1
+                await m.laden()
+                guard aktiv, runde == r else { return }
+                if m.laeuft, m.entwurf != letzter { letzter = m.entwurf; mitlesen(letzter, id: id, ende: false, runde: r) }
+            }
+            guard aktiv, runde == r else { return }
+            guard let a = m.nachrichten.last, a.wer != "du" else {
+                if zustand == .spricht { mitlesen("", id: id, ende: true, runde: r) } else { zustand = .stumm }
+                return
+            }
+            mitlesen(a.text, id: id, ende: true, runde: r)
         }
     }
 
-    private func sprechen(_ a: ChatNachricht) {
-        zustand = .spricht
-        let k = ChatParser.klartext(a.text)
-        hubaiText = k.count > 260 ? String(k.prefix(260)) + " …" : k
-        Vorleser.shared.lesen(a.text, id: "sprache-" + a.id) { [weak self] in
-            guard let s = self, s.aktiv, s.zustand == .spricht else { return }
-            s.hoeren()
+    /// Antwort vorlesen, auch schon während Hubai schreibt (immer der ganze bisherige Text). Mit dem ersten fertigen Satz
+    /// geht zuerst das Mikrofon zum Mithören an (mit Echo-Unterdrückung), dann spricht die Stimme.
+    private func mitlesen(_ text: String, id: String, ende: Bool, runde r: Int) {
+        guard aktiv, runde == r else { return }
+        let k = ChatParser.klartext(text).trimmingCharacters(in: .whitespacesAndNewlines)
+        if zustand == .denkt {
+            if k.isEmpty { if ende { hoeren() }; return }
+            guard ende || Vorleser.satzende(Array(k + " "), ab: 0) != nil || k.contains("\n") else { return }   // noch kein ganzer Satz da
+            zustand = .spricht
+            if perStimme {
+                mikroMit = true; mikroStartet = true
+                Vorleser.shared.stopp()
+                Vorleser.shared.fremdeSitzung = true
+                Sprache.shared.start(
+                    melden: { [weak self] d in Task { @MainActor in self?.empfang(d) } },
+                    bereit: { [weak self] in Task { @MainActor in self?.mikroDa(true, runde: r) } },
+                    scheitern: { [weak self] _ in Task { @MainActor in self?.mikroDa(false, runde: r) } },
+                    pauseBeendet: true, echo: true, mithoeren: { Vorleser.shared.gesagt })
+                // Geht das Mikrofon nicht gleich an, spricht Hubai trotzdem (dann wird nur per Tippen unterbrochen)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    guard let s = self, s.mikroStartet, s.runde == r else { return }
+                    Sprache.shared.abbrechen()
+                    s.mikroDa(false, runde: r)
+                }
+            } else {
+                mikroMit = false; mikroStartet = false
+                Vorleser.shared.fremdeSitzung = false
+            }
         }
+        guard zustand == .spricht else { return }
+        if !k.isEmpty { hubaiText = k.count > 260 ? String(k.prefix(260)) + " …" : k }
+        if mikroStartet { wartet = (text, id, ende); return }
+        vorlesen(text, id: id, ende: ende, runde: r)
+    }
+
+    private func vorlesen(_ text: String, id: String, ende: Bool, runde r: Int) {
+        Vorleser.shared.mitlesen(text, id: id, ende: ende) { [weak self] in
+            Task { @MainActor in self?.ausgeredet(runde: r) }
+        }
+    }
+
+    /// Das Mikrofon zum Mithören läuft (oder ging nicht an, dann wird nur per Tippen unterbrochen): jetzt spricht die Stimme
+    private func mikroDa(_ ok: Bool, runde r: Int) {
+        guard aktiv, runde == r, mikroStartet else { return }
+        mikroStartet = false
+        if !ok { mikroMit = false; Vorleser.shared.fremdeSitzung = false }
+        if let w = wartet { wartet = nil; vorlesen(w.text, id: w.id, ende: w.ende, runde: r) }
+    }
+
+    /// Hubai hat alles gesagt: wieder zuhören. Läuft das Mikrofon schon mit, geht es ohne Pause weiter.
+    private func ausgeredet(runde r: Int) {
+        guard aktiv, runde == r, zustand == .spricht else { return }
+        Vorleser.shared.fremdeSitzung = false
+        guard mikroMit, Sprache.shared.jetztZuhoeren() else { hoeren(); return }
+        runde += 1
+        mikroMit = false; nachUnterbrechen = false
+        verwerfen = false; prueft = false
+        zustand = .hoert; duText = ""; pegel = 0
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    /// Er redet dazwischen: Hubai schweigt sofort, was er sagt, läuft schon als neue Aufnahme
+    private func unterbrochen() {
+        guard zustand == .spricht, mikroMit else { return }
+        runde += 1
+        mikroMit = false; mikroStartet = false; wartet = nil; nachUnterbrechen = true
+        Vorleser.shared.stopp()
+        Vorleser.shared.fremdeSitzung = false
+        verwerfen = false; prueft = false
+        zustand = .hoert; duText = ""; pegel = 0
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        antwortStoppen()
+    }
+
+    /// Schreibt Hubai noch an der Antwort, die er gerade nicht mehr hören will: abbrechen, damit die neue Frage gleich losgehen kann
+    private func antwortStoppen() {
+        guard let m = m, m.laeuft else { return }
+        Task { await m.stoppen() }
     }
 
     /// Kugel antippen: beim Sprechen unterbrechen, beim Zuhören sofort abschicken, sonst wieder zuhören
     func kugelTippen() {
         switch zustand {
-        case .spricht: Vorleser.shared.stopp(); hoeren()
+        case .spricht: antwortStoppen(); hoeren()
         case .hoert: Sprache.shared.stop()
         case .stumm, .ruhe: hoeren()
         case .denkt: break
@@ -408,8 +520,12 @@ final class SprachSteuerung: ObservableObject {
 
     func ende() {
         aktiv = false
+        runde += 1
         if zustand == .hoert { verwerfen = true; Sprache.shared.stop() }
+        else if mikroMit || mikroStartet { Sprache.shared.abbrechen() }
+        mikroMit = false; mikroStartet = false; wartet = nil
         Vorleser.shared.stopp()
+        Vorleser.shared.fremdeSitzung = false
     }
 }
 

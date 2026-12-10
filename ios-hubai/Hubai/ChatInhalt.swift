@@ -1108,6 +1108,15 @@ final class Vorleser: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, A
     private var holt: Set<Int> = []
     private var stelle = 0                 // Satz, der gerade dran ist
     private var lauf = 0                   // zählt die Vorlese-Läufe: Antworten zu einem alten Lauf werden verworfen
+    // Sprachmodus (Antonius 10.12.: so gut wie bei Claude und im Auto): schon vorlesen, während Hubai noch schreibt
+    var fremdeSitzung = false              // das Mikrofon läuft mit: Die Ton-Sitzung gehört dann der Aufnahme
+    private(set) var gesagt = ""           // alles, was in diesem Lauf zum Lesen eingereiht wurde (Echo erkennen beim Mithören)
+    private var strom = false              // der Text wächst noch
+    private var endeDa = true              // der ganze Text ist da
+    private var stromText: [Character] = []   // bisheriger Text des laufenden Abschnitts
+    private var stromWeg = 0               // so viele Zeichen davon sind schon eingereiht
+    private var iphoneModus = false        // das iPhone spricht (keine Stimme von hubai gewählt oder hubai antwortet nicht)
+    private var iphoneSaetze: Set<ObjectIdentifier> = []
 
     override init() {
         super.init()
@@ -1131,6 +1140,7 @@ final class Vorleser: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, A
         Task {
             guard let j = try? await HubaiAPI.post("stimmen", [:]), let w = j["wahl"] as? String else { return }
             Vorleser.wahlMerken(w)
+            if let u = j["unterbrechen"] as? Bool { UserDefaults.standard.set(u, forKey: "sprachUnterbrechen") }
         }
     }
 
@@ -1144,11 +1154,12 @@ final class Vorleser: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, A
         stopp()
         let t = ChatParser.klartext(text)
         guard !t.isEmpty else { fertig?(); return }
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-        try? AVAudioSession.sharedInstance().setActive(true)
+        sitzungAn()
         aktiv = id; fortschritt = 0; pausiert = false
         self.fertig = fertig
-        guard let s = Self.hubaiWahl else { iphoneLesen(t); return }
+        gesagt = t
+        guard let s = Self.hubaiWahl else { iphoneModus = true; iphoneSatz(t); return }
+        iphoneModus = false
         lauf += 1
         stuecke = Self.saetze(t); stelle = 0; toene = [:]; holt = []
         laenge = max(1, stuecke.reduce(0) { $0 + $1.count })
@@ -1161,19 +1172,127 @@ final class Vorleser: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, A
         }
         wahlAbgleichen()
     }
-    private func iphoneLesen(_ t: String) {
+    private func sitzungAn() {
+        guard !fremdeSitzung else { return }
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        try? AVAudioSession.sharedInstance().setActive(true)
+    }
+    private func sitzungAus() {
+        guard !fremdeSitzung else { return }
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+    /// Ein Stück mit der Stimme des iPhones sprechen (mehrere reihen sich hintereinander ein)
+    private func iphoneSatz(_ t: String) {
         let u = AVSpeechUtterance(string: t)
         u.voice = Self.stimme
         u.rate = Float(Double(AVSpeechUtteranceDefaultSpeechRate) * (0.98 + (tempo - 1) * 0.55))
-        u.preUtteranceDelay = 0.05
-        laenge = max(1, (t as NSString).length)
+        u.preUtteranceDelay = iphoneSaetze.isEmpty ? 0.05 : 0
+        if !strom { laenge = max(1, (t as NSString).length) }
+        iphoneSaetze.insert(ObjectIdentifier(u))
         synth.speak(u)
     }
     func stopp() {
         fertig = nil
         hubaiAus()
+        iphoneSaetze = []
         if synth.isSpeaking || synth.isPaused { synth.stopSpeaking(at: .immediate) }
         aktiv = nil; fortschritt = 0; pausiert = false
+        strom = false; endeDa = true; stromText = []; stromWeg = 0
+    }
+
+    // MARK: Mitlesen im Sprachmodus
+
+    /// Vorlesen, während Hubai noch schreibt. Jedes Mal den ganzen bisherigen Text geben, beim letzten Mal mit `ende`.
+    /// Gelesen wird Satz für Satz, sobald ein Satz fertig geschrieben ist. Fängt Hubai neu an (erst „Ich sehe nach“, dann die Antwort),
+    /// wird der alte Rest noch gelesen und der neue Text von vorn. `fertig` kommt, wenn alles gesprochen ist.
+    func mitlesen(_ text: String, id: String, ende: Bool, fertig: (() -> Void)? = nil) {
+        // Eine Karte, die Hubai gerade erst anfängt zu schreiben („[[frage:…“), wird nicht mitgelesen
+        var roh = text
+        if !ende, let auf = roh.range(of: "[[", options: .backwards), roh.range(of: "]]", range: auf.upperBound..<roh.endIndex) == nil {
+            roh = String(roh[..<auf.lowerBound])
+        }
+        let t = Array(ChatParser.klartext(roh).drop(while: { $0 == " " || $0 == "\n" }))
+        if aktiv != id || !strom {
+            if t.isEmpty { if ende { fertig?() }; return }
+            stopp()
+            sitzungAn()
+            aktiv = id; fortschritt = 0; pausiert = false
+            strom = true; endeDa = false; stromText = []; stromWeg = 0; gesagt = ""
+            lauf += 1
+            stuecke = []; stelle = 0; toene = [:]; holt = []; laenge = 1
+            iphoneModus = Self.hubaiWahl == nil
+            if !iphoneModus { wahlAbgleichen() }
+        }
+        if let f = fertig { self.fertig = f }
+        if t.isEmpty && !ende {
+            // Hubai sieht gerade etwas nach: den angefangenen Satz noch lesen
+            einreihen(String(stromText.dropFirst(stromWeg)))
+            stromWeg = stromText.count
+            return
+        }
+        if let j = Self.fortsetzung(alt: stromText, bis: stromWeg, neu: t) {
+            stromWeg = j
+        } else {
+            // neuer Abschnitt: den alten Rest noch lesen, dann von vorn
+            einreihen(String(stromText.dropFirst(stromWeg)))
+            stromWeg = 0
+        }
+        stromText = t
+        let bis = ende ? t.count : (Self.satzende(t, ab: stromWeg) ?? stromWeg)
+        if bis > stromWeg { einreihen(String(t[stromWeg..<bis])); stromWeg = bis }
+        guard ende else { return }
+        endeDa = true
+        if iphoneModus { if iphoneSaetze.isEmpty { allesGelesen() } }
+        else if spieler == nil && stelle >= stuecke.count { allesGelesen() }
+    }
+    /// Wo im neuen Text endet, was vom alten schon eingereiht ist? Verglichen werden nur Buchstaben und Ziffern, weil sich
+    /// Leerzeichen und Formatierung beim Schreiben noch ändern. nil = der neue Text ist ein anderer Abschnitt.
+    static func fortsetzung(alt: [Character], bis: Int, neu: [Character]) -> Int? {
+        func zaehlt(_ c: Character) -> Bool { c.isLetter || c.isNumber }
+        var j = 0
+        for i in 0..<min(bis, alt.count) where zaehlt(alt[i]) {
+            while j < neu.count, !zaehlt(neu[j]) { j += 1 }
+            guard j < neu.count, neu[j] == alt[i] else { return nil }
+            j += 1
+        }
+        while j < neu.count, !zaehlt(neu[j]) { j += 1 }
+        return j
+    }
+    /// Stelle hinter dem letzten fertig geschriebenen Satz ab `ab` (nil, wenn noch keiner fertig ist)
+    static func satzende(_ z: [Character], ab: Int) -> Int? {
+        var i = z.count - 2   // dem Satzzeichen muss schon etwas folgen, sonst kann der Satz noch weitergehen
+        while i >= ab && i >= 0 {
+            let c = z[i]
+            if c == "\n" { return i + 1 }
+            if (c == "." || c == "!" || c == "?" || c == "…" || c == ":") && (z[i + 1] == " " || z[i + 1] == "\n") {
+                let davor: Character = i >= 1 ? z[i - 1] : " "
+                let zweiDavor: Character = i >= 2 ? z[i - 2] : " "
+                let abkuerzung = c == "." && (davor.isNumber || zweiDavor == " " || zweiDavor == ".")
+                if !abkuerzung { return i + 1 }
+            }
+            i -= 1
+        }
+        return nil
+    }
+    /// Fertige Sätze hinten anhängen und loslesen
+    private func einreihen(_ s: String) {
+        let teile = Self.saetze(s)
+        guard !teile.isEmpty, aktiv != nil else { return }
+        gesagt += " " + teile.joined(separator: " ")
+        laenge += teile.reduce(0) { $0 + $1.count }
+        if iphoneModus { for t in teile { iphoneSatz(t) }; return }
+        let erster = stuecke.isEmpty && stelle == 0
+        stuecke.append(contentsOf: teile)
+        guard let st = Self.hubaiWahl else { return aufIphone() }
+        if spieler == nil && !pausiert { spielen() }
+        holen(stelle + 1, stimme: st); holen(stelle + 2, stimme: st)
+        guard erster else { return }
+        // Kommt der erste Ton nicht in 6 s, spricht das iPhone
+        let l = lauf
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+            guard let v = self, v.lauf == l, v.stelle == 0, v.spieler == nil, v.aktiv != nil, !v.pausiert else { return }
+            v.aufIphone()
+        }
     }
     func tempoWechseln() {
         tempo = tempo >= 1.5 ? 1.0 : tempo + 0.25
@@ -1234,7 +1353,7 @@ final class Vorleser: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, A
     }
     private func spielen() {
         guard aktiv != nil, !pausiert, spieler == nil, !stuecke.isEmpty else { return }
-        guard stelle < stuecke.count else { return allesGelesen() }
+        guard stelle < stuecke.count else { if endeDa { allesGelesen() }; return }
         guard let s = Self.hubaiWahl else { return aufIphone() }
         guard let d = toene[stelle] else { holen(stelle, stimme: s); return }
         guard let p = try? AVAudioPlayer(data: d) else { return aufIphone() }
@@ -1253,7 +1372,7 @@ final class Vorleser: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, A
             self.stelle += 1
             let gelesen = self.stuecke.prefix(self.stelle).reduce(0) { $0 + $1.count }
             self.fortschritt = min(1, Double(gelesen) / Double(self.laenge))
-            if self.stelle >= self.stuecke.count { self.allesGelesen() } else { self.spielen() }
+            if self.stelle < self.stuecke.count { self.spielen() } else if self.endeDa { self.allesGelesen() }
         }
     }
     /// hubai antwortet nicht (mehr): Den Rest liest das iPhone mit seiner Stimme
@@ -1261,7 +1380,8 @@ final class Vorleser: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, A
         let rest = stuecke.dropFirst(stelle).joined(separator: " ")
         hubaiAus()
         guard aktiv != nil else { return }
-        if rest.isEmpty { allesGelesen() } else { fortschritt = 0; iphoneLesen(rest) }
+        iphoneModus = true
+        if !rest.isEmpty { fortschritt = 0; iphoneSatz(rest) } else if endeDa { allesGelesen() }
     }
     private func hubaiAus() {
         lauf += 1
@@ -1273,7 +1393,8 @@ final class Vorleser: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, A
         hubaiAus()
         let f = fertig; fertig = nil
         aktiv = nil; fortschritt = 0; pausiert = false
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        iphoneSaetze = []; strom = false; endeDa = true; stromText = []; stromWeg = 0
+        sitzungAus()
         f?()
     }
 
@@ -1282,11 +1403,9 @@ final class Vorleser: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, A
     }
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) {
         DispatchQueue.main.async {
-            guard self.stuecke.isEmpty else { return }
-            let f = self.fertig; self.fertig = nil
-            self.aktiv = nil; self.fortschritt = 0
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            f?()
+            // Nur Sätze aus dem laufenden Vorlesen zählen; fertig ist es erst, wenn alle gesprochen sind und kein Text mehr kommt
+            guard self.iphoneSaetze.remove(ObjectIdentifier(u)) != nil, self.iphoneSaetze.isEmpty, self.endeDa, self.aktiv != nil else { return }
+            self.allesGelesen()
         }
     }
 }

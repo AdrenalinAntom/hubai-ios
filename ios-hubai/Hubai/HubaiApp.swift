@@ -420,7 +420,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         let id = d["id"] as? String
         switch art {
         case "status":
-            antwort(id, ["hpGespeichert": Schluessel.vorhanden(), "faceid": LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil), "sprache": true, "version": 12, "push": true, "standort": true, "weckwort": Weckwort.shared.an])
+            antwort(id, ["hpGespeichert": Schluessel.vorhanden(), "faceid": LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil), "sprache": true, "version": 13, "push": true, "standort": true, "weckwort": Weckwort.shared.an])
         case "deckel": deckelAuf { self.antwort(id, [:]) }
         case "kopieren":
             UIPasteboard.general.string = d["text"] as? String ?? ""
@@ -453,7 +453,10 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         case "mic-start": Sprache.shared.start(controller: self, id: id)
         case "mic-stop": Sprache.shared.stop()
         case "weckwort": Weckwort.shared.an = d["an"] as? Bool ?? true; antwort(id, ["an": Weckwort.shared.an])
-        case "stimme": Vorleser.wahlMerken(d["wahl"] as? String); antwort(id, [:])   // Vorlese-Stimme aus den Einstellungen (iphone oder eine Stimme von hubai)
+        case "stimme":   // Vorlese-Stimme aus den Einstellungen (iphone oder eine Stimme von hubai), dazu: im Sprachmodus dazwischenreden
+            Vorleser.wahlMerken(d["wahl"] as? String)
+            if let u = d["unterbrechen"] as? Bool { UserDefaults.standard.set(u, forKey: "sprachUnterbrechen") }
+            antwort(id, [:])
         case "haptik":
             switch d["stil"] as? String ?? "mittel" {
             case "leicht": UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -725,6 +728,29 @@ final class SprachAufnahme {
         schloss.unlock()
     }
 
+    /// Alles seit dem letzten Schnitt als WAV, ohne es herauszunehmen (Vorab-Erkennung in einer Sprechpause)
+    func kopie() -> Data? {
+        schloss.lock()
+        let t = toene
+        schloss.unlock()
+        guard t.count >= 9600 else { return nil }
+        return Self.wav(t)
+    }
+
+    /// Den Anfang wegnehmen (Unterbrechen im Sprachmodus: davor sprach nur Hubai)
+    func vorneWeg(sekunden: Double) {
+        schloss.lock()
+        let n = min(toene.count, max(0, Int(sekunden * 16000)) * 2)
+        if n > 0 { toene = Data(toene.dropFirst(n)) }
+        schloss.unlock()
+    }
+
+    var sekunden: Double {
+        schloss.lock()
+        defer { schloss.unlock() }
+        return Double(toene.count) / 32000
+    }
+
     static func wav(_ t: Data) -> Data {
         var k = Data()
         func u32(_ v: UInt32) { var w = v.littleEndian; k.append(Data(bytes: &w, count: 4)) }
@@ -765,22 +791,73 @@ final class Sprache {
     private var pauseBeendet = false   // Sprachmodus (H4): eine Pause beendet den Satz
     private var letzterPegel = Date.distantPast
     private var weckPausiert = false   // Weckwort schweigt, solange hier das Mikrofon läuft
+    // Sprachmodus wie im Auto (Antonius 10.12.): Satzende nach Stille, Vorab-Erkennung, Mithören während Hubai spricht
+    private var gesprochen = false          // er hat in dieser Aufnahme schon etwas gesagt
+    private var letzteSprache = Date()      // letzter Moment mit neuen Wörtern oder lauter Stimme
+    private var rauschen: Float = -60       // Grundpegel in dB: fällt sofort, steigt langsam
+    private var wortStand = ""              // erkannte Wörter ohne Satzzeichen (ändern sie sich, spricht er noch)
+    private var vorab: (zeit: Date, aufgabe: Task<String?, Never>)?   // Aufnahme, die in einer Sprechpause schon an hubai ging
+    private var echoGewuenscht = false      // Echo-Unterdrückung des iPhones einschalten (Unterbrechen per Stimme)
+    private var echoAn = false              // … und sie läuft wirklich
+    private var mithoeren = false           // Hubai spricht gerade: nur auf fremde Wörter achten
+    private var hubaiSagt: () -> String = { "" }
+    private var fremdZuvor = 0              // fremde Wörter im vorigen Zwischenstand
+    private var vorlauf = 0                 // nach dem Unterbrechen: so viele Wörter am Anfang gehörten noch Hubai
+    private var unterbrochenNr: Set<Int> = []   // Abschnitte, die mit einem Unterbrechen begannen (Echo am Anfang möglich)
+    private var startNr = 0                 // zählt die Starts: Ein abgebrochener Start schaltet das Mikrofon nicht mehr ein
+    static let stoppWoerter: Set<String> = ["stopp", "stop", "halt", "warte", "moment", "hubai", "pause", "abbrechen", "genug", "reicht", "ruhe"]
+
+    /// Über Bluetooth würde das offene Mikrofon den Ton auf Telefon-Qualität drücken: Dort wird nur per Tippen unterbrochen
+    static var tonUeberBluetooth: Bool {
+        AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .bluetoothA2DP || $0.portType == .bluetoothHFP || $0.portType == .bluetoothLE }
+    }
+    /// Wörter, die beim Vorlesen aus Zahlen und Zeichen entstehen („14:30“ wird „vierzehn Uhr dreißig“, „€“ wird „Euro“):
+    /// Sie stehen so nicht in Hubais Text, sind beim Mithören aber trotzdem Hubais eigene Stimme.
+    private static let leseWoerter: Set<String> = ["euro", "cent", "prozent", "grad", "celsius", "uhr", "komma", "punkt", "zum", "beispiel", "circa",
+        "kilometer", "meter", "stunde", "stunden", "minuten", "sekunden", "und", "plus", "minus", "gleich", "pro", "link", "januar", "februar", "märz",
+        "april", "mai", "juni", "juli", "august", "september", "oktober", "november", "dezember", "million", "millionen", "milliarde", "milliarden"]
+    private static let zahlTeile = ["hundert", "tausend", "zwanzig", "dreißig", "vierzig", "fünfzig", "sechzig", "siebzig", "achtzig", "neunzig",
+        "sieben", "zwölf", "zehn", "eins", "zwei", "drei", "vier", "fünf", "sechs", "sech", "sieb", "acht", "neun", "null", "elf", "ein", "und",
+        "sten", "ste", "ten", "te"]
+    static func gesprocheneForm(_ w: String) -> Bool {
+        if leseWoerter.contains(w) || w.allSatisfy({ $0.isNumber }) { return true }
+        var rest = Substring(w)
+        while !rest.isEmpty {
+            guard let teil = zahlTeile.first(where: { rest.hasPrefix($0) }) else { return false }
+            rest = rest.dropFirst(teil.count)
+        }
+        return true
+    }
+    /// Nur Buchstaben und Ziffern, klein: zum Vergleichen von Wörtern
+    static func nurWoerter(_ t: String) -> String { String(t.lowercased().filter { $0.isLetter || $0.isNumber }) }
+    static func woerter(_ t: String) -> [String] { t.lowercased().split(whereSeparator: { !($0.isLetter || $0.isNumber) }).map(String.init) }
 
     func start(controller: HubaiController, id: String?) {
         weak var c = controller
         start(melden: { c?.senden($0) }, bereit: { c?.antwort(id, [:]) }, scheitern: { c?.fehler(id, $0) }, pauseBeendet: false)
     }
     /// Für den nativen Chat: melden bekommt ["art": "mic"|"pegel", …] wie die Seite
-    func start(melden: @escaping ([String: Any]) -> Void, bereit: @escaping () -> Void = {}, scheitern: @escaping (String) -> Void = { _ in }, pauseBeendet: Bool = false) {
+    /// echo: Echo-Unterdrückung an (Sprachmodus). mithoeren: Hubai spricht gerade und nennt hier seinen Text; gemeldet wird
+    /// dann nur ["art": "unterbrochen"], sobald Antonius dazwischenredet, und ab da läuft die Aufnahme normal weiter.
+    func start(melden: @escaping ([String: Any]) -> Void, bereit: @escaping () -> Void = {}, scheitern: @escaping (String) -> Void = { _ in }, pauseBeendet: Bool = false, echo: Bool = false, mithoeren: (() -> String)? = nil) {
         // Läuft noch eine Aufnahme (oder prüft hubai noch), bekommt sie ihren bisherigen Text als Ergebnis
-        if anfrage != nil || (schliesst && !fertigGemeldet) { stopIntern(); fertigMelden() }
+        if anfrage != nil || (schliesst && !fertigGemeldet) {
+            let nurMitgehoert = self.mithoeren
+            stopIntern()
+            if nurMitgehoert { fertigGemeldet = true } else { fertigMelden() }
+        }
         lauf += 1
         self.melden = melden; self.bereit = bereit; self.scheitern = scheitern; self.pauseBeendet = pauseBeendet
+        echoGewuenscht = echo
+        self.mithoeren = mithoeren != nil
+        hubaiSagt = mithoeren ?? { "" }
+        startNr += 1
+        let nr = startNr
         SFSpeechRecognizer.requestAuthorization { st in
-            guard st == .authorized else { return DispatchQueue.main.async { self.ende(fehler: "Spracherkennung ist in den Einstellungen aus (Einstellungen → Hubai)", id: nil) } }
+            guard st == .authorized else { return DispatchQueue.main.async { if self.startNr == nr { self.ende(fehler: "Spracherkennung ist in den Einstellungen aus (Einstellungen → Hubai)", id: nil) } } }
             AVAudioSession.sharedInstance().requestRecordPermission { ok in
-                guard ok else { return DispatchQueue.main.async { self.ende(fehler: "Mikrofon ist in den Einstellungen aus (Einstellungen → Hubai)", id: nil) } }
-                DispatchQueue.main.async { self.los(id: nil) }
+                guard ok else { return DispatchQueue.main.async { if self.startNr == nr { self.ende(fehler: "Mikrofon ist in den Einstellungen aus (Einstellungen → Hubai)", id: nil) } } }
+                DispatchQueue.main.async { if self.startNr == nr { self.los(id: nil) } }
             }
         }
     }
@@ -790,13 +867,22 @@ final class Sprache {
         lauf += 1
         text = ""; teilText = ""; roh = []; genau = [:]; offen = 0; stoppNr = nil; schliesst = false; warten = 6
         nutzerStop = false; fertigGemeldet = false
+        gesprochen = false; letzteSprache = Date(); rauschen = -60; wortStand = ""; vorabWeg()
+        fremdZuvor = 0; vorlauf = 0; unterbrochenNr = []
         aufnahme.leeren()
         guard let erkenner = erkenner, erkenner.isAvailable else { return ende(fehler: "Spracherkennung gerade nicht verfügbar", id: id) }
         do {
             let s = AVAudioSession.sharedInstance()
-            try s.setCategory(.playAndRecord, mode: .measurement, options: [.duckOthers, .defaultToSpeaker, .allowBluetooth])
+            try s.setCategory(.playAndRecord, mode: echoGewuenscht ? .default : .measurement, options: [.duckOthers, .defaultToSpeaker, .allowBluetooth])
             try s.setActive(true, options: .notifyOthersOnDeactivation)
             let eingang = motor.inputNode
+            // Echo-Unterdrückung (Sprachmodus): Das Mikrofon hört Hubais eigene Stimme dann kaum, er kann dazwischenreden.
+            // Geht sie nicht an, läuft alles wie ohne (fremde Wörter werden trotzdem am Text erkannt).
+            if eingang.isVoiceProcessingEnabled != echoGewuenscht { try? eingang.setVoiceProcessingEnabled(echoGewuenscht) }
+            if eingang.isVoiceProcessingEnabled, #available(iOS 17.0, *) {
+                eingang.voiceProcessingOtherAudioDuckingConfiguration = AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: false, duckingLevel: .min)
+            }
+            echoAn = eingang.isVoiceProcessingEnabled
             let format = eingang.outputFormat(forBus: 0)
             eingang.removeTap(onBus: 0)
             eingang.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] puffer, _ in
@@ -809,6 +895,13 @@ final class Sprache {
             neueAufgabe()
             bereit()
         } catch {
+            // Mit Echo-Unterdrückung ging das Mikrofon nicht an: einmal ohne versuchen (dann wird nur per Tippen unterbrochen)
+            if echoGewuenscht {
+                echoGewuenscht = false
+                motor.inputNode.removeTap(onBus: 0)
+                try? motor.inputNode.setVoiceProcessingEnabled(false)
+                return los(id: id)
+            }
             ende(fehler: "Mikrofon: " + error.localizedDescription, id: id)
         }
     }
@@ -830,18 +923,32 @@ final class Sprache {
         anfrage = a
         var abschnittFertig = false
         let l = lauf
+        // Neuer Abschnitt: Beim Mithören beginnt die Aufnahme mit ihm neu, damit die Zeiten der Wörter zur Aufnahme passen
+        vorlauf = 0; fremdZuvor = 0
+        if mithoeren { aufnahme.leeren() }
         aufgabe = erkenner.recognitionTask(with: a) { [weak self] r, e in
             DispatchQueue.main.async {
                 guard let self = self, self.lauf == l, !abschnittFertig, !self.fertigGemeldet, !self.schliesst else { return }
-                if let r = r {
-                    self.teilText = r.bestTranscription.formattedString
+                // Hubai spricht: nichts melden, nur prüfen, ob er dazwischenredet (dann geht es gleich normal weiter)
+                if let r = r, !self.mithoeren || self.dazwischen(r.bestTranscription) {
+                    self.teilText = self.vorlauf > 0
+                        ? r.bestTranscription.segments.dropFirst(self.vorlauf).map { $0.substring }.joined(separator: " ")
+                        : r.bestTranscription.formattedString
                     if let nr = self.stoppNr, nr < self.roh.count { self.roh[nr] = self.teilText }
                     self.text = self.gesamt()
+                    let w = Sprache.nurWoerter(self.teilText)
+                    if w != self.wortStand { self.wortStand = w; if !w.isEmpty { self.gesprochen = true; self.letzteSprache = Date() } }
                     if !r.isFinal || !self.nutzerStop { self.melden(["art": "mic", "text": self.text, "fertig": false, "genau": true]) }
                 }
                 let ende = (r?.isFinal ?? false) || e != nil
                 guard ende else { return }
                 abschnittFertig = true
+                if self.mithoeren {
+                    // Abschnitt endet, während Hubai spricht: neu ansetzen und weiter mithören
+                    self.anfrage?.endAudio()
+                    self.neueAufgabe()
+                    return
+                }
                 if self.nutzerStop || (self.pauseBeendet && !self.text.trimmingCharacters(in: .whitespaces).isEmpty) {
                     self.abschliessen()
                 } else {
@@ -859,20 +966,103 @@ final class Sprache {
         guard stoppNr == nil else { return }
         let t = teilText.trimmingCharacters(in: .whitespacesAndNewlines)
         teilText = ""
+        vorabWeg()
         guard !t.isEmpty else { return }
         roh.append(t)
+        if vorlauf > 0 { unterbrochenNr.insert(roh.count - 1) }
         if let wav = wav { hubaiFragen(roh.count - 1, wav) }
     }
-    private func hubaiFragen(_ nr: Int, _ wav: Data) {
+    /// vorab: Die Aufnahme ging in der Sprechpause schon an hubai; kam danach nichts mehr dazu, zählt dieses Ergebnis (spart die Wartezeit)
+    private func hubaiFragen(_ nr: Int, _ wav: Data, vorab v: Task<String?, Never>? = nil) {
         let l = lauf
         let sek = Double(wav.count) / 32000
         offen += 1
         // Gemessen am 10.12. auf hubai: 15 s Sprache brauchen 3,6 s, 30 s brauchen 7 s, 60 s brauchen 12 s. Ohne Netz kommt der Fehler sofort.
         warten = max(warten, min(40, 6 + sek * 0.35))
         Task {
-            let t = await HubaiAPI.erkennen(wav, zeit: min(60, 10 + sek * 0.5))
-            DispatchQueue.main.async { self.hubaiAntwort(l, nr, t) }
+            var t: String? = nil
+            if let v = v { t = await v.value }
+            if (t ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { t = await HubaiAPI.erkennen(wav, zeit: min(60, 10 + sek * 0.5)) }
+            let ergebnis = t
+            DispatchQueue.main.async { self.hubaiAntwort(l, nr, ergebnis) }
         }
+    }
+    private func vorabWeg() {
+        vorab?.aufgabe.cancel()
+        vorab = nil
+    }
+    /// Sprachmodus, wie im Auto: 1,3 s Stille nach dem Sprechen beenden den Satz. Schon nach 0,5 s geht die Aufnahme vorab an hubai.
+    /// „Stille“ heißt: keine neuen Wörter und der Pegel liegt nicht deutlich über dem Grundrauschen.
+    private func stilleMessen(_ db: Float) {
+        guard pauseBeendet, !mithoeren, anfrage != nil, !nutzerStop, !schliesst else { return }
+        rauschen = db < rauschen ? db : min(db, rauschen + 0.25)
+        if db > max(rauschen + 9, -50) { letzteSprache = Date() }
+        guard gesprochen else { return }
+        let still = Date().timeIntervalSince(letzteSprache)
+        if still >= 1.3 {
+            stop()
+        } else if still >= 0.5, stoppNr == nil, vorab.map({ $0.zeit < letzteSprache }) ?? true, let wav = aufnahme.kopie() {
+            vorab?.aufgabe.cancel()
+            let sek = Double(wav.count) / 32000
+            vorab = (zeit: Date(), aufgabe: Task<String?, Never> { await HubaiAPI.erkennen(wav, zeit: min(60, 10 + sek * 0.5)) })
+        }
+    }
+    /// Hubai spricht und das Mikrofon hört mit. Wörter aus Hubais eigenem Text sind Echo. Zwei fremde Wörter (über zwei
+    /// Zwischenstände hinweg) oder ein klares „Stopp“, „Warte“, „Hubai“ heißen: Er redet dazwischen. Dann zählt alles ab
+    /// seinem ersten Wort als neue Nachricht, und die Aufnahme davor (nur Hubais Stimme) fällt weg.
+    private func dazwischen(_ t: SFTranscription) -> Bool {
+        // Ohne Echo-Unterdrückung hört das Mikrofon vor allem Hubai selbst: Dann wird nur per Tippen unterbrochen
+        guard echoAn else { return false }
+        let eigene = Set(Sprache.woerter(hubaiSagt()))
+        let seg = t.segments
+        var erstes = -1
+        var zahl = 0
+        var stark = false
+        for (i, s) in seg.enumerated() {
+            let w = Sprache.nurWoerter(s.substring)
+            guard w.count >= 2, !eigene.contains(w), !Sprache.gesprocheneForm(w) else { continue }
+            // lange Wörter auch als Anfang oder Ende eines Wortes von Hubai gelten lassen (die Erkennung hört Echo oft halb)
+            if w.count >= 5, eigene.contains(where: { $0.count >= 5 && ($0.hasPrefix(w) || w.hasPrefix($0)) }) { continue }
+            if erstes < 0 { erstes = i }
+            zahl += 1
+            if Sprache.stoppWoerter.contains(w) { stark = true }
+        }
+        let zuvor = fremdZuvor
+        fremdZuvor = zahl
+        guard erstes >= 0, stark || (zahl >= 2 && zuvor >= 1) else { return false }
+        mithoeren = false
+        vorlauf = erstes
+        let ab = seg[erstes].timestamp
+        // Ohne Zeitangabe der Erkennung: nur die letzten Sekunden behalten (rund 0,4 s je Wort und etwas Vorlauf)
+        aufnahme.vorneWeg(sekunden: ab > 0 || erstes == 0 ? max(0, ab - 0.25) : max(0, aufnahme.sekunden - (1.5 + 0.4 * Double(seg.count - erstes))))
+        gesprochen = true; letzteSprache = Date(); wortStand = ""; rauschen = -60
+        vorabWeg()
+        melden(["art": "unterbrochen"])
+        return true
+    }
+    /// Hubai ist fertig mit Sprechen und das Mikrofon läuft schon: Ab jetzt zählt, was er sagt. false = Mikrofon läuft nicht (mehr).
+    func jetztZuhoeren() -> Bool {
+        guard mithoeren, anfrage != nil, motor.isRunning else { return false }
+        mithoeren = false
+        lauf += 1
+        text = ""; teilText = ""; roh = []; genau = [:]; offen = 0; stoppNr = nil; schliesst = false; warten = 6
+        nutzerStop = false; fertigGemeldet = false
+        gesprochen = false; letzteSprache = Date(); rauschen = -60; wortStand = ""; vorabWeg()
+        unterbrochenNr = []
+        aufnahme.leeren()
+        aufgabe?.cancel()
+        anfrage?.endAudio()
+        neueAufgabe()
+        return true
+    }
+    /// Mikrofon aus, ohne etwas zu melden (Sprachmodus wird geschlossen, während Hubai spricht)
+    func abbrechen() {
+        lauf += 1
+        startNr += 1
+        mithoeren = false
+        fertigGemeldet = true
+        vorabWeg()
+        stopIntern()
     }
     private func hubaiAntwort(_ l: Int, _ nr: Int, _ t: String?) {
         guard l == lauf else { return }
@@ -881,7 +1071,9 @@ final class Sprache {
             // Hat hubai viel weniger verstanden als das iPhone (leise gesprochen, Aufnahme abgeschnitten), bleibt der iPhone-Text
             let woerterHubai = t.split(separator: " ").count
             let woerterIphone = roh[nr].split(separator: " ").count
-            if woerterIphone < 8 || woerterHubai * 5 >= woerterIphone * 2 { genau[nr] = t }
+            // Nach einem Unterbrechen kann am Anfang der Aufnahme noch Hubais Stimme liegen: Hört hubai viel mehr als das iPhone, bleibt der iPhone-Text
+            let echoVerdacht = unterbrochenNr.contains(nr) && woerterHubai > woerterIphone * 2 + 3
+            if !echoVerdacht && (woerterIphone < 8 || woerterHubai * 5 >= woerterIphone * 2) { genau[nr] = t }
         }
         guard !fertigGemeldet else { return }
         if schliesst {
@@ -918,9 +1110,10 @@ final class Sprache {
         let n = Int(p.frameLength)
         for i in 0..<n { summe += d[i] * d[i] }
         let rms = sqrt(summe / Float(max(n, 1)))
-        let wert = min(1, max(0.08, (20 * log10(max(rms, 1e-6)) + 55) / 45))
+        let db = 20 * log10(max(rms, 1e-6))
+        let wert = min(1, max(0.08, (db + 55) / 45))
         let m = melden
-        DispatchQueue.main.async { m(["art": "pegel", "wert": wert]) }
+        DispatchQueue.main.async { m(["art": "pegel", "wert": wert]); self.stilleMessen(db) }
     }
     func stop() {
         guard anfrage != nil else { return }
@@ -932,7 +1125,11 @@ final class Sprache {
         if stoppNr == nil, let wav = aufnahme.schneiden() {
             roh.append(teilText)
             stoppNr = roh.count - 1
-            hubaiFragen(roh.count - 1, wav)
+            if vorlauf > 0 { unterbrochenNr.insert(roh.count - 1) }
+            // Seit der Vorab-Erkennung kam nichts mehr dazu: Ihr Ergebnis zählt
+            let v = vorab.flatMap { $0.zeit >= letzteSprache ? $0.aufgabe : nil }
+            if v == nil { vorabWeg() } else { vorab = nil }
+            hubaiFragen(roh.count - 1, wav, vorab: v)
         }
         // Falls das Endergebnis vom iPhone ausbleibt: nach 1,5 s mit dem bisherigen Text abschließen
         let l = lauf

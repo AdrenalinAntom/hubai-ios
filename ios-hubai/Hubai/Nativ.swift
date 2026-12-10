@@ -397,7 +397,8 @@ final class ChatModell: ObservableObject {
         }
     }
 
-    func senden(_ text: String, anhaenge: [String] = [], sprache: Bool = false) async -> Bool {
+    /// gespraech: aus dem Sprachmodus, die Antwort wird vorgelesen (Hubai antwortet dann kurz und gesprochen)
+    func senden(_ text: String, anhaenge: [String] = [], sprache: Bool = false, gespraech: Bool = false) async -> Bool {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty || !anhaenge.isEmpty, !sendet else { return false }
         sendet = true
@@ -408,6 +409,7 @@ final class ChatModell: ObservableObject {
         do {
             var daten: [String: Any] = ["id": id, "text": t, "anhaenge": anhaenge]
             if sprache { daten["sprache"] = true }
+            if gespraech { daten["sprachmodus"] = true }
             if istNeu { daten["ki"] = ki }
             let j = try await HubaiAPI.post("chat-senden", daten)
             if let neu = j["id"] as? String, neu != id { generation += 1; id = neu; if titel.isEmpty { titel = String(t.prefix(60)) } }

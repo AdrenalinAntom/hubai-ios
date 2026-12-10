@@ -453,6 +453,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         case "mic-start": Sprache.shared.start(controller: self, id: id)
         case "mic-stop": Sprache.shared.stop()
         case "weckwort": Weckwort.shared.an = d["an"] as? Bool ?? true; antwort(id, ["an": Weckwort.shared.an])
+        case "stimme": Vorleser.wahlMerken(d["wahl"] as? String); antwort(id, [:])   // Vorlese-Stimme aus den Einstellungen (iphone oder eine Stimme von hubai)
         case "haptik":
             switch d["stil"] as? String ?? "mittel" {
             case "leicht": UIImpactFeedbackGenerator(style: .light).impactOccurred()

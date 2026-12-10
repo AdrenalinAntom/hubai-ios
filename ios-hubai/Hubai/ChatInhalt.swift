@@ -1089,7 +1089,10 @@ struct ZoomBild: UIViewRepresentable {
 
 // MARK: - Vorlesen (Entwurf H5)
 
-final class Vorleser: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
+/// Vorlesen. Seit 10.12. (Antonius: Stimme der Handy-App verbessern) auf Wunsch mit einer Stimme von hubai:
+/// Der Text geht Satz für Satz an /z/sprechen, der Ton kommt zurück und wird hier abgespielt. Die Wahl trifft er in der App
+/// (KIs & Regeln, Vorlese-Stimme). Ohne Netz, bei einem Fehler oder mit der Wahl „iPhone-Stimme“ spricht das iPhone selbst.
+final class Vorleser: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate {
     static let shared = Vorleser()
     private let synth = AVSpeechSynthesizer()
     @Published var aktiv: String?          // id der Nachricht, die gerade gelesen wird
@@ -1098,11 +1101,19 @@ final class Vorleser: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published var tempo: Double = 1.0     // 1.0 / 1.25 / 1.5
     private var laenge = 1
     private var fertig: (() -> Void)?
+    // Stimme von hubai
+    private var spieler: AVAudioPlayer?
+    private var stuecke: [String] = []     // der Text in Sätzen; leer = das iPhone spricht
+    private var toene: [Int: Data] = [:]   // schon geholter Ton je Satz
+    private var holt: Set<Int> = []
+    private var stelle = 0                 // Satz, der gerade dran ist
+    private var lauf = 0                   // zählt die Vorlese-Läufe: Antworten zu einem alten Lauf werden verworfen
 
     override init() {
         super.init()
         synth.delegate = self
         tempo = UserDefaults.standard.double(forKey: "vorleseTempo") == 0 ? 1.0 : UserDefaults.standard.double(forKey: "vorleseTempo")
+        wahlAbgleichen()
     }
 
     /// Beste deutsche Stimme auf dem iPhone (Premium vor Erweitert vor Standard)
@@ -1110,31 +1121,160 @@ final class Vorleser: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         let de = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("de") }
         return de.max { a, b in a.quality.rawValue < b.quality.rawValue } ?? AVSpeechSynthesisVoice(language: "de-DE")
     }
+    /// Gewählte Stimme von hubai; nil = iPhone-Stimme. Die Seite meldet die Wahl (Brücke „stimme“), dazu gleicht die App sie selbst ab.
+    static var hubaiWahl: String? {
+        let w = UserDefaults.standard.string(forKey: "stimmeWahl") ?? "iphone"
+        return w.isEmpty || w == "iphone" ? nil : w
+    }
+    static func wahlMerken(_ w: String?) { UserDefaults.standard.set(w ?? "iphone", forKey: "stimmeWahl") }
+    func wahlAbgleichen() {
+        Task {
+            guard let j = try? await HubaiAPI.post("stimmen", [:]), let w = j["wahl"] as? String else { return }
+            Vorleser.wahlMerken(w)
+        }
+    }
 
     func lesen(_ text: String, id: String, fertig: (() -> Void)? = nil) {
-        if aktiv == id { if synth.isPaused { synth.continueSpeaking(); pausiert = false } else { synth.pauseSpeaking(at: .word); pausiert = true }; return }
+        if aktiv == id {
+            if !stuecke.isEmpty {
+                if pausiert { pausiert = false; if let p = spieler { p.play() } else { spielen() } } else { pausiert = true; spieler?.pause() }
+            } else if synth.isPaused { synth.continueSpeaking(); pausiert = false } else { synth.pauseSpeaking(at: .word); pausiert = true }
+            return
+        }
         stopp()
         let t = ChatParser.klartext(text)
         guard !t.isEmpty else { fertig?(); return }
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
         try? AVAudioSession.sharedInstance().setActive(true)
+        aktiv = id; fortschritt = 0; pausiert = false
+        self.fertig = fertig
+        guard let s = Self.hubaiWahl else { iphoneLesen(t); return }
+        lauf += 1
+        stuecke = Self.saetze(t); stelle = 0; toene = [:]; holt = []
+        laenge = max(1, stuecke.reduce(0) { $0 + $1.count })
+        holen(0, stimme: s); holen(1, stimme: s)
+        // Kommt der erste Ton nicht in 6 s, spricht das iPhone
+        let l = lauf
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+            guard let v = self, v.lauf == l, v.stelle == 0, v.spieler == nil, v.aktiv != nil, !v.pausiert else { return }
+            v.aufIphone()
+        }
+        wahlAbgleichen()
+    }
+    private func iphoneLesen(_ t: String) {
         let u = AVSpeechUtterance(string: t)
         u.voice = Self.stimme
         u.rate = Float(Double(AVSpeechUtteranceDefaultSpeechRate) * (0.98 + (tempo - 1) * 0.55))
         u.preUtteranceDelay = 0.05
         laenge = max(1, (t as NSString).length)
-        aktiv = id; fortschritt = 0; pausiert = false
-        self.fertig = fertig
         synth.speak(u)
     }
     func stopp() {
         fertig = nil
+        hubaiAus()
         if synth.isSpeaking || synth.isPaused { synth.stopSpeaking(at: .immediate) }
         aktiv = nil; fortschritt = 0; pausiert = false
     }
     func tempoWechseln() {
         tempo = tempo >= 1.5 ? 1.0 : tempo + 0.25
         UserDefaults.standard.set(tempo, forKey: "vorleseTempo")
+        spieler?.rate = Float(tempo)
+    }
+
+    // MARK: Stimme von hubai
+
+    /// Text in Stücke zum Vorlesen teilen: an Satzenden, lange Sätze an einem Komma oder Leerzeichen. Abkürzungen („z. B.“) und
+    /// Zahlen mit Punkt („am 10. Dezember“) trennen nicht. Kurze Sätze kommen zusammen, nur der erste bleibt kurz, damit es schnell losgeht.
+    static func saetze(_ t: String) -> [String] {
+        let z = Array(t)
+        var roh: [String] = []
+        var akt = ""
+        for i in 0..<z.count {
+            let c = z[i]
+            akt.append(c)
+            let danach: Character = i + 1 < z.count ? z[i + 1] : " "
+            let davor: Character = i >= 1 ? z[i - 1] : " "
+            let zweiDavor: Character = i >= 2 ? z[i - 2] : " "
+            let abkuerzung = c == "." && (davor.isNumber || zweiDavor == " " || zweiDavor == ".")
+            let satzende = (c == "." || c == "!" || c == "?" || c == "…" || c == ":") && (danach == " " || danach == "\n") && akt.count >= 30 && !abkuerzung
+            let zeile = c == "\n" && akt.count >= 12
+            let lang = akt.count >= 240 && (c == " " || c == ",")
+            if satzende || zeile || lang {
+                let s = akt.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !s.isEmpty { roh.append(s) }
+                akt = ""
+            }
+        }
+        let rest = akt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rest.isEmpty { roh.append(rest) }
+        var aus: [String] = []
+        for s in roh {
+            if aus.count > 1, let l = aus.last, l.count + s.count < 220 { aus[aus.count - 1] = l + " " + s } else { aus.append(s) }
+        }
+        return aus
+    }
+    private func holen(_ i: Int, stimme: String) {
+        guard i < stuecke.count, toene[i] == nil, !holt.contains(i) else { return }
+        holt.insert(i)
+        let l = lauf
+        let text = stuecke[i]
+        Task {
+            let d = await HubaiAPI.sprechen(text, stimme: stimme)
+            DispatchQueue.main.async {
+                guard self.lauf == l else { return }
+                self.holt.remove(i)
+                if let d = d {
+                    self.toene[i] = d
+                    if i == self.stelle && self.spieler == nil { self.spielen() }
+                } else if i == self.stelle && self.spieler == nil {
+                    self.aufIphone()   // dieser Satz kam nicht: ab hier liest das iPhone
+                }
+            }
+        }
+    }
+    private func spielen() {
+        guard aktiv != nil, !pausiert, spieler == nil, !stuecke.isEmpty else { return }
+        guard stelle < stuecke.count else { return allesGelesen() }
+        guard let s = Self.hubaiWahl else { return aufIphone() }
+        guard let d = toene[stelle] else { holen(stelle, stimme: s); return }
+        guard let p = try? AVAudioPlayer(data: d) else { return aufIphone() }
+        toene[stelle] = nil
+        p.delegate = self
+        p.enableRate = true
+        p.rate = Float(tempo)
+        spieler = p
+        if !p.play() { spieler = nil; return aufIphone() }
+        holen(stelle + 1, stimme: s); holen(stelle + 2, stimme: s)
+    }
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        DispatchQueue.main.async {
+            guard player === self.spieler else { return }
+            self.spieler = nil
+            self.stelle += 1
+            let gelesen = self.stuecke.prefix(self.stelle).reduce(0) { $0 + $1.count }
+            self.fortschritt = min(1, Double(gelesen) / Double(self.laenge))
+            if self.stelle >= self.stuecke.count { self.allesGelesen() } else { self.spielen() }
+        }
+    }
+    /// hubai antwortet nicht (mehr): Den Rest liest das iPhone mit seiner Stimme
+    private func aufIphone() {
+        let rest = stuecke.dropFirst(stelle).joined(separator: " ")
+        hubaiAus()
+        guard aktiv != nil else { return }
+        if rest.isEmpty { allesGelesen() } else { fortschritt = 0; iphoneLesen(rest) }
+    }
+    private func hubaiAus() {
+        lauf += 1
+        if let p = spieler { p.delegate = nil; p.stop() }
+        spieler = nil
+        stuecke = []; toene = [:]; holt = []; stelle = 0
+    }
+    private func allesGelesen() {
+        hubaiAus()
+        let f = fertig; fertig = nil
+        aktiv = nil; fortschritt = 0; pausiert = false
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        f?()
     }
 
     func speechSynthesizer(_ s: AVSpeechSynthesizer, willSpeakRangeOfSpeechString r: NSRange, utterance: AVSpeechUtterance) {
@@ -1142,6 +1282,7 @@ final class Vorleser: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     }
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) {
         DispatchQueue.main.async {
+            guard self.stuecke.isEmpty else { return }
             let f = self.fertig; self.fertig = nil
             self.aktiv = nil; self.fortschritt = 0
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)

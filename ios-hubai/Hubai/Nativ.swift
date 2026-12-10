@@ -77,6 +77,19 @@ enum HubaiAPI {
         return j["text"] as? String
     }
 
+    /// Ton für einen Satz mit einer Stimme von hubai (Antonius 10.12.). nil, wenn hubai nicht antwortet; dann spricht das iPhone.
+    static func sprechen(_ text: String, stimme: String) async -> Data? {
+        var r = URLRequest(url: basis.appendingPathComponent("z/sprechen"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        r.httpMethod = "POST"
+        r.setValue("1", forHTTPHeaderField: "x-zentrale")
+        r.setValue("application/json", forHTTPHeaderField: "content-type")
+        r.httpBody = try? JSONSerialization.data(withJSONObject: ["text": text, "stimme": stimme])
+        guard let (d, antwort) = try? await URLSession.shared.data(for: r),
+              let h = antwort as? HTTPURLResponse, h.statusCode == 200,
+              (h.value(forHTTPHeaderField: "content-type") ?? "").hasPrefix("audio/"), d.count > 100 else { return nil }
+        return d
+    }
+
     static func dateiURL(_ pfad: String) -> URL {
         let teile = pfad.split(separator: "/").map { String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))) ?? String($0) }
         return URL(string: basis.absoluteString + "/z/datei/" + teile.joined(separator: "/"))!

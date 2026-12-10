@@ -866,9 +866,10 @@ final class Sprache {
         let l = lauf
         let sek = Double(wav.count) / 32000
         offen += 1
-        warten = max(warten, min(25, 5 + sek * 0.25))
+        // Gemessen am 10.12. auf hubai: 15 s Sprache brauchen 3,6 s, 30 s brauchen 7 s, 60 s brauchen 12 s. Ohne Netz kommt der Fehler sofort.
+        warten = max(warten, min(40, 6 + sek * 0.35))
         Task {
-            let t = await HubaiAPI.erkennen(wav, zeit: min(40, 8 + sek * 0.3))
+            let t = await HubaiAPI.erkennen(wav, zeit: min(60, 10 + sek * 0.5))
             DispatchQueue.main.async { self.hubaiAntwort(l, nr, t) }
         }
     }

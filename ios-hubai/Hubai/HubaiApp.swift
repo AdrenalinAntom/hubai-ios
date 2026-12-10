@@ -420,7 +420,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         let id = d["id"] as? String
         switch art {
         case "status":
-            antwort(id, ["hpGespeichert": Schluessel.vorhanden(), "faceid": LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil), "sprache": true, "version": 11, "push": true, "standort": true, "weckwort": Weckwort.shared.an])
+            antwort(id, ["hpGespeichert": Schluessel.vorhanden(), "faceid": LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil), "sprache": true, "version": 12, "push": true, "standort": true, "weckwort": Weckwort.shared.an])
         case "deckel": deckelAuf { self.antwort(id, [:]) }
         case "kopieren":
             UIPasteboard.general.string = d["text"] as? String ?? ""
@@ -672,7 +672,73 @@ enum Schluessel {
     static func loeschen() { SecItemDelete(basis as CFDictionary); UserDefaults.standard.set(false, forKey: merker) }
 }
 
+/// Aufnahme für die genaue Erkennung auf hubai (Antonius 10.12.: „bei der Handy-App ist das Sprachmodell gar nicht gut“).
+/// Das Mikrofon liefert meist 48 kHz; hubai will 16 kHz mono 16 bit. Die Aufnahme bleibt nur im Speicher.
+final class SprachAufnahme {
+    private let schloss = NSLock()
+    private var toene = Data()
+    private var summe: Float = 0
+    private var zahl: Float = 0
+    private var phase = 0.0
+    private var letzter: Int16 = 0
+    private static let hoechstens = 32000 * 600   // 10 Minuten je Abschnitt
+
+    /// Vom Mikrofon (Audio-Thread): auf 16 kHz bringen (Mittelwert je Schritt) und anhängen
+    func anhaengen(_ p: AVAudioPCMBuffer) {
+        guard let d = p.floatChannelData?[0], p.format.sampleRate > 0 else { return }
+        let n = Int(p.frameLength)
+        let schritt = 16000.0 / p.format.sampleRate
+        var neu = [Int16]()
+        neu.reserveCapacity(Int(Double(n) * schritt) + 4)
+        schloss.lock()
+        defer { schloss.unlock() }
+        guard toene.count < Self.hoechstens else { return }
+        for i in 0..<n {
+            summe += d[i]
+            zahl += 1
+            phase += schritt
+            if phase >= 1 {
+                let w = summe / zahl
+                letzter = w.isFinite ? Int16(max(-1, min(1, w)) * 32767) : 0
+                summe = 0
+                zahl = 0
+                while phase >= 1 { neu.append(letzter); phase -= 1 }
+            }
+        }
+        neu.withUnsafeBufferPointer { toene.append($0) }
+    }
+
+    /// Alles seit dem letzten Schnitt als WAV herausnehmen (nil, wenn kürzer als 0,3 s)
+    func schneiden() -> Data? {
+        schloss.lock()
+        let t = toene
+        toene = Data()
+        schloss.unlock()
+        guard t.count >= 9600 else { return nil }
+        return Self.wav(t)
+    }
+
+    func leeren() {
+        schloss.lock()
+        toene = Data(); summe = 0; zahl = 0; phase = 0
+        schloss.unlock()
+    }
+
+    static func wav(_ t: Data) -> Data {
+        var k = Data()
+        func u32(_ v: UInt32) { var w = v.littleEndian; k.append(Data(bytes: &w, count: 4)) }
+        func u16(_ v: UInt16) { var w = v.littleEndian; k.append(Data(bytes: &w, count: 2)) }
+        k.append(Data("RIFF".utf8)); u32(UInt32(36 + t.count)); k.append(Data("WAVEfmt ".utf8))
+        u32(16); u16(1); u16(1); u32(16000); u32(32000); u16(2); u16(16)
+        k.append(Data("data".utf8)); u32(UInt32(t.count))
+        k.append(t)
+        return k
+    }
+}
+
 /// Spracherkennung am iPhone (Deutsch), Zwischenergebnisse und Pegel gehen laufend an die Seite.
+/// Seit 10.12.: Das iPhone erkennt weiter selbst (Vorschau beim Reden, Rückfall ohne Netz). Jeder Abschnitt geht zusätzlich
+/// als Aufnahme an hubai (/z/erkennen, großes Modell wie im Auto); dessen Text ersetzt den vom iPhone, sobald er da ist.
 final class Sprache {
     static let shared = Sprache()
     private let motor = AVAudioEngine()
@@ -684,7 +750,15 @@ final class Sprache {
     private var bereit: () -> Void = {}
     private var scheitern: (String) -> Void = { _ in }
     private var text = ""
-    private var basis = ""          // Text aus früheren Abschnitten (die Erkennung endet bei Pausen von selbst)
+    private var teilText = ""        // Text vom iPhone im laufenden Abschnitt (die Erkennung endet bei Pausen von selbst)
+    private var roh: [String] = []   // Text vom iPhone je fertigem Abschnitt
+    private var genau: [Int: String] = [:]   // Text von hubai je Abschnitt, sobald er da ist
+    private let aufnahme = SprachAufnahme()
+    private var offen = 0            // Abschnitte, die hubai noch prüft
+    private var lauf = 0             // zählt die Aufnahmen: Antworten zu einer alten Aufnahme werden verworfen
+    private var stoppNr: Int?        // Abschnitt, der beim Stopp schon an hubai ging (der iPhone-Text wird nachgetragen)
+    private var schliesst = false    // Mikrofon ist aus, es fehlt nur noch der Text von hubai
+    private var warten: Double = 6   // so lange wird am Ende höchstens auf hubai gewartet
     private var nutzerStop = false  // erst wenn er loslässt/stoppt, ist die Nachricht fertig
     private var fertigGemeldet = false
     private var pauseBeendet = false   // Sprachmodus (H4): eine Pause beendet den Satz
@@ -697,7 +771,9 @@ final class Sprache {
     }
     /// Für den nativen Chat: melden bekommt ["art": "mic"|"pegel", …] wie die Seite
     func start(melden: @escaping ([String: Any]) -> Void, bereit: @escaping () -> Void = {}, scheitern: @escaping (String) -> Void = { _ in }, pauseBeendet: Bool = false) {
-        if anfrage != nil { stopIntern(); self.melden(["art": "mic", "text": text, "fertig": true]) }
+        // Läuft noch eine Aufnahme (oder prüft hubai noch), bekommt sie ihren bisherigen Text als Ergebnis
+        if anfrage != nil || (schliesst && !fertigGemeldet) { stopIntern(); fertigMelden() }
+        lauf += 1
         self.melden = melden; self.bereit = bereit; self.scheitern = scheitern; self.pauseBeendet = pauseBeendet
         SFSpeechRecognizer.requestAuthorization { st in
             guard st == .authorized else { return DispatchQueue.main.async { self.ende(fehler: "Spracherkennung ist in den Einstellungen aus (Einstellungen → Hubai)", id: nil) } }
@@ -710,7 +786,10 @@ final class Sprache {
     private func los(id: String?) {
         stopIntern()
         if !weckPausiert { weckPausiert = true; Weckwort.shared.pause() }
-        text = ""; basis = ""; nutzerStop = false; fertigGemeldet = false
+        lauf += 1
+        text = ""; teilText = ""; roh = []; genau = [:]; offen = 0; stoppNr = nil; schliesst = false; warten = 6
+        nutzerStop = false; fertigGemeldet = false
+        aufnahme.leeren()
         guard let erkenner = erkenner, erkenner.isAvailable else { return ende(fehler: "Spracherkennung gerade nicht verfügbar", id: id) }
         do {
             let s = AVAudioSession.sharedInstance()
@@ -721,6 +800,7 @@ final class Sprache {
             eingang.removeTap(onBus: 0)
             eingang.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] puffer, _ in
                 self?.anfrage?.append(puffer)
+                self?.aufnahme.anhaengen(puffer)
                 self?.pegel(puffer)
             }
             motor.prepare()
@@ -730,6 +810,13 @@ final class Sprache {
         } catch {
             ende(fehler: "Mikrofon: " + error.localizedDescription, id: id)
         }
+    }
+    /// Alles bisher Gesagte: je Abschnitt der Text von hubai, sonst der vom iPhone; dazu der laufende Abschnitt
+    private func gesamt() -> String {
+        var teile: [String] = []
+        for i in 0..<roh.count { teile.append(genau[i] ?? roh[i]) }
+        if stoppNr == nil && !schliesst { teile.append(teilText) }
+        return teile.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: " ")
     }
     /// Ein Erkennungs-Abschnitt. Endet er von selbst (Pause, Zeitlimit), läuft das Mikrofon weiter und ein neuer beginnt.
     private func neueAufgabe() {
@@ -741,29 +828,86 @@ final class Sprache {
         a.taskHint = .dictation
         anfrage = a
         var abschnittFertig = false
+        let l = lauf
         aufgabe = erkenner.recognitionTask(with: a) { [weak self] r, e in
             DispatchQueue.main.async {
-                guard let self = self, !abschnittFertig, !self.fertigGemeldet else { return }
+                guard let self = self, self.lauf == l, !abschnittFertig, !self.fertigGemeldet, !self.schliesst else { return }
                 if let r = r {
-                    let t = r.bestTranscription.formattedString
-                    self.text = [self.basis, t].filter { !$0.isEmpty }.joined(separator: " ")
-                    if !r.isFinal || !self.nutzerStop { self.melden(["art": "mic", "text": self.text, "fertig": false]) }
+                    self.teilText = r.bestTranscription.formattedString
+                    if let nr = self.stoppNr, nr < self.roh.count { self.roh[nr] = self.teilText }
+                    self.text = self.gesamt()
+                    if !r.isFinal || !self.nutzerStop { self.melden(["art": "mic", "text": self.text, "fertig": false, "genau": true]) }
                 }
                 let ende = (r?.isFinal ?? false) || e != nil
                 guard ende else { return }
                 abschnittFertig = true
                 if self.nutzerStop || (self.pauseBeendet && !self.text.trimmingCharacters(in: .whitespaces).isEmpty) {
-                    self.fertigGemeldet = true
-                    self.melden(["art": "mic", "text": self.text, "fertig": true])
-                    self.stopIntern()
+                    self.abschliessen()
                 } else {
                     // Pause: weiter zuhören, neuer Abschnitt hängt sich an
-                    self.basis = self.text
+                    self.abschnittAbgeben()
                     self.anfrage?.endAudio()
                     self.neueAufgabe()
                 }
             }
         }
+    }
+    /// Abschnitt zu Ende: Text vom iPhone merken und die Aufnahme dazu an hubai schicken. Hat das iPhone nichts gehört, bleibt sie hier.
+    private func abschnittAbgeben() {
+        let wav = aufnahme.schneiden()
+        guard stoppNr == nil else { return }
+        let t = teilText.trimmingCharacters(in: .whitespacesAndNewlines)
+        teilText = ""
+        guard !t.isEmpty else { return }
+        roh.append(t)
+        if let wav = wav { hubaiFragen(roh.count - 1, wav) }
+    }
+    private func hubaiFragen(_ nr: Int, _ wav: Data) {
+        let l = lauf
+        let sek = Double(wav.count) / 32000
+        offen += 1
+        warten = max(warten, min(25, 5 + sek * 0.25))
+        Task {
+            let t = await HubaiAPI.erkennen(wav, zeit: min(40, 8 + sek * 0.3))
+            DispatchQueue.main.async { self.hubaiAntwort(l, nr, t) }
+        }
+    }
+    private func hubaiAntwort(_ l: Int, _ nr: Int, _ t: String?) {
+        guard l == lauf else { return }
+        offen -= 1
+        if let t = t?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty, nr < roh.count {
+            // Hat hubai viel weniger verstanden als das iPhone (leise gesprochen, Aufnahme abgeschnitten), bleibt der iPhone-Text
+            let woerterHubai = t.split(separator: " ").count
+            let woerterIphone = roh[nr].split(separator: " ").count
+            if woerterIphone < 8 || woerterHubai * 5 >= woerterIphone * 2 { genau[nr] = t }
+        }
+        guard !fertigGemeldet else { return }
+        if schliesst {
+            if offen <= 0 { fertigMelden() }
+        } else {
+            text = gesamt()
+            melden(["art": "mic", "text": text, "fertig": false, "genau": true])
+        }
+    }
+    /// Mikrofon aus; die Nachricht ist fertig, sobald hubai alle Abschnitte geprüft hat (oder nach kurzer Wartezeit mit dem iPhone-Text)
+    private func abschliessen() {
+        guard !fertigGemeldet, !schliesst else { return }
+        if stoppNr == nil { abschnittAbgeben() }
+        schliesst = true
+        stopIntern()
+        if offen <= 0 { return fertigMelden() }
+        melden(["art": "mic", "text": gesamt(), "fertig": false, "genau": true, "prueft": true])
+        let l = lauf
+        DispatchQueue.main.asyncAfter(deadline: .now() + warten) { [weak self] in
+            guard let s = self, s.lauf == l else { return }
+            s.fertigMelden()
+        }
+    }
+    private func fertigMelden() {
+        guard !fertigGemeldet else { return }
+        fertigGemeldet = true
+        text = gesamt()
+        melden(["art": "mic", "text": text, "fertig": true, "genau": true])
     }
     private func pegel(_ p: AVAudioPCMBuffer) {
         guard Date().timeIntervalSince(letzterPegel) > 0.1, let d = p.floatChannelData?[0] else { return }
@@ -782,9 +926,16 @@ final class Sprache {
         motor.stop()
         motor.inputNode.removeTap(onBus: 0)
         anfrage?.endAudio()
-        // Falls das Endergebnis ausbleibt: nach 1,5 s mit dem bisherigen Text abschließen
+        // Die Aufnahme ist jetzt vollständig: Der letzte Abschnitt geht sofort an hubai, das iPhone liefert seinen Text nach
+        if stoppNr == nil, let wav = aufnahme.schneiden() {
+            roh.append(teilText)
+            stoppNr = roh.count - 1
+            hubaiFragen(roh.count - 1, wav)
+        }
+        // Falls das Endergebnis vom iPhone ausbleibt: nach 1,5 s mit dem bisherigen Text abschließen
+        let l = lauf
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            if !self.fertigGemeldet { self.fertigGemeldet = true; self.melden(["art": "mic", "text": self.text, "fertig": true]); self.stopIntern() }
+            if self.lauf == l { self.abschliessen() }
         }
     }
     private func stopIntern() {

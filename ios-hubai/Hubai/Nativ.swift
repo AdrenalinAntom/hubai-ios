@@ -63,6 +63,20 @@ enum HubaiAPI {
         return (j["abgelegt"] as? String) ?? (j["pfad"] as? String) ?? ""
     }
 
+    /// Genaue Spracherkennung auf hubai (Antonius 10.12.): Aufnahme als WAV (16 kHz mono), Antwort ist der Text.
+    /// nil, wenn hubai nicht rechtzeitig antwortet; dann gilt der Text vom iPhone.
+    static func erkennen(_ wav: Data, zeit: TimeInterval) async -> String? {
+        var r = URLRequest(url: basis.appendingPathComponent("z/erkennen"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: zeit)
+        r.httpMethod = "POST"
+        r.setValue("1", forHTTPHeaderField: "x-zentrale")
+        r.setValue("audio/wav", forHTTPHeaderField: "content-type")
+        r.httpBody = wav
+        guard let (d, antwort) = try? await URLSession.shared.data(for: r),
+              let h = antwort as? HTTPURLResponse, h.statusCode == 200,
+              let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
+        return j["text"] as? String
+    }
+
     static func dateiURL(_ pfad: String) -> URL {
         let teile = pfad.split(separator: "/").map { String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))) ?? String($0) }
         return URL(string: basis.absoluteString + "/z/datei/" + teile.joined(separator: "/"))!
@@ -948,7 +962,7 @@ struct ChatAnsicht: View {
                 if mic.hoert {
                     HStack(spacing: 6) {
                         Image(systemName: "waveform").foregroundColor(.red).scaleEffect(1 + CGFloat(mic.pegel) * 0.4).animation(.easeOut(duration: 0.1), value: mic.pegel)
-                        Text(mic.halten ? "Loslassen zum Senden" : "Ich höre zu … tippe auf Stopp, wenn du fertig bist").font(.caption).foregroundColor(stil.leise)
+                        Text(mic.prueft ? "Hubai hört genau hin …" : mic.halten ? "Loslassen zum Senden" : "Ich höre zu … tippe auf Stopp, wenn du fertig bist").font(.caption).foregroundColor(stil.leise)
                     }
                     .padding(.horizontal, 4)
                 }
@@ -1019,7 +1033,7 @@ struct ChatAnsicht: View {
     // Mikrofon (Antonius 03.12.: „keine Sprachnachricht mehr, wenn ich schon im Chat bin“)
     private var micKnopf: some View {
         ZStack {
-            Circle().fill(mic.hoert ? Color.red : stil.fl2)
+            Circle().fill(mic.hoert ? (mic.prueft ? Color.gray : Color.red) : stil.fl2)
             if mic.hoert {
                 RoundedRectangle(cornerRadius: 3).fill(Color.white).frame(width: 12, height: 12)
             } else {
@@ -1184,12 +1198,13 @@ final class ChatMikro: ObservableObject {
     @Published var text = ""
     @Published var pegel: Double = 0
     @Published var halten = true
+    @Published var prueft = false   // Mikrofon ist aus, hubai prüft den Text noch (genaue Erkennung)
     var sendenNachStopp = false
     private var fertig: ((String, String?) -> Void)?
 
     func start(fertig: @escaping (String, String?) -> Void) {
         self.fertig = fertig
-        text = ""; pegel = 0; halten = true; sendenNachStopp = false
+        text = ""; pegel = 0; halten = true; sendenNachStopp = false; prueft = false
         hoert = true
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         Sprache.shared.start(melden: { [weak self] d in Task { @MainActor in self?.empfang(d) } })
@@ -1198,8 +1213,9 @@ final class ChatMikro: ObservableObject {
         guard hoert else { return }
         if d["art"] as? String == "pegel" { pegel = (d["wert"] as? Float).map(Double.init) ?? (d["wert"] as? Double) ?? 0; return }
         text = d["text"] as? String ?? text
+        if d["prueft"] as? Bool == true { prueft = true; pegel = 0 }
         if d["fertig"] as? Bool == true {
-            hoert = false
+            hoert = false; prueft = false
             let f = fertig; fertig = nil
             f?(text, d["fehler"] as? String)
         }

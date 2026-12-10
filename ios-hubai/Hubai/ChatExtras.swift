@@ -333,23 +333,27 @@ final class SprachSteuerung: ObservableObject {
     weak var m: ChatModell?
     private var aktiv = true
     private var verwerfen = false
+    private var prueft = false   // Mikrofon ist aus, hubai prüft den Text noch (genaue Erkennung)
 
     func start(_ m: ChatModell) { self.m = m; aktiv = true; hoeren() }
 
     func hoeren() {
         guard aktiv else { return }
         Vorleser.shared.stopp()
-        verwerfen = false
+        verwerfen = false; prueft = false
         zustand = .hoert; duText = ""; pegel = 0
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         Sprache.shared.start(melden: { [weak self] d in Task { @MainActor in self?.empfang(d) } }, pauseBeendet: true)
     }
 
     private func empfang(_ d: [String: Any]) {
-        guard aktiv, zustand == .hoert else { return }
+        guard aktiv, zustand == .hoert || prueft else { return }
         if d["art"] as? String == "pegel" { pegel = (d["wert"] as? Float).map(Double.init) ?? (d["wert"] as? Double) ?? 0; return }
         duText = d["text"] as? String ?? duText
+        // Er ist fertig mit Reden, hubai prüft den Text noch: Die Kugel zeigt schon „denkt“
+        if d["prueft"] as? Bool == true, !verwerfen { prueft = true; pegel = 0; zustand = .denkt }
         guard d["fertig"] as? Bool == true else { return }
+        if prueft { prueft = false; zustand = .hoert }
         if verwerfen { verwerfen = false; zustand = .stumm; return }
         let t = duText.trimmingCharacters(in: .whitespacesAndNewlines)
         if let f = d["fehler"] as? String, t.isEmpty { hubaiText = f; zustand = .stumm; return }

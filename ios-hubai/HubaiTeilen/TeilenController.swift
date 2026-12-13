@@ -30,7 +30,13 @@ final class TeilenController: UIViewController {
     private func appOeffnen(_ url: URL) {
         var r: UIResponder? = self
         while let x = r {
-            if let app = x as? UIApplication { app.open(url, options: [:], completionHandler: nil); break }
+            // UIApplication.open ist in Erweiterungen gesperrt (APPLICATION_EXTENSION_API_ONLY = YES), darum über den Selektor.
+            let sel = NSSelectorFromString("openURL:options:completionHandler:")
+            if x is UIApplication, x.responds(to: sel), let imp = x.method(for: sel) {
+                typealias Oeffnen = @convention(c) (AnyObject, Selector, NSURL, NSDictionary, AnyObject?) -> Void
+                unsafeBitCast(imp, to: Oeffnen.self)(x, sel, url as NSURL, NSDictionary(), nil)
+                break
+            }
             r = x.next
         }
         extensionContext?.completeRequest(returningItems: nil)

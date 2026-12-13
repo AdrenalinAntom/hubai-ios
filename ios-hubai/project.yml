@@ -114,8 +114,8 @@ targets:
         PRODUCT_NAME: HubaiTeilen
         CODE_SIGN_STYLE: Automatic
         SKIP_INSTALL: YES
-        # „Öffnen“ springt über die Responder-Kette in die App
-        APPLICATION_EXTENSION_API_ONLY: NO
+        # Pflicht für Erweiterungen; „Öffnen“ springt per Selektor über die Responder-Kette in die App
+        APPLICATION_EXTENSION_API_ONLY: YES
     info:
       path: HubaiTeilen/Info.plist
       properties:

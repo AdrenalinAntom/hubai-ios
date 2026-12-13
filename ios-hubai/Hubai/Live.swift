@@ -133,7 +133,8 @@ final class LiveSteuerung: ObservableObject {
         aktiv = true
         scheitern = fehlschlag
         var k = URLComponents(url: Verbindung.basis.appendingPathComponent("z/live-gespraech"), resolvingAgainstBaseURL: false)
-        k?.scheme = k?.scheme == "http" ? "ws" : "wss"
+        let wsArt = k?.scheme == "http" ? "ws" : "wss"
+        k?.scheme = wsArt
         guard let u = k?.url else { aufgeben("Adresse fehlt"); return }
         var r = URLRequest(url: u)
         r.setValue("1", forHTTPHeaderField: "x-zentrale")

@@ -23,6 +23,7 @@ targets:
     dependencies:
       - target: HubaiWidgets
       - target: HubaiPush
+      - target: HubaiTeilen
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: de.huntervsrunner.hubai
@@ -101,3 +102,31 @@ targets:
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+  # „An Hubai“ teilen (Antonius 13.12.: aus Insta & Co. an einen neuen Chat, einen Chat oder ein Projekt), Entwurf T1–T3
+  HubaiTeilen:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources: [HubaiTeilen, Gemeinsam]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: de.huntervsrunner.hubai.teilen
+        PRODUCT_NAME: HubaiTeilen
+        CODE_SIGN_STYLE: Automatic
+        SKIP_INSTALL: YES
+        # „Öffnen“ springt über die Responder-Kette in die App
+        APPLICATION_EXTENSION_API_ONLY: NO
+    info:
+      path: HubaiTeilen/Info.plist
+      properties:
+        CFBundleDisplayName: Hubai
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: TeilenController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsImageWithMaxCount: 10

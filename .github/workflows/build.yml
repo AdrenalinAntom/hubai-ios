@@ -58,6 +58,14 @@ jobs:
           JVR_MUSS_DA: ''
           GITHUB_OUTPUT: ''
         run: cd mobile/scripts && python3 bundle_anlegen.py
+      - name: Kennung für „An Hubai“ teilen
+        env:
+          JVR_KENNUNG: de.huntervsrunner.hubai.teilen
+          JVR_KENNUNG_NAME: Hubai Teilen
+          JVR_OHNE_FAEHIGKEITEN: '1'
+          JVR_MUSS_DA: ''
+          GITHUB_OUTPUT: ''
+        run: cd mobile/scripts && python3 bundle_anlegen.py
 
   build:
     needs: kennung

@@ -359,19 +359,27 @@ struct AntwortInhalt: View {
     @ViewBuilder private func block(_ b: ChatBlock, fragen: Int) -> some View {
         switch b {
         case .absatz(let t):
-            Text(ChatParser.inline(t)).font(.body).foregroundColor(stil.text).tint(stil.akzent).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+            if live {
+                Text(ChatParser.inline(t)).font(.body).foregroundColor(stil.text).tint(stil.akzent).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+            } else { wahl(t, .body, zeilen: 3) }
         case .ueberschrift(let n, let t):
-            Text(ChatParser.inline(t)).font(n <= 2 ? .title3.weight(.bold) : .headline).foregroundColor(stil.text).padding(.top, 4)
+            if live {
+                Text(ChatParser.inline(t)).font(n <= 2 ? .title3.weight(.bold) : .headline).foregroundColor(stil.text).padding(.top, 4)
+            } else { wahl(t, n <= 2 ? .title3 : .headline, fett: n <= 2).padding(.top, 4) }
         case .liste(let l, let nr):
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(Array(l.enumerated()), id: \.offset) { _, e in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    HStack(alignment: live ? .firstTextBaseline : .top, spacing: 8) {
                         if nr, let r = e.0.range(of: "^\\S+", options: .regularExpression) {
                             Text(String(e.0[r])).font(.body.weight(.semibold).monospacedDigit()).foregroundColor(stil.leise).frame(minWidth: 18, alignment: .trailing)
-                            Text(ChatParser.inline(String(e.0[r.upperBound...]).trimmingCharacters(in: .whitespaces))).foregroundColor(stil.text).tint(stil.akzent).fixedSize(horizontal: false, vertical: true)
+                            let rest = String(e.0[r.upperBound...]).trimmingCharacters(in: .whitespaces)
+                            if live { Text(ChatParser.inline(rest)).foregroundColor(stil.text).tint(stil.akzent).fixedSize(horizontal: false, vertical: true) }
+                            else { wahl(rest, .body) }
                         } else {
-                            Circle().fill(e.1 == 0 ? stil.akzent : stil.leise).frame(width: 6, height: 6).offset(y: -3)
-                            Text(ChatParser.inline(e.0)).foregroundColor(stil.text).tint(stil.akzent).fixedSize(horizontal: false, vertical: true)
+                            Circle().fill(e.1 == 0 ? stil.akzent : stil.leise).frame(width: 6, height: 6)
+                                .offset(y: live ? -3 : 0).padding(.top, live ? 0 : 8)
+                            if live { Text(ChatParser.inline(e.0)).foregroundColor(stil.text).tint(stil.akzent).fixedSize(horizontal: false, vertical: true) }
+                            else { wahl(e.0, .body) }
                         }
                     }
                     .padding(.leading, CGFloat(e.1) * 18)
@@ -382,7 +390,8 @@ struct AntwortInhalt: View {
         case .zitat(let t):
             HStack(spacing: 10) {
                 RoundedRectangle(cornerRadius: 2).fill(stil.akzent.opacity(0.8)).frame(width: 3)
-                Text(ChatParser.inline(t)).foregroundColor(stil.text.opacity(0.88)).tint(stil.akzent).fixedSize(horizontal: false, vertical: true)
+                if live { Text(ChatParser.inline(t)).foregroundColor(stil.text.opacity(0.88)).tint(stil.akzent).fixedSize(horizontal: false, vertical: true) }
+                else { wahl(t, .body, farbe: stil.text.opacity(0.88)) }
             }
             .fixedSize(horizontal: false, vertical: true)
         case .linie: Rectangle().fill(stil.rand).frame(height: 1).padding(.vertical, 4)
@@ -392,6 +401,113 @@ struct AntwortInhalt: View {
         case .karte(let a, let w): KartenAnsicht(art: a, wert: w, stil: stil, aktionen: aktionen)
         case .frage(let a, let w, let n): FrageKarte(art: a, wert: w, nr: n, anzahl: fragen, antwort: antwort, stil: stil, aktionen: aktionen, nachrichtID: nachrichtID)
         }
+    }
+
+    /// Fertige Antworten: Text direkt gedrückt halten → Wörter markieren, Griffe ziehen, kopieren (wie in Claude)
+    private func wahl(_ t: String, _ stilArt: UIFont.TextStyle, fett: Bool = false, zeilen: CGFloat = 0, farbe: Color? = nil) -> some View {
+        WahlText(text: ChatParser.inline(t), art: stilArt, fett: fett, zeilenAbstand: zeilen, farbe: UIColor(farbe ?? stil.text), akzent: UIColor(stil.akzent),
+                 ganz: { ChatParser.klartext(text) }, link: { aktionen.web($0) }, kopiert: { aktionen.melden("Kopiert") })
+    }
+}
+
+// MARK: - Markierbarer Text (Antonius 13.12.: „direkt beim Text gedrückt halten … einzeln auswählen … oder alles kopieren, genauso wie bei Claude“)
+
+struct WahlText: UIViewRepresentable {
+    let text: AttributedString
+    let art: UIFont.TextStyle
+    var fett = false
+    var zeilenAbstand: CGFloat = 0
+    let farbe: UIColor
+    let akzent: UIColor
+    let ganz: () -> String
+    let link: (URL) -> Void
+    let kopiert: () -> Void
+
+    func makeCoordinator() -> Helfer { Helfer() }
+
+    func makeUIView(context: Context) -> UITextView {
+        let t = UITextView()
+        t.isEditable = false
+        t.isSelectable = true
+        t.isScrollEnabled = false
+        t.backgroundColor = .clear
+        t.textContainerInset = .zero
+        t.textContainer.lineFragmentPadding = 0
+        t.adjustsFontForContentSizeCategory = true
+        t.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        t.setContentHuggingPriority(.defaultHigh, for: .vertical)
+        t.delegate = context.coordinator
+        return t
+    }
+
+    func updateUIView(_ t: UITextView, context: Context) {
+        context.coordinator.ganz = ganz
+        context.coordinator.link = link
+        context.coordinator.kopiert = kopiert
+        let neu = Self.bauen(text, art: art, fett: fett, zeilen: zeilenAbstand, farbe: farbe)
+        if t.attributedText != neu { t.attributedText = neu }
+        t.linkTextAttributes = [.foregroundColor: akzent]
+        t.tintColor = akzent
+    }
+
+    func sizeThatFits(_ vorschlag: ProposedViewSize, uiView t: UITextView, context: Context) -> CGSize? {
+        var b = vorschlag.width ?? 0
+        if !b.isFinite || b <= 0 { b = t.window?.windowScene?.screen.bounds.width ?? 390; b -= 32 }
+        let g = t.sizeThatFits(CGSize(width: b, height: .greatestFiniteMagnitude))
+        return CGSize(width: b, height: ceil(g.height))
+    }
+
+    static func schrift(_ art: UIFont.TextStyle, fett: Bool, kursiv: Bool = false, code: Bool = false) -> UIFont {
+        let basis = UIFont.preferredFont(forTextStyle: art)
+        if code { return UIFontMetrics(forTextStyle: art).scaledFont(for: .monospacedSystemFont(ofSize: basis.pointSize * 0.92, weight: fett ? .semibold : .regular)) }
+        var z = basis.fontDescriptor.symbolicTraits
+        if fett { z.insert(.traitBold) }
+        if kursiv { z.insert(.traitItalic) }
+        guard let d = basis.fontDescriptor.withSymbolicTraits(z) else { return basis }
+        return UIFont(descriptor: d, size: 0)
+    }
+
+    static func bauen(_ a: AttributedString, art: UIFont.TextStyle, fett: Bool, zeilen: CGFloat, farbe: UIColor) -> NSAttributedString {
+        let absatz = NSMutableParagraphStyle()
+        absatz.lineSpacing = zeilen
+        let m = NSMutableAttributedString()
+        for lauf in a.runs {
+            let stueck = String(a[lauf.range].characters)
+            let i = lauf.inlinePresentationIntent ?? []
+            var attr: [NSAttributedString.Key: Any] = [
+                .font: schrift(art, fett: fett || i.contains(.stronglyEmphasized), kursiv: i.contains(.emphasized), code: i.contains(.code)),
+                .foregroundColor: farbe,
+                .paragraphStyle: absatz,
+            ]
+            if i.contains(.strikethrough) { attr[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            if let u = lauf.link { attr[.link] = u }
+            m.append(NSAttributedString(string: stueck, attributes: attr))
+        }
+        return m
+    }
+
+    final class Helfer: NSObject, UITextViewDelegate {
+        var ganz: () -> String = { "" }
+        var link: (URL) -> Void = { _ in }
+        var kopiert: () -> Void = {}
+
+        func textView(_ t: UITextView, shouldInteractWith u: URL, in r: NSRange, interaction: UITextItemInteraction) -> Bool {
+            if interaction == .invokeDefaultAction, u.scheme == "http" || u.scheme == "https" { link(u); return false }
+            return true
+        }
+
+        // Menü beim Markieren: Kopieren, Alles auswählen … plus „Ganze Antwort kopieren“
+        func textView(_ t: UITextView, editMenuForTextIn r: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+            let alles = UIAction(title: "Ganze Antwort kopieren", image: UIImage(systemName: "doc.on.doc")) { [weak self, weak t] _ in
+                guard let self = self else { return }
+                UIPasteboard.general.string = self.ganz()
+                t?.selectedTextRange = nil
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                self.kopiert()
+            }
+            return UIMenu(children: suggestedActions + [alles])
+        }
+
     }
 }
 

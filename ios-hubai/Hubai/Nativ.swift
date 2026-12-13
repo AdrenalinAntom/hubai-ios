@@ -345,7 +345,7 @@ final class ChatModell: ObservableObject {
         Task { [weak self] in
             while let s = self, s.aktiv {
                 await s.laden()
-                let pause: UInt64 = s.laeuft || s.freigaben.contains(where: { $0.status == "wartet" }) ? 1_200_000_000 : 6_000_000_000
+                let pause: UInt64 = s.laeuft ? 700_000_000 : s.freigaben.contains(where: { $0.status == "wartet" }) ? 1_200_000_000 : 6_000_000_000
                 try? await Task.sleep(nanoseconds: pause)
             }
         }
@@ -376,7 +376,7 @@ final class ChatModell: ObservableObject {
             if live != schritte { withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) { schritte = live } }
             laufStart = j["lauf_start"] as? Double
             let e = j["entwurf"] as? String ?? ""
-            if neu != nachrichten { nachrichten = neu }
+            if neu != nachrichten { withAnimation(.easeOut(duration: 0.25)) { nachrichten = neu } }
             if e != entwurf { entwurf = e }
             let f = (j["freigaben"] as? [[String: Any]] ?? []).map { ChatFreigabe(id: $0["id"] as? String ?? "", aufgabe: $0["aufgabe"] as? String ?? "", status: $0["status"] as? String ?? "", braucht: $0["braucht"] as? String ?? "") }
             if f != freigaben { freigaben = f }
@@ -773,9 +773,13 @@ struct ChatAnsicht: View {
         ScrollViewReader { leser in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
+                    if !m.geladen && m.nachrichten.isEmpty {
+                        HStack(spacing: 10) { ProgressView(); Text("Chat wird geladen …").font(.subheadline).foregroundColor(stil.leise) }
+                            .frame(maxWidth: .infinity).padding(.top, 40).transition(.opacity)
+                    }
                     ForEach(Array(m.nachrichten.enumerated()), id: \.element.id) { i, n in nachricht(n, i).id(n.id) }
                     ForEach(m.freigaben.filter { $0.status == "wartet" }) { f in freigabeKarte(f) }
-                    if m.laeuft { liveTeil.id("denkt") }
+                    if m.laeuft || m.sendet { liveTeil.id("denkt").transition(.opacity) }
                     if let f = m.fehler {
                         Label(f, systemImage: "wifi.exclamationmark").font(.footnote).foregroundColor(.red).padding(.top, 4)
                     }
@@ -802,23 +806,19 @@ struct ChatAnsicht: View {
             .onChange(of: m.nachrichten.count) { _ in withAnimation(.easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) } }
             .onChange(of: m.laeuft) { _ in withAnimation(.easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) } }
             .onChange(of: m.schritte.count) { _ in if amEnde { withAnimation(.easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) } } }
-            .onChange(of: m.entwurf.count / 80) { _ in if amEnde { leser.scrollTo("ende", anchor: .bottom) } }
+            .onChange(of: m.entwurf.count / 40) { _ in if amEnde { withAnimation(.easeOut(duration: 0.2)) { leser.scrollTo("ende", anchor: .bottom) } } }
+            .onChange(of: m.sendet) { an in if an { withAnimation(.easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) } } }
             .onChange(of: fokus) { an in if an { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { withAnimation { leser.scrollTo("ende", anchor: .bottom) } } } }
             .onChange(of: m.id) { _ in DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { leser.scrollTo("ende", anchor: .bottom) } }
         }
     }
 
     /// Während Hubai arbeitet: Schritte, dann die Antwort Wort für Wort (H5)
+    /// Antonius 13.12.: „immer mitangezeigt, wenn was lädt oder gemacht wird … wie bei der Claude-App“
     @ViewBuilder private var liveTeil: some View {
-        if m.entwurf.isEmpty {
-            LiveSchritte(schritte: m.schritte, akzent: akzent)
-        } else {
-            VStack(alignment: .leading, spacing: 8) {
-                if let s = m.schritte.last, !s.jetzt.isEmpty {
-                    Label(s.text.isEmpty ? s.jetzt : s.text, systemImage: s.symbol).font(.caption).foregroundColor(stil.leise).lineLimit(1)
-                }
-                LiveAntwort(text: m.entwurf, stil: stil, aktionen: aktionen)
-            }
+        VStack(alignment: .leading, spacing: 10) {
+            LiveSchritte(schritte: m.schritte, akzent: akzent, start: m.laufStart, kompakt: !m.entwurf.isEmpty, sendet: m.sendet && !m.laeuft)
+            if !m.entwurf.isEmpty { LiveAntwort(text: m.entwurf, stil: stil, aktionen: aktionen) }
         }
     }
 
@@ -977,7 +977,7 @@ struct ChatAnsicht: View {
                 if mic.hoert {
                     HStack(spacing: 6) {
                         Image(systemName: "waveform").foregroundColor(.red).scaleEffect(1 + CGFloat(mic.pegel) * 0.4).animation(.easeOut(duration: 0.1), value: mic.pegel)
-                        Text(mic.prueft ? "Hubai hört genau hin …" : mic.halten ? "Loslassen zum Senden" : "Ich höre zu … tippe auf Stopp, wenn du fertig bist").font(.caption).foregroundColor(stil.leise)
+                        Text(mic.prueft ? "Hubai hört genau hin …" : mic.halten ? "Loslassen zum Senden" : "Ich höre zu … Pfeil schickt ab, Stopp schreibt ins Feld").font(.caption).foregroundColor(stil.leise)
                     }
                     .padding(.horizontal, 4)
                 }
@@ -1010,7 +1010,24 @@ struct ChatAnsicht: View {
                                 .frame(width: 34, height: 34).background(Circle().fill(stil.text))
                         }
                         .accessibilityLabel("Stopp")
-                    } else if mic.hoert || leer {
+                    } else if mic.hoert {
+                        // Antonius 13.12.: wie Claude, aus der Aufnahme wird rechts ein Pfeil zum direkten Abschicken
+                        micKnopf
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            mic.sendenNachStopp = true
+                            if !mic.prueft { mic.stop() }
+                        } label: {
+                            ZStack {
+                                Circle().fill(akzent)
+                                if mic.prueft || mic.sendenNachStopp { ProgressView().tint(.white) }
+                                else { Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold)).foregroundColor(.white) }
+                            }
+                            .frame(width: 34, height: 34)
+                        }
+                        .accessibilityLabel("Aufnahme senden")
+                        .transition(.scale.combined(with: .opacity))
+                    } else if leer {
                         micKnopf
                         Button { fokus = false; sprachmodus = true } label: {
                             Image(systemName: "waveform").font(.system(size: 15, weight: .bold)).foregroundColor(stil.hell ? .white : .black)
@@ -1191,7 +1208,7 @@ struct LiveAntwort: View {
     let stil: ChatStil
     let aktionen: ChatAktionen
     @State private var sichtbar = 0
-    private let takt = Timer.publish(every: 0.03, on: .main, in: .common).autoconnect()
+    private let takt = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
 
     var body: some View {
         let t = String(text.prefix(sichtbar))
@@ -1200,7 +1217,7 @@ struct LiveAntwort: View {
             let n = text.count
             if sichtbar > n { sichtbar = n }
             guard sichtbar < n else { return }
-            sichtbar = min(n, sichtbar + max(2, (n - sichtbar) / 10))
+            sichtbar = min(n, sichtbar + max(3, (n - sichtbar) / 8))
         }
         .onAppear { sichtbar = max(0, text.count - 40) }
     }
@@ -1391,9 +1408,19 @@ private struct SchrittVerlauf: View {
 struct LiveSchritte: View {
     let schritte: [ChatSchritt]
     let akzent: Color
+    var start: Double? = nil        // Laufbeginn auf hubai (ms), für die mitlaufende Zeit
+    var kompakt = false             // Text kommt schon: nur die Kopfzeile, Verlauf per Tipp
+    var sendet = false              // Nachricht ist unterwegs, hubai hat noch nicht angefangen
     @State private var offen = false
+    @State private var lokalStart = Date()
     @State private var haken = false
-    private var aktuell: ChatSchritt { schritte.last ?? ChatSchritt(id: "start", zeit: 0, text: "", jetzt: "Hubai überlegt", fehler: false) }
+    private var aktuell: ChatSchritt { schritte.last ?? ChatSchritt(id: "start", zeit: 0, text: "", jetzt: sendet ? "Wird gesendet" : "Hubai überlegt", fehler: false) }
+    private var fertige: [ChatSchritt] { Array(schritte.dropLast()) }
+    private func sekunden(_ jetzt: Date) -> Int {
+        let s = start.map { jetzt.timeIntervalSince1970 - $0 / 1000 } ?? jetzt.timeIntervalSince(lokalStart)
+        return max(0, Int(s < 0 || s > 3600 ? jetzt.timeIntervalSince(lokalStart) : s))
+    }
+    private func dauer(_ n: Int) -> String { n < 60 ? "\(n) s" : "\(n / 60):\(String(format: "%02d", n % 60)) Min" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -1415,19 +1442,35 @@ struct LiveSchritte: View {
                                 removal: .move(edge: .top).combined(with: .opacity)))
                     }
                     .clipped()
-                    if schritte.count > 1 {
-                        HStack(spacing: 2) {
-                            Text("\(schritte.count - 1)")
-                            Image(systemName: offen ? "chevron.up" : "chevron.right").font(.system(size: 10, weight: .semibold))
-                        }
-                        .font(.footnote).foregroundColor(.secondary)
+                    Spacer(minLength: 4)
+                    TimelineView(.periodic(from: .now, by: 1)) { k in
+                        Text(dauer(sekunden(k.date))).font(.footnote.monospacedDigit()).foregroundColor(.secondary)
                     }
-                    Spacer(minLength: 0)
+                    if schritte.count > 1 {
+                        Image(systemName: offen ? "chevron.up" : "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundColor(.secondary)
+                    }
                 }
                 .padding(.vertical, 6).padding(.horizontal, 4)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            // Antonius 13.12.: alles mitbeobachten wie in der Claude-App, die letzten erledigten Schritte stehen immer da
+            if !offen && !kompakt && !fertige.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(fertige.suffix(3)) { f in
+                        HStack(spacing: 8) {
+                            Image(systemName: f.fehler ? "xmark" : "checkmark").font(.system(size: 9, weight: .bold)).foregroundColor(f.fehler ? .red : .green)
+                                .frame(width: 26)
+                            Text(f.text.isEmpty ? f.jetzt : f.text).font(.footnote).foregroundColor(.secondary).lineLimit(1)
+                        }
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                    if fertige.count > 3 {
+                        Text("+ \(fertige.count - 3) weitere").font(.caption).foregroundColor(.secondary).padding(.leading, 34)
+                    }
+                }
+                .padding(.leading, 4)
+            }
             if offen && schritte.count > 1 {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Was Hubai macht").font(.footnote).foregroundColor(.secondary)
@@ -1440,6 +1483,7 @@ struct LiveSchritte: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .animation(.spring(response: 0.45, dampingFraction: 0.85), value: aktuell.id)
+        .animation(.easeOut(duration: 0.25), value: kompakt)
         .onChange(of: schritte.count) { _ in
             // kurz ein Haken, dann der neue Schritt
             withAnimation(.easeOut(duration: 0.15)) { haken = true }

@@ -534,8 +534,26 @@ struct SprachModus: View {
     let stil: ChatStil
     let schliessen: () -> Void
     @StateObject private var s = SprachSteuerung()
+    // Live über hubai (Antonius 13.12.), sonst der bisherige Weg (Erkennen → Hubai-Chat → Vorlesen)
+    @StateObject private var live = LiveSteuerung()
+    @State private var mitLive = true
+
+    private var zustand: KugelZustand { mitLive ? live.zustand : s.zustand }
+    private var pegel: Double { mitLive ? live.pegel : s.pegel }
+    private var duText: String { mitLive ? live.duText : s.duText }
+    private var hubaiText: String { mitLive ? (live.meldung ?? live.hubaiText) : s.hubaiText }
 
     private var zustandText: String {
+        if mitLive {
+            if !live.bereit { return "Verbinde mit Hubai Live …" }
+            switch live.zustand {
+            case .hoert: return "Ich höre zu … rede einfach"
+            case .denkt: return live.auftraege.values.first.map { "Hubai erledigt: \($0)" } ?? "Hubai denkt nach …"
+            case .spricht: return "Hubai spricht · einfach dazwischenreden"
+            case .stumm: return "Mikro aus · tippe auf das Mikro"
+            case .ruhe: return ""
+            }
+        }
         switch s.zustand {
         case .hoert: return "Ich höre zu …"
         case .denkt: return m.schritte.last?.jetzt.isEmpty == false ? m.schritte.last!.jetzt : "Hubai denkt nach …"
@@ -555,28 +573,43 @@ struct SprachModus: View {
                 }
                 .padding(.horizontal, 24).padding(.top, 14)
                 Spacer()
-                HubaiKugel(groesse: 190, zustand: s.zustand, pegel: s.pegel)
-                    .onTapGesture { s.kugelTippen() }
+                HubaiKugel(groesse: 190, zustand: zustand, pegel: pegel)
+                    .onTapGesture { if mitLive { live.kugelTippen() } else { s.kugelTippen() } }
                     .accessibilityLabel("Hubai-Kugel")
                     .accessibilityAddTraits(.isButton)
-                Text(zustandText).font(.footnote.weight(.medium)).foregroundColor(.white.opacity(0.6)).padding(.top, 44).animation(.easeOut, value: s.zustand)
+                Text(zustandText).font(.footnote.weight(.medium)).foregroundColor(.white.opacity(0.6)).padding(.top, 44).animation(.easeOut, value: zustand)
                 VStack(spacing: 14) {
-                    if !s.duText.isEmpty { Text("„\(s.duText)“").font(.body).foregroundColor(.white.opacity(0.85)).multilineTextAlignment(.center).lineLimit(4) }
-                    if !s.hubaiText.isEmpty { Text(s.hubaiText).font(.body.weight(.semibold)).foregroundColor(.white).multilineTextAlignment(.center).lineLimit(6) }
+                    if !duText.isEmpty { Text("„\(duText)“").font(.body).foregroundColor(.white.opacity(0.85)).multilineTextAlignment(.center).lineLimit(4) }
+                    if !hubaiText.isEmpty { Text(hubaiText).font(.body.weight(.semibold)).foregroundColor(.white).multilineTextAlignment(.center).lineLimit(6) }
+                    if mitLive && !live.auftraege.isEmpty {
+                        HStack(spacing: 8) { ProgressView().tint(.white); Text("Hubai arbeitet im Hintergrund").font(.caption).foregroundColor(.white.opacity(0.7)) }
+                    }
                 }
                 .padding(.horizontal, 32).padding(.top, 18)
                 .frame(minHeight: 150, alignment: .top)
                 Spacer()
                 HStack(spacing: 28) {
-                    knopf(s.zustand == .stumm ? "mic.slash.fill" : "mic.fill", hinter: Color.white.opacity(s.zustand == .stumm ? 0.28 : 0.12), name: "Mikro") { s.stummSchalten() }
-                    knopf("xmark", hinter: Color(red: 1, green: 0.27, blue: 0.23), name: "Beenden") { s.ende(); schliessen() }
+                    knopf(zustand == .stumm ? "mic.slash.fill" : "mic.fill", hinter: Color.white.opacity(zustand == .stumm ? 0.28 : 0.12), name: "Mikro") { if mitLive { live.stummSchalten() } else { s.stummSchalten() } }
+                    knopf("xmark", hinter: Color(red: 1, green: 0.27, blue: 0.23), name: "Beenden") { beenden() }
                 }
                 .padding(.bottom, 40)
             }
         }
         .preferredColorScheme(.dark)
-        .onAppear { Weckwort.shared.pause(); s.start(m) }
-        .onDisappear { s.ende(); Weckwort.shared.weiter() }
+        .onAppear {
+            Weckwort.shared.pause()
+            Vorleser.shared.stopp()
+            live.start { _ in mitLive = false; s.start(m) }
+        }
+        .onDisappear { live.ende(); s.ende(); Weckwort.shared.weiter() }
+    }
+
+    /// Nach einem Live-Gespräch steht die Mitschrift als Chat „Live-Gespräch …“ da: den zeigen
+    private func beenden() {
+        let id = mitLive && live.bereit ? live.chatID : nil
+        live.ende(); s.ende()
+        if let id = id { m.wechseln(id, titel: "Live-Gespräch") }
+        schliessen()
     }
 
     private func knopf(_ sym: String, hinter: Color, name: String, _ tippen: @escaping () -> Void) -> some View {

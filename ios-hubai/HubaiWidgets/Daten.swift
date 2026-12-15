@@ -1,7 +1,8 @@
 // Daten für alle Widgets: ein Abruf POST /z/widget (homeserver/hausmeister/server.mjs widgetDaten), Schalten über /z/widget-tun.
-// Wie die App nur im Tailnet erreichbar; ohne Verbindung zeigen die Widgets den letzten Stand.
+// Wie die App nur im Tailnet erreichbar; ohne bestätigten Zugang bleiben Inhalte verborgen.
 import Foundation
 import SwiftUI
+import WidgetKit
 
 struct WTermin: Codable, Hashable {
     var titel: String
@@ -89,16 +90,19 @@ struct WKonto: Codable {
     var monat_raus: Double?
     var monat_rein: Double?
 }
-struct WProjekt: Codable, Hashable {
-    var id: String
-    var name: String
-    var farbe: String?
-}
 struct WProjekte: Codable {
     var warten: Int?
     var frage: String?
     var laufen: Int?
-    var liste: [WProjekt]?
+    var liste: [ProjektInfo]?
+    var frageProjekt: ProjektInfo?
+    // /widget bündelt Bereiche vor dem Kürzen. Nur filtern, die Gesamtzahl steht in laufen.
+    var aktiv: [ProjektInfo] { (liste ?? []).filter { ($0.arbeiten ?? 0) > 0 } }
+    // Eine Frage nie nur anhand der Reihenfolge einem Projekt zuordnen.
+    var anzeige: ProjektInfo? {
+        if frage?.isEmpty == false || (warten ?? 0) > 0 { return frageProjekt }
+        return aktiv.first
+    }
 }
 struct WMitteilung: Codable, Hashable {
     var titel: String
@@ -115,6 +119,8 @@ struct WFrist: Codable, Hashable {
 }
 
 struct WDaten: Codable {
+    var neues_aussehen: Bool?
+    var gesperrt: Bool?
     var heute: String?
     var termine: [WTermin]?
     var aufgaben: WAufgaben?
@@ -126,6 +132,8 @@ struct WDaten: Codable {
     var fristen: [WFrist]?
     /// nicht vom Server: true = letzter gespeicherter Stand (hubai gerade nicht erreichbar)
     var alt: Bool?
+    var zeit: Double?
+    var stand: Date? { zeit.map { Date(timeIntervalSince1970: $0 / 1000) } }
 
     func kommende(ab jetzt: Date, aufgaben: Bool = true) -> [WTermin] {
         (termine ?? []).filter { $0.schluss > jetzt && (aufgaben || $0.aufgabe != true) }.sorted { $0.beginn < $1.beginn }
@@ -156,14 +164,17 @@ struct WDaten: Codable {
                 WGeraet(geraet: "vacuum.sauger", art: "vacuum", name: "Sauger", zustand: "docked", akku: 100),
             ],
             konto: WKonto(stand: 2480.12, monat_raus: 912.4, monat_rein: 2300),
-            projekte: WProjekte(warten: 1, frage: "Kalender statt Finanzen unten?", laufen: 2, liste: [WProjekt(id: "p1", name: "Hubai")]),
+            projekte: WProjekte(warten: 1, frage: "Kalender statt Finanzen unten?", laufen: 2, liste: [ProjektInfo(id: "p1", name: "Hubai", icon: "chat")]),
             mitteilungen: WMitteilungen(ungelesen: 2, letzte: [WMitteilung(titel: "Sauger fertig", text: "Wohnung gesaugt"), WMitteilung(titel: "Paket kommt", text: "heute 14–16 Uhr")]),
             fristen: [WFrist(id: "v1", name: "Handyvertrag", kuendigen_bis: "2026-12-15")],
             alt: nil)
     }
 }
 
+@MainActor
 enum Hubai {
+    // Nach einer Sperre dürfen frühere Abrufe weder Daten noch Aktionen freigeben.
+    private static let abruf = GemeinsamerAbruf<WDaten>()
     static var basis: URL { Verbindung.zentrale }
     private static let speicher = "hubai.widget.daten"
 
@@ -176,27 +187,84 @@ enum Hubai {
         return r
     }
 
-    static func gespeichert() -> WDaten? {
-        guard let d = UserDefaults.standard.data(forKey: speicher), var w = try? JSONDecoder().decode(WDaten.self, from: d) else { return nil }
-        w.alt = true
-        return w
+    private static let zeit = speicher + ".zeit"
+    private static let offline = speicher + ".offline"
+
+    private static func verwerfen() {
+        abruf.sperren()
+        cacheEntfernen()
     }
 
+    private static func cacheEntfernen() {
+        UserDefaults.standard.set(true, forKey: offline)
+        UserDefaults.standard.removeObject(forKey: speicher)
+        UserDefaults.standard.removeObject(forKey: zeit)
+    }
+
+    private static func zugelassen() async throws -> Bool {
+        let (daten, antwort) = try await URLSession.shared.data(for: anfrage("einstellungen", [:]))
+        guard (antwort as? HTTPURLResponse)?.statusCode == 200 else { return false }
+        return try JSONDecoder().decode(WidgetSchutz.Einstellungen.self, from: daten).erlaubt
+    }
+
+    // Gleichzeitige Widgets teilen genau eine Anfrage und damit dasselbe Ergebnis.
     static func laden() async -> WDaten {
+        let wert = await abruf.laden { stand in await abrufen(stand) }
+        return wert ?? WDaten(gesperrt: true)
+    }
+
+    private static func abrufen(_ stand: UUID) async -> WDaten {
         do {
+            guard try await zugelassen(), stand == abruf.stand else {
+                if stand == abruf.stand { verwerfen() }
+                return WDaten(gesperrt: true)
+            }
             let (data, antwort) = try await URLSession.shared.data(for: anfrage("widget", [:]))
-            guard (antwort as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-            let w = try JSONDecoder().decode(WDaten.self, from: data)
-            UserDefaults.standard.set(data, forKey: speicher)
+            guard stand == abruf.stand else { return WDaten(gesperrt: true) }
+            guard (antwort as? HTTPURLResponse)?.statusCode == 200,
+                  let w = try? JSONDecoder().decode(WDaten.self, from: data),
+                  w.heute?.isEmpty == false, w.gesperrt != true, w.alt != true,
+                  let datum = w.stand, WidgetSchutz.gueltig(datum) else {
+                verwerfen()
+                return WDaten(gesperrt: true)
+            }
+            // Auch während des Datenabrufs kann die App-Sperre eingeschaltet werden.
+            guard try await zugelassen(), stand == abruf.stand, WidgetSchutz.gueltig(datum) else {
+                if stand == abruf.stand { verwerfen() }
+                return WDaten(gesperrt: true)
+            }
+            UserDefaults.standard.set(false, forKey: offline)
+            UserDefaults.standard.removeObject(forKey: speicher)
+            UserDefaults.standard.set(datum, forKey: zeit)
             return w
         } catch {
-            return gespeichert() ?? WDaten(alt: true)
+            guard stand == abruf.stand else { return WDaten(gesperrt: true) }
+            cacheEntfernen()
+            return WDaten(alt: true)
         }
     }
 
     static func tun(_ body: [String: Any]) async throws {
-        let (_, antwort) = try await URLSession.shared.data(for: anfrage("widget-tun", body))
-        guard (antwort as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        defer { WidgetCenter.shared.reloadAllTimelines() }
+        guard !UserDefaults.standard.bool(forKey: offline),
+              let datum = UserDefaults.standard.object(forKey: zeit) as? Date,
+              WidgetSchutz.gueltig(datum) else {
+            throw URLError(.resourceUnavailable)
+        }
+        try await abruf.aktion({
+            let vorher = abruf.stand
+            guard try await zugelassen(), vorher == abruf.stand, WidgetSchutz.gueltig(datum) else {
+                throw URLError(.resourceUnavailable)
+            }
+            let (daten, antwort) = try await URLSession.shared.data(for: anfrage("widget-tun", body))
+            guard (antwort as? HTTPURLResponse)?.statusCode == 200,
+                  let ergebnis = try JSONSerialization.jsonObject(with: daten) as? [String: Any],
+                  !ergebnis.isEmpty, ergebnis["gesperrt"] as? Bool != true,
+                  ergebnis["ok"] as? Bool != false, ergebnis["fehler"] == nil else {
+                throw URLError(.badServerResponse)
+            }
+        }, verwerfen: cacheEntfernen)
+        _ = await laden()
     }
 }
 
@@ -240,6 +308,6 @@ extension Color {
     }
     static let hubai = Color(hex: "#4C8DFF")
     static let hubaiViolett = Color(hex: "#8B5CF6")
-    static let karte = Color.white.opacity(0.08)
-    static let leise = Color.white.opacity(0.6)
+    static let karte = Color.primary.opacity(0.08)
+    static let leise = Color.secondary
 }

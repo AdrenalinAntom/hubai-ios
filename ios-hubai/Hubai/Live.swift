@@ -5,6 +5,17 @@
 import AVFoundation
 import SwiftUI
 
+private enum TonFehler: LocalizedError {
+    case mikrofon, geraet, format
+    var errorDescription: String? {
+        switch self {
+        case .mikrofon: return "Bitte erlaube Hubai in den iPhone-Einstellungen den Mikrofonzugriff."
+        case .geraet: return "Mikrofon oder Lautsprecher ist nicht verfügbar."
+        case .format: return "Das Tonformat konnte nicht verarbeitet werden."
+        }
+    }
+}
+
 /// Mikrofon und Lautsprecher (läuft außerhalb des Main-Threads, meldet sich über Closures)
 final class LiveTon {
     private let motor = AVAudioEngine()
@@ -15,50 +26,89 @@ final class LiveTon {
     private var sammel = Data()
     private let schlange = DispatchQueue(label: "hubai.live.ton")
     private var geplant = 0
-    var stumm = false
-    var mikro: ((Data) -> Void)?          // ~100 ms PCM16 16 kHz
-    var pegel: ((Double) -> Void)?
+    private var sitzungAktiv = false
+    private var tapAktiv = false
+    private var echoAktiv = false
+    private let sperre = NSLock()
+    private var stumm = false
+
+    private var abschnitt = 0
+
+    func stummschalten(_ wert: Bool) -> Int {
+        sperre.lock()
+        defer { sperre.unlock() }
+        abschnitt += 1
+        stumm = wert
+        sammel.removeAll(keepingCapacity: true)
+        return abschnitt
+    }
+
+    var mikro: ((Data, Int) -> Void)?          // ~100 ms PCM16 16 kHz
+    var pegel: ((Double, Int) -> Void)?
     var sprichtGeaendert: ((Bool) -> Void)?
 
     func start() throws {
         let s = AVAudioSession.sharedInstance()
+        guard s.recordPermission == .granted else { throw TonFehler.mikrofon }
         try s.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth, .duckOthers])
-        try s.setActive(true, options: .notifyOthersOnDeactivation)
+        try s.setActive(true)
+        sitzungAktiv = true
+        guard s.isInputAvailable, !s.currentRoute.inputs.isEmpty,
+              !s.currentRoute.outputs.isEmpty else { throw TonFehler.geraet }
         let eingang = motor.inputNode
-        try? eingang.setVoiceProcessingEnabled(true)
+        try eingang.setVoiceProcessingEnabled(true)
+        echoAktiv = true
+        let format = eingang.outputFormat(forBus: 0)
+        let ausgang = motor.outputNode.inputFormat(forBus: 0)
+        guard format.channelCount > 0, format.sampleRate > 0,
+              ausgang.channelCount > 0, ausgang.sampleRate > 0,
+              let konverter = AVAudioConverter(from: format, to: ziel) else { throw TonFehler.format }
+        wandler = konverter
         motor.attach(spieler)
         motor.connect(spieler, to: motor.mainMixerNode, format: tonFormat)
-        let format = eingang.outputFormat(forBus: 0)
-        wandler = AVAudioConverter(from: format, to: ziel)
-        eingang.removeTap(onBus: 0)
         eingang.installTap(onBus: 0, bufferSize: 1600, format: format) { [weak self] puffer, _ in self?.aufgenommen(puffer) }
+        tapAktiv = true
         motor.prepare()
         try motor.start()
+        guard motor.isRunning else { throw TonFehler.geraet }
         spieler.play()
     }
 
     func stopp() {
-        motor.inputNode.removeTap(onBus: 0)
-        spieler.stop()
+        guard sitzungAktiv else { return }
+        sitzungAktiv = false
+        if tapAktiv {
+            motor.inputNode.removeTap(onBus: 0)
+            tapAktiv = false
+            spieler.stop()
+        }
         motor.stop()
-        try? motor.inputNode.setVoiceProcessingEnabled(false)
+        if echoAktiv { try? motor.inputNode.setVoiceProcessingEnabled(false) }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     private func aufgenommen(_ b: AVAudioPCMBuffer) {
+        sperre.lock()
+        let beginn = abschnitt
+        let pausiert = stumm
+        sperre.unlock()
+        guard !pausiert else { return }
         if let k = b.floatChannelData, b.frameLength > 0 {
             var summe: Float = 0
             for i in 0..<Int(b.frameLength) { summe += k[0][i] * k[0][i] }
             let rms = sqrt(summe / Float(b.frameLength))
-            pegel?(Double(min(1, rms * 12)))
+            pegel?(Double(min(1, rms * 12)), beginn)
         }
-        guard !stumm, let d = umwandeln(b) else { return }
+        guard let d = umwandeln(b) else { return }
+        sperre.lock()
+        defer { sperre.unlock() }
+        guard !stumm, beginn == abschnitt else { return }
         sammel.append(d)
-        if sammel.count >= 3200 { let raus = sammel; sammel = Data(); mikro?(raus) }
+        if sammel.count >= 3200 { let raus = sammel; sammel = Data(); mikro?(raus, beginn) }
     }
 
     private func umwandeln(_ b: AVAudioPCMBuffer) -> Data? {
-        guard let w = wandler else { return nil }
+        guard let w = wandler, b.format.sampleRate > 0 else { return nil }
         let kap = AVAudioFrameCount(Double(b.frameLength) * ziel.sampleRate / b.format.sampleRate + 64)
         guard let aus = AVAudioPCMBuffer(pcmFormat: ziel, frameCapacity: kap) else { return nil }
         var gegeben = false
@@ -74,11 +124,12 @@ final class LiveTon {
     }
 
     /// Ton von hubai (PCM16, little endian) abspielen
-    func spielen(_ d: Data, rate: Double) {
+    func spielen(_ d: Data, rate: Double) throws {
         let n = d.count / 2
-        guard n > 0 else { return }
-        let fmt = rate == 24000 ? tonFormat : AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false)!
-        guard let b = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(n)), let k = b.floatChannelData else { return }
+        // Der Ausgang ist fest mit 24 kHz verbunden.
+        guard motor.isRunning, n > 0, d.count.isMultiple(of: 2), rate == tonFormat.sampleRate,
+              let b = AVAudioPCMBuffer(pcmFormat: tonFormat, frameCapacity: AVAudioFrameCount(n)),
+              let k = b.floatChannelData else { throw TonFehler.format }
         b.frameLength = AVAudioFrameCount(n)
         d.withUnsafeBytes { (roh: UnsafeRawBufferPointer) in
             for i in 0..<n {
@@ -97,14 +148,14 @@ final class LiveTon {
                 if s.geplant == 0 { s.sprichtGeaendert?(false) }
             }
         }
-        if !spieler.isPlaying { spieler.play() }
+        if motor.isRunning && !spieler.isPlaying { spieler.play() }
     }
 
     /// Er redet dazwischen: sofort still
     func still() {
         spieler.stop()
         schlange.async { self.geplant = 0; self.sprichtGeaendert?(false) }
-        spieler.play()
+        if motor.isRunning { spieler.play() }
     }
 }
 
@@ -120,18 +171,48 @@ final class LiveSteuerung: ObservableObject {
     @Published var meldung: String?
     var chatID: String?
     private var task: URLSessionWebSocketTask?
-    private let ton = LiveTon()
+    private var ton: LiveTon?
+    private var versuch = UUID()
+    private var unterbrechung: NSObjectProtocol?
+    private var tonWache: Timer?
+    private var tonFrist = TonFrist()
+    private var tonAbschnitt = 0
+    @Published private(set) var mikroLiefert = false
+    @Published var zugriffFehlt = false
     private var spricht = false
     private var aktiv = false
-    private var scheitern: ((String) -> Void)?
     private var neuDu = true
     private var neuHubai = true
 
-    /// Verbinden. Geht es nicht (kein Netz, kein Live auf hubai), ruft es fehlschlag einmal auf.
-    func start(fehlschlag: @escaping (String) -> Void) {
+    func start() {
         guard !aktiv else { return }
         aktiv = true
-        scheitern = fehlschlag
+        versuch = UUID()
+        let nr = versuch
+        zustand = .denkt
+        stumm = false
+        zugriffFehlt = false
+        meldung = nil
+        chatID = nil
+        duText = ""
+        hubaiText = ""
+        neuDu = true
+        neuHubai = true
+        // Erst nach der iOS-Freigabe verbinden. Die Zeit für den Dialog zählt nicht zum Netzlimit.
+        AVAudioSession.sharedInstance().requestRecordPermission { [weak self] erlaubt in
+            Task { @MainActor in
+                guard let self, self.aktiv, self.versuch == nr else { return }
+                guard erlaubt else {
+                    self.zugriffFehlt = true
+                    self.aufgeben(TonFehler.mikrofon.localizedDescription)
+                    return
+                }
+                self.verbinden()
+            }
+        }
+    }
+
+    private func verbinden() {
         var k = URLComponents(url: Verbindung.basis.appendingPathComponent("z/live-gespraech"), resolvingAgainstBaseURL: false)
         let wsArt = k?.scheme == "http" ? "ws" : "wss"
         k?.scheme = wsArt
@@ -144,17 +225,17 @@ final class LiveSteuerung: ObservableObject {
         task = t
         t.resume()
         empfangen(t)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
-            guard let s = self, s.aktiv, !s.bereit else { return }
+        // Hubai wartet selbst bis zu 15 Sekunden auf die Live-Verbindung.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            guard let s = self, s.aktiv, s.task === t, !s.bereit else { return }
             s.aufgeben("Live antwortet nicht.")
         }
     }
 
     private func aufgeben(_ grund: String) {
-        let f = scheitern
-        scheitern = nil
+        guard aktiv else { return }
         ende()
-        f?(grund)
+        meldung = grund.isEmpty ? "Das Live-Gespräch wurde beendet." : grund
     }
 
     private func empfangen(_ t: URLSessionWebSocketTask) {
@@ -163,13 +244,13 @@ final class LiveSteuerung: ObservableObject {
                 guard let s = self, s.aktiv, s.task === t else { return }
                 switch r {
                 case .failure(let e):
-                    if s.bereit { s.meldung = "Verbindung weg: \(e.localizedDescription)"; s.zustand = .stumm; s.tonAus() } else { s.aufgeben(e.localizedDescription) }
+                    s.aufgeben("Live-Verbindung unterbrochen. " + e.localizedDescription)
                 case .success(let n):
                     var text: String?
                     if case .string(let x) = n { text = x }
                     if case .data(let d) = n { text = String(data: d, encoding: .utf8) }
                     if let x = text, let j = (try? JSONSerialization.jsonObject(with: Data(x.utf8))) as? [String: Any] { s.nachricht(j) }
-                    s.empfangen(t)
+                    if s.aktiv && s.task === t { s.empfangen(t) }
                 }
             }
         }
@@ -177,7 +258,13 @@ final class LiveSteuerung: ObservableObject {
 
     private func senden(_ o: [String: Any]) {
         guard let t = task, let d = try? JSONSerialization.data(withJSONObject: o), let s = String(data: d, encoding: .utf8) else { return }
-        t.send(.string(s)) { _ in }
+        t.send(.string(s)) { [weak self] fehler in
+            guard let fehler else { return }
+            Task { @MainActor in
+                guard let self, self.aktiv, self.task === t else { return }
+                self.aufgeben("Senden fehlgeschlagen. " + fehler.localizedDescription)
+            }
+        }
     }
 
     private func nachricht(_ j: [String: Any]) {
@@ -185,15 +272,25 @@ final class LiveSteuerung: ObservableObject {
         case "chat": chatID = j["id"] as? String
         case "bereit":
             guard !bereit else { return }
-            do { try tonAn() } catch { aufgeben("Mikrofon: \(error.localizedDescription)"); return }
+            do { try tonAn() }
+            catch {
+                zugriffFehlt = AVAudioSession.sharedInstance().recordPermission == .denied
+                aufgeben("Der Ton konnte nicht gestartet werden. " + error.localizedDescription)
+                return
+            }
             bereit = true
-            scheitern = nil
             zustand = stumm ? .stumm : .hoert
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         case "ton":
-            guard let b = j["daten"] as? String, let d = Data(base64Encoded: b) else { return }
-            ton.spielen(d, rate: j["rate"] as? Double ?? 24000)
+            guard bereit, let ton else { return }
+            guard let b = j["daten"] as? String, let d = Data(base64Encoded: b) else {
+                aufgeben(TonFehler.format.localizedDescription)
+                return
+            }
+            do { try ton.spielen(d, rate: j["rate"] as? Double ?? 24000) }
+            catch { aufgeben(error.localizedDescription); return }
         case "unterbrochen":
+            guard bereit, let ton else { return }
             ton.still()
             neuHubai = true
         case "du":
@@ -212,38 +309,80 @@ final class LiveSteuerung: ObservableObject {
             if j["status"] as? String == "fehler" { UINotificationFeedbackGenerator().notificationOccurred(.warning) } else { UINotificationFeedbackGenerator().notificationOccurred(.success) }
         case "fehler":
             let t = j["text"] as? String ?? "Live ging nicht."
-            if bereit { meldung = t; zustand = .stumm } else { aufgeben(t) }
+            aufgeben(t)
         default: break
         }
         if bereit && !spricht && zustand != .stumm { zustand = auftraege.isEmpty ? .hoert : .denkt }
     }
 
     private func tonAn() throws {
-        ton.mikro = { [weak self] d in
-            let b = d.base64EncodedString()
-            Task { @MainActor in self?.senden(["art": "ton", "daten": b]) }
+        let nr = versuch
+        let ton = LiveTon()
+        self.ton = ton
+        tonAbschnitt = 0
+        ton.mikro = { [weak self] daten, abschnitt in
+            Task { @MainActor in
+                guard let self, self.versuch == nr, self.bereit, !self.stumm, self.tonAbschnitt == abschnitt else { return }
+                if !self.mikroLiefert { self.mikroLiefert = true }
+                self.tonWacheSetzen()
+                self.senden(["art": "ton", "daten": daten.base64EncodedString()])
+            }
         }
-        ton.pegel = { [weak self] p in Task { @MainActor in self?.pegel = p } }
+        ton.pegel = { [weak self] p, abschnitt in
+            Task { @MainActor in
+                guard let self, self.versuch == nr, self.bereit, !self.stumm, self.tonAbschnitt == abschnitt else { return }
+                self.pegel = p
+            }
+        }
         ton.sprichtGeaendert = { [weak self] an in
             Task { @MainActor in
-                guard let s = self, s.bereit else { return }
+                guard let s = self, s.versuch == nr, s.bereit else { return }
                 s.spricht = an
                 if s.zustand != .stumm { s.zustand = an ? .spricht : (s.auftraege.isEmpty ? .hoert : .denkt) }
             }
         }
+        unterbrechung = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(), queue: .main) { [weak self] n in
+            guard let typ = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  typ == AVAudioSession.InterruptionType.began.rawValue else { return }
+            Task { @MainActor in
+                guard let self, self.versuch == nr else { return }
+                self.aufgeben("Der Ton wurde unterbrochen. Bitte starte das Gespräch erneut.")
+            }
+        }
         try ton.start()
+        tonWacheSetzen()
     }
 
-    private func tonAus() { ton.mikro = nil; ton.pegel = nil; ton.sprichtGeaendert = nil; ton.stopp() }
+    private func tonWacheSetzen() {
+        tonWache?.invalidate()
+        tonWache = nil
+        tonFrist.stoppen()
+        guard !stumm else { return }
+        let nr = versuch
+        let frist = tonFrist.setzen()
+        // Stille liefert ebenfalls PCM. Ohne Pakete nicht „Ich höre zu“ anzeigen.
+        tonWache = Timer.scheduledTimer(withTimeInterval: 4, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.versuch == nr, self.bereit, !self.stumm,
+                      self.tonFrist.ablaufen(frist) else { return }
+                self.aufgeben("Vom Mikrofon kommen keine Audiodaten. Bitte prüfe die Audioverbindung.")
+            }
+        }
+    }
 
     /// Kugel antippen: beim Sprechen unterbrechen (Hubai schweigt), sonst nichts – er redet einfach
     func kugelTippen() {
-        if spricht { ton.still(); senden(["art": "ton_ende"]) }
+        if bereit && spricht { ton?.still(); senden(["art": "ton_ende"]) }
     }
 
     func stummSchalten() {
+        guard bereit, let ton else { return }
         stumm.toggle()
-        ton.stumm = stumm
+        tonAbschnitt = ton.stummschalten(stumm)
+        mikroLiefert = false
+        tonWacheSetzen()
+        pegel = 0
         if stumm { senden(["art": "ton_ende"]) }
         zustand = stumm ? .stumm : (spricht ? .spricht : .hoert)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -255,7 +394,18 @@ final class LiveSteuerung: ObservableObject {
         senden(["art": "ende"])
         task?.cancel(with: .normalClosure, reason: nil)
         task = nil
-        if bereit { tonAus() }
         bereit = false
+        mikroLiefert = false
+        tonWache?.invalidate()
+        tonWache = nil
+        tonFrist.stoppen()
+        if let unterbrechung { NotificationCenter.default.removeObserver(unterbrechung) }
+        unterbrechung = nil
+        ton?.stopp()
+        ton = nil
+        zustand = .stumm
+        spricht = false
+        pegel = 0
+        auftraege.removeAll()
     }
 }

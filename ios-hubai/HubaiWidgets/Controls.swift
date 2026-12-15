@@ -1,3 +1,4 @@
+import Foundation
 // Schalter fürs Kontrollzentrum, den Sperrbildschirm unten (statt Taschenlampe/Kamera) und den Action Button (iOS 18).
 // Antonius 26.11.: „schon auf die Sperrseite so einen Knopf … womit man schnell kommunizieren kann mit Hubai“
 import WidgetKit
@@ -60,12 +61,13 @@ struct GeraetWert: AppIntentControlValueProvider {
     func currentValue(configuration: GeraetControlKonfig) async throws -> GeraetZustand {
         guard let e = configuration.geraet else { return GeraetZustand(id: "", name: "Gerät wählen", symbol: "house", an: false) }
         let d = await Hubai.laden()
-        guard let g = d.geraet(e.id) else { return GeraetZustand(id: e.id, name: e.name, symbol: "house", an: false) }
+        guard d.alt != true, let g = d.geraet(e.id) else { throw URLError(.resourceUnavailable) }
         return GeraetZustand(id: g.geraet, name: g.name, symbol: g.symbol, an: g.an)
     }
 }
 struct GeraetSetzenIntent: SetValueIntent {
     static let title: LocalizedStringResource = "Gerät an oder aus"
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
     static let isDiscoverable: Bool = false
     @Parameter(title: "An") var value: Bool
     @Parameter(title: "Gerät") var geraet: String

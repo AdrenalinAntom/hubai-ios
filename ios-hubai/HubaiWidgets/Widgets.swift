@@ -26,18 +26,59 @@ struct DatenProvider<K: WidgetConfigurationIntent>: AppIntentTimelineProvider {
     func timeline(for configuration: K, in context: Context) async -> Timeline<HEintrag<K>> {
         let d = await Hubai.laden()
         let jetzt = Date()
-        // Gleiche Daten, aber alle 15 Min neu gezeichnet (vergangene Termine fallen raus); nach 1 Std neu laden
-        let l = (0..<5).map { HEintrag(date: jetzt.addingTimeInterval(Double($0) * 900), d: d, k: configuration) }
-        return Timeline(entries: l, policy: .atEnd)
+        let leer = WDaten(neues_aussehen: d.neues_aussehen, alt: true)
+        guard let stand = d.stand, WidgetSchutz.gueltig(stand, jetzt: jetzt) else {
+            return Timeline(entries: [HEintrag(date: jetzt, d: d.gesperrt == true ? d : leer, k: configuration)],
+                            policy: .after(jetzt.addingTimeInterval(900)))
+        }
+        let ende = stand.addingTimeInterval(3600)
+        var l = (0..<4).map { jetzt.addingTimeInterval(Double($0) * 900) }
+            .filter { $0 < ende }
+            .map { HEintrag(date: $0, d: d, k: configuration) }
+        l.append(HEintrag(date: ende, d: leer, k: configuration))
+        return Timeline(entries: l, policy: .after(min(ende, jetzt.addingTimeInterval(900))))
     }
 }
 
 // MARK: Bausteine
 
 extension View {
-    func hubaiHintergrund() -> some View {
-        containerBackground(for: .widget) {
-            LinearGradient(colors: [Color(hex: "#161B26"), Color(hex: "#0B0D12")], startPoint: .top, endPoint: .bottom)
+    func hubaiHintergrund(_ daten: WDaten, knopf: Bool = false) -> some View {
+        modifier(WidgetRahmen(d: daten, knopf: knopf))
+    }
+}
+
+private struct WidgetRahmen: ViewModifier {
+    let d: WDaten
+    let knopf: Bool
+    @Environment(\.colorScheme) var schema
+    @Environment(\.widgetFamily) var familie
+
+    func body(content: Content) -> some View {
+        let neu = d.neues_aussehen == true
+        Group {
+            if !knopf && (d.gesperrt == true || (d.alt == true && d.heute == nil)) {
+                Label(d.gesperrt == true ? "Hubai öffnen" : "Offline",
+                      systemImage: d.gesperrt == true ? "lock" : "wifi.slash")
+                    .font(.caption)
+                    .widgetURL(URL(string: "hubai://start"))
+            } else {
+                content
+                    .privacySensitive(!knopf)
+                    .overlay(alignment: .bottomTrailing) {
+                        if !knopf, let stand = d.stand {
+                            Text(stand, style: .relative)
+                                .font(.caption2).padding(3)
+                                .background(.regularMaterial, in: Capsule())
+                                .accessibilityLabel(Text("Stand \(stand, style: .relative)"))
+                        }
+                    }
+            }
+        }
+        .environment(\.colorScheme, neu || familie == .accessoryInline || familie == .accessoryCircular || familie == .accessoryRectangular ? schema : .dark)
+        .containerBackground(for: .widget) {
+            if neu { Color(uiColor: .secondarySystemGroupedBackground) }
+            else { LinearGradient(colors: [Color(hex: "#161B26"), Color(hex: "#0B0D12")], startPoint: .top, endPoint: .bottom) }
         }
     }
 }
@@ -77,16 +118,6 @@ struct Leer: View {
     let text: String
     var body: some View {
         Text(text).font(.system(size: 13)).foregroundStyle(Color.leise).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-    }
-}
-
-/// Kleiner Hinweis, wenn hubai gerade nicht erreichbar war (Tailscale aus)
-struct AltHinweis: View {
-    let d: WDaten
-    var body: some View {
-        if d.alt == true {
-            Image(systemName: "wifi.slash").font(.system(size: 10, weight: .bold)).foregroundStyle(Color.leise)
-        }
     }
 }
 
@@ -131,7 +162,7 @@ struct KnopfAnsicht: View {
             }
         }
         .widgetURL(a.url)
-        .hubaiHintergrund()
+        .hubaiHintergrund(e.d, knopf: true)
     }
 }
 
@@ -184,7 +215,7 @@ struct KalenderAnsicht: View {
             }
         }
         .widgetURL(URL(string: "hubai://kalender"))
-        .hubaiHintergrund()
+        .hubaiHintergrund(e.d)
     }
 
     var anzahl: Int { familie == .systemLarge ? 8 : (familie == .systemMedium ? 3 : 2) }
@@ -198,7 +229,6 @@ struct KalenderAnsicht: View {
                     Text("\(Calendar.current.component(.day, from: e.date))").font(.system(size: familie == .systemSmall ? 30 : 26, weight: .bold))
                 }
                 Spacer(minLength: 0)
-                AltHinweis(d: e.d)
                 if familie != .systemSmall {
                     Link(destination: URL(string: "hubai://neu-termin")!) {
                         Image(systemName: "plus").font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
@@ -266,7 +296,7 @@ struct MonatsGitter: View {
             VStack(spacing: 0) {
                 Text("\(Calendar.current.component(.day, from: t))")
                     .font(.system(size: g, weight: heute ? .bold : .medium))
-                    .foregroundStyle(heute ? Color.white : Color.white.opacity(0.9))
+                    .foregroundStyle(heute ? Color.white : Color.primary.opacity(0.9))
                     .frame(width: g * 1.9, height: g * 1.7)
                     .background(Circle().fill(heute ? Color(hex: "#FF5A5F") : Color.clear))
                 Circle().fill(belegt && !heute ? Color.hubai : Color.clear).frame(width: 3, height: 3)
@@ -331,7 +361,6 @@ struct AufgabenAnsicht: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Kopf(symbol: symbol, titel: titel, farbe: farbe, rechts: "\(eintraege.count)")
-                        AltHinweis(d: e.d)
                         if familie != .systemSmall {
                             Link(destination: neu) {
                                 Image(systemName: "plus").font(.system(size: 13, weight: .bold)).foregroundStyle(.black)
@@ -356,7 +385,7 @@ struct AufgabenAnsicht: View {
             }
         }
         .widgetURL(ziel)
-        .hubaiHintergrund()
+        .hubaiHintergrund(e.d)
     }
 }
 
@@ -421,7 +450,7 @@ struct ZuhauseAnsicht: View {
             }
         }
         .widgetURL(URL(string: "hubai://smarthome"))
-        .hubaiHintergrund()
+        .hubaiHintergrund(e.d)
     }
 
     func kacheln(_ n: Int, spalten: Int) -> some View {
@@ -450,9 +479,9 @@ struct GeraetKachel: View {
         Button(intent: SchaltenIntent(geraet: g.geraet)) {
             HStack(spacing: 8) {
                 Image(systemName: g.symbol).font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(g.an ? Color.black : Color.white)
+                    .foregroundStyle(g.an ? Color.black : Color.primary)
                     .frame(width: 30, height: 30)
-                    .background(Circle().fill(g.an ? Color(hex: "#F5C542") : Color.white.opacity(0.12)))
+                    .background(Circle().fill(g.an ? Color(hex: "#F5C542") : Color.primary.opacity(0.12)))
                 VStack(alignment: .leading, spacing: 0) {
                     Text(g.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     Text(g.zustandText).font(.system(size: 11)).foregroundStyle(Color.leise).lineLimit(1)
@@ -461,7 +490,7 @@ struct GeraetKachel: View {
             }
             .padding(8)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(RoundedRectangle(cornerRadius: 14).fill(g.an ? Color.white.opacity(0.16) : Color.karte))
+            .background(RoundedRectangle(cornerRadius: 14).fill(g.an ? Color.primary.opacity(0.16) : Color.karte))
         }
         .buttonStyle(.plain)
     }
@@ -482,7 +511,7 @@ struct HeizungKachel: View {
             HStack(spacing: 6) {
                 Button(intent: HeizungIntent(geraet: g.geraet, schritt: -0.5)) {
                     Image(systemName: "minus").font(.system(size: 13, weight: .bold)).frame(maxWidth: .infinity, minHeight: gross ? 30 : 22)
-                        .background(Capsule().fill(Color.white.opacity(0.12)))
+                        .background(Capsule().fill(Color.primary.opacity(0.12)))
                 }.buttonStyle(.plain)
                 Button(intent: HeizungIntent(geraet: g.geraet, schritt: 0.5)) {
                     Image(systemName: "plus").font(.system(size: 13, weight: .bold)).frame(maxWidth: .infinity, minHeight: gross ? 30 : 22)
@@ -516,7 +545,6 @@ struct EinkaufAnsicht: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Kopf(symbol: "cart.fill", titel: "Einkauf", farbe: farbe, rechts: "\(l.count)")
-                AltHinweis(d: e.d)
             }
             if l.isEmpty { Leer(text: "Nichts auf der Liste") }
             let n = familie == .systemLarge ? 10 : (familie == .systemMedium ? 4 : 3)
@@ -532,7 +560,7 @@ struct EinkaufAnsicht: View {
             Spacer(minLength: 0)
         }
         .widgetURL(URL(string: "hubai://einkauf"))
-        .hubaiHintergrund()
+        .hubaiHintergrund(e.d)
     }
     func spalte(_ l: [WEinkauf], _ farbe: Color) -> some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -581,14 +609,14 @@ struct KontoAnsicht: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             default:
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack { Kopf(symbol: "eurosign.circle.fill", titel: "Girokonto", farbe: Color(hex: "#3DD68C")); AltHinweis(d: e.d) }
+                    Kopf(symbol: "eurosign.circle.fill", titel: "Girokonto", farbe: Color(hex: "#3DD68C"))
                     Spacer(minLength: 0)
                     if e.k.wert != .ausgaben {
                         Text(Zeit.betrag(k?.stand)).font(.system(size: 26, weight: .bold)).minimumScaleFactor(0.6).lineLimit(1).privacySensitive()
                     }
                     if e.k.wert != .stand {
                         Text("↓ " + Zeit.betrag(k?.monat_raus) + " im " + Zeit.monat.string(from: e.date)).font(.system(size: e.k.wert == .ausgaben ? 18 : 12, weight: e.k.wert == .ausgaben ? .bold : .regular))
-                            .foregroundStyle(e.k.wert == .ausgaben ? Color.white : Color.leise).lineLimit(1).minimumScaleFactor(0.7).privacySensitive()
+                            .foregroundStyle(e.k.wert == .ausgaben ? Color.primary : Color.leise).lineLimit(1).minimumScaleFactor(0.7).privacySensitive()
                         Text("↑ " + Zeit.betrag(k?.monat_rein)).font(.system(size: 12)).foregroundStyle(Color(hex: "#3DD68C")).privacySensitive()
                     }
                 }
@@ -596,7 +624,7 @@ struct KontoAnsicht: View {
             }
         }
         .widgetURL(URL(string: "hubai://finanzen"))
-        .hubaiHintergrund()
+        .hubaiHintergrund(e.d)
     }
 }
 
@@ -622,19 +650,28 @@ struct LageAnsicht: View {
             case .fristen: fristen
             }
         }
-        .hubaiHintergrund()
+        .hubaiHintergrund(e.d)
     }
 
     var projekte: some View {
         let p = e.d.projekte
+        let info = e.d.neues_aussehen == true ? p?.anzeige : nil
         return VStack(alignment: .leading, spacing: 5) {
-            HStack { Kopf(symbol: "square.stack.3d.up.fill", titel: "Projekte", farbe: .hubaiViolett); AltHinweis(d: e.d) }
+            if let info {
+                ProjektLabel(info: info)
+            } else {
+                Kopf(symbol: "square.stack.3d.up.fill", titel: "Projekte", farbe: .hubaiViolett)
+            }
             HStack(spacing: 6) {
                 zahl(p?.warten ?? 0, "warten auf dich", (p?.warten ?? 0) > 0 ? Color(hex: "#F5A524") : Color.leise)
                 if familie != .systemSmall { zahl(p?.laufen ?? 0, "arbeiten", .hubai) }
             }
             if let f = p?.frage, !f.isEmpty {
                 Text(f).font(.system(size: 12)).foregroundStyle(Color.leise).lineLimit(familie == .systemSmall ? 2 : 3)
+            } else if e.d.neues_aussehen == true && familie != .systemSmall && (p?.warten ?? 0) == 0 {
+                ForEach(Array((p?.aktiv ?? []).dropFirst().prefix(2))) { projekt in
+                    ProjektLabel(info: projekt)
+                }
             } else if familie == .systemSmall {
                 Text("\(p?.laufen ?? 0) arbeiten").font(.system(size: 12)).foregroundStyle(Color.leise)
             }
@@ -653,7 +690,7 @@ struct LageAnsicht: View {
     var mitteilungen: some View {
         let m = e.d.mitteilungen
         return VStack(alignment: .leading, spacing: 5) {
-            HStack { Kopf(symbol: "bell.fill", titel: "Mitteilungen", farbe: Color(hex: "#FF5A5F"), rechts: (m?.ungelesen ?? 0) > 0 ? "\(m?.ungelesen ?? 0) neu" : ""); AltHinweis(d: e.d) }
+            Kopf(symbol: "bell.fill", titel: "Mitteilungen", farbe: Color(hex: "#FF5A5F"), rechts: (m?.ungelesen ?? 0) > 0 ? "\(m?.ungelesen ?? 0) neu" : "")
             let l = m?.letzte ?? []
             if l.isEmpty { Leer(text: "Nichts Neues") }
             ForEach(Array(l.prefix(familie == .systemSmall ? 2 : 3).enumerated()), id: \.offset) { _, x in
@@ -670,7 +707,7 @@ struct LageAnsicht: View {
     var fristen: some View {
         let l = e.d.fristen ?? []
         return VStack(alignment: .leading, spacing: 5) {
-            HStack { Kopf(symbol: "doc.text.fill", titel: "Fristen", farbe: Color(hex: "#F5A524")); AltHinweis(d: e.d) }
+            Kopf(symbol: "doc.text.fill", titel: "Fristen", farbe: Color(hex: "#F5A524"))
             if l.isEmpty { Leer(text: "Keine Frist bald") }
             ForEach(Array(l.prefix(familie == .systemSmall ? 2 : 3).enumerated()), id: \.offset) { _, f in
                 VStack(alignment: .leading, spacing: 0) {
@@ -722,6 +759,9 @@ struct KurzAnsicht: View {
             return ("bell", "\(n)", n == 0 ? "Nichts Neues" : "\(n) ungelesen", "mitteilungen")
         case .entscheidungen:
             let n = d.projekte?.warten ?? 0
+            if d.neues_aussehen == true, n > 0, let info = d.projekte?.frageProjekt {
+                return (info.symbol, "\(n)", info.name + " · \(n) offen", "projekte")
+            }
             return ("square.stack.3d.up", "\(n)", n == 0 ? "Nichts wartet" : (n == 1 ? "1 Entscheidung" : "\(n) Entscheidungen"), "projekte")
         case .konto:
             return ("eurosign.circle", "€", Zeit.betrag(d.konto?.stand), "finanzen")
@@ -730,6 +770,8 @@ struct KurzAnsicht: View {
 
     var body: some View {
         let w = wert
+        let info = e.k.wert == .entscheidungen && e.d.neues_aussehen == true &&
+            (e.d.projekte?.warten ?? 0) > 0 ? e.d.projekte?.frageProjekt : nil
         Group {
             switch familie {
             case .accessoryCircular:
@@ -739,7 +781,8 @@ struct KurzAnsicht: View {
                         Image(systemName: w.symbol).font(.system(size: 24, weight: .semibold))
                     } else {
                         VStack(spacing: 0) {
-                            Image(systemName: w.symbol).font(.system(size: 12, weight: .bold))
+                            if let info { ProjektIcon(info: info, groesse: 14) }
+                            else { Image(systemName: w.symbol).font(.system(size: 12, weight: .bold)) }
                             Text(w.gross).font(.system(size: w.gross.count > 3 ? 13 : 18, weight: .bold)).minimumScaleFactor(0.6).lineLimit(1)
                         }
                         .padding(.horizontal, 3)
@@ -747,10 +790,12 @@ struct KurzAnsicht: View {
                 }
                 .widgetLabel(w.text)
             case .accessoryInline:
-                Label(w.text, systemImage: w.symbol)
+                if let buchstabe = info?.buchstabe { Text(buchstabe + " · " + w.text) }
+                else { Label(w.text, systemImage: w.symbol) }
             case .accessoryRectangular:
                 HStack(spacing: 8) {
-                    Image(systemName: w.symbol).font(.system(size: 20, weight: .bold)).frame(width: 26)
+                    if let info { ProjektIcon(info: info, groesse: 24) }
+                    else { Image(systemName: w.symbol).font(.system(size: 20, weight: .bold)).frame(width: 26) }
                     VStack(alignment: .leading, spacing: 0) {
                         if !w.gross.isEmpty && e.k.wert != .konto { Text(w.gross).font(.system(size: 18, weight: .bold)) }
                         Text(w.text).font(.system(size: 13, weight: .semibold)).lineLimit(2)
@@ -759,7 +804,8 @@ struct KurzAnsicht: View {
                 }
             default:
                 VStack(alignment: .leading, spacing: 2) {
-                    Image(systemName: w.symbol).font(.system(size: 22, weight: .bold)).foregroundStyle(Color.hubai)
+                    if let info { ProjektIcon(info: info, groesse: 24) }
+                    else { Image(systemName: w.symbol).font(.system(size: 22, weight: .bold)).foregroundStyle(Color.hubai) }
                     Spacer(minLength: 0)
                     if !w.gross.isEmpty && e.k.wert != .konto { Text(w.gross).font(.system(size: 30, weight: .bold)).lineLimit(1).minimumScaleFactor(0.5) }
                     Text(w.text).font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.leise).lineLimit(2)
@@ -769,7 +815,7 @@ struct KurzAnsicht: View {
         }
         .privacySensitive(e.k.wert == .konto)
         .widgetURL(URL(string: "hubai://" + w.link))
-        .hubaiHintergrund()
+        .hubaiHintergrund(e.d)
     }
 }
 

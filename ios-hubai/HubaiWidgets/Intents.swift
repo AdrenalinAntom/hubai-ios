@@ -1,3 +1,4 @@
+import Foundation
 // Einstellungen der Widgets (lange drücken → Widget bearbeiten) und Knöpfe in den Widgets.
 // Antonius 26.11.: „dass sie alle einstellbar sind … statt der Heizung auf was anderes“
 import AppIntents
@@ -143,6 +144,7 @@ struct KurzKonfig: WidgetConfigurationIntent {
 
 struct AbhakenIntent: AppIntent {
     static let title: LocalizedStringResource = "Aufgabe abhaken"
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
     static let isDiscoverable: Bool = false
     @Parameter(title: "Aufgabe") var id: String
     init() {}
@@ -155,6 +157,7 @@ struct AbhakenIntent: AppIntent {
 
 struct SchaltenIntent: AppIntent {
     static let title: LocalizedStringResource = "Gerät schalten"
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
     static let isDiscoverable: Bool = false
     @Parameter(title: "Gerät") var geraet: String
     init() {}
@@ -167,6 +170,7 @@ struct SchaltenIntent: AppIntent {
 
 struct HeizungIntent: AppIntent {
     static let title: LocalizedStringResource = "Heizung stellen"
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
     static let isDiscoverable: Bool = false
     @Parameter(title: "Gerät") var geraet: String
     @Parameter(title: "Schritt") var schritt: Double

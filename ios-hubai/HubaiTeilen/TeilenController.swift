@@ -48,6 +48,7 @@ struct TeilenZiel: Identifiable, Equatable {
     let titel: String
     let unter: String
     let symbol: String
+    var istBereich = false
 }
 
 @MainActor
@@ -64,6 +65,9 @@ final class TeilenModell: ObservableObject {
     @Published var suche = ""
     @Published var sucheOffen = false
     @Published var sendet = false
+    @Published private(set) var offen = 0
+    @Published private(set) var lesefehler: String?
+    private var hochgeladen: [String: String] = [:]
     @Published var fehler: String?
     @Published var fertig: (titel: String, link: String)?
     var schliessen: () -> Void = {}
@@ -85,39 +89,87 @@ final class TeilenModell: ObservableObject {
         return h
     }
 
+    private func textErgaenzen(_ teil: String) {
+        guard !teil.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text != teil else { return }
+        if !text.isEmpty { text += "\n" }
+        text += teil
+    }
+
+    private func inhaltPruefen() {
+        guard offen == 0, lesefehler == nil else { return }
+        if link == nil, let u = Self.ersterLink(text), TeilenPruefung.webLink(u) { link = u }
+        if !TeilenPruefung.hatInhalt(link: link, text: text, bilder: bilder.count) {
+            lesefehler = "Bitte einen Link, Text oder ein Bild teilen."
+        }
+    }
+
     func einlesen(_ items: [NSExtensionItem]) {
         for item in items {
-            if let t = item.attributedContentText?.string, !t.isEmpty, text.isEmpty { text = t }
+            if let t = item.attributedContentText?.string { textErgaenzen(t) }
             for p in item.attachments ?? [] {
-                if p.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
-                    p.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil) { d, _ in
+                if TeilenPruefung.nurMetadaten(p.registeredTypeIdentifiers, name: p.suggestedName) { continue }
+                if p.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) ||
+                    (p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) &&
+                     !p.hasItemConformingToTypeIdentifier(UTType.image.identifier)) {
+                    lesefehler = "Diese Datei lässt sich nicht teilen. Es wurde nichts gesendet."
+                    continue
+                }
+                offen += 1
+                if p.hasItemConformingToTypeIdentifier(UTType.url.identifier) && !p.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                    p.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil) { d, fehler in
                         var u: URL? = d as? URL
                         if u == nil, let n = d as? NSURL { u = n as URL }
                         if u == nil, let roh = d as? Data { u = URL(dataRepresentation: roh, relativeTo: nil) }
-                        Task { @MainActor in if let u = u, self.link == nil, u.scheme?.hasPrefix("http") == true { self.link = u } }
+                        Task { @MainActor in
+                            defer { self.offen -= 1; self.inhaltPruefen() }
+                            guard fehler == nil, let u, TeilenPruefung.webLink(u) else {
+                                self.lesefehler = "Der Link konnte nicht gelesen werden. Bitte erneut teilen."
+                                return
+                            }
+                            if let bisher = self.link, bisher != u {
+                                self.lesefehler = "Bitte nur einen Link auf einmal teilen."
+                                return
+                            }
+                            self.link = u
+                        }
                     }
                 } else if p.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                    p.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { d, _ in
-                        guard let d = d else { return }
-                        let b = UIImage(data: d)
-                        let jpg = b?.jpegData(compressionQuality: 0.85) ?? d
+                    p.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { d, fehler in
+                        let b = d.flatMap { UIImage(data: $0) }
+                        let daten = b?.jpegData(compressionQuality: 0.85)
                         Task { @MainActor in
-                            guard self.bilder.count < 10 else { return }
+                            defer { self.offen -= 1; self.inhaltPruefen() }
+                            guard fehler == nil, let jpg = daten, !jpg.isEmpty else {
+                                self.lesefehler = "Ein Bild fehlt. Bitte die Bilder erneut teilen."
+                                return
+                            }
+                            guard self.bilder.count < 10 else {
+                                self.lesefehler = "Bitte höchstens zehn Bilder auf einmal teilen."
+                                return
+                            }
                             self.bilder.append((jpg, "Geteilt \(Self.stempel())-\(self.bilder.count + 1).jpg"))
                             if self.vorschau == nil { self.vorschau = b }
                         }
                     }
                 } else if p.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
-                    p.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { d, _ in
+                    p.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { d, fehler in
                         let t = (d as? String) ?? (d as? Data).flatMap { String(data: $0, encoding: .utf8) } ?? ""
                         Task { @MainActor in
-                            if self.link == nil, let u = Self.ersterLink(t) { self.link = u }
-                            if self.text.isEmpty { self.text = t }
+                            defer { self.offen -= 1; self.inhaltPruefen() }
+                            guard fehler == nil, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                                self.lesefehler = "Der Text fehlt. Bitte erneut teilen."
+                                return
+                            }
+                            self.textErgaenzen(t)
                         }
                     }
+                } else {
+                    offen -= 1
+                    lesefehler = "Dieser Anhang lässt sich nicht teilen."
                 }
             }
         }
+        inhaltPruefen()
     }
 
     static func ersterLink(_ t: String) -> URL? {
@@ -167,9 +219,15 @@ final class TeilenModell: ObservableObject {
             neu += l.prefix(3)
         } catch { fehler = "Hubai nicht erreichbar. Einmal mit Tailscale an teilen, danach geht es überall." }
         if let p = try? await anfrage("projekte"), let l = p["projekte"] as? [[String: Any]] {
-            neu += l.prefix(2).compactMap { x in
-                guard let id = x["id"] as? String else { return nil }
-                return TeilenZiel(id: "projekt:\(id)", titel: "Projekt \(x["name"] as? String ?? "")", unter: "An den Koordinator", symbol: "square.grid.2x2")
+            for gruppe in ProjektGruppe.aus(l.compactMap { ProjektInfo($0) }) {
+                let projekt = gruppe.haupt
+                neu.append(TeilenZiel(id: "projekt:\(projekt.id)", titel: "Projekt \(projekt.name)",
+                                      unter: "An den Koordinator", symbol: projekt.symbol))
+                for bereich in gruppe.bereiche {
+                    neu.append(TeilenZiel(id: "projekt:\(bereich.id)", titel: bereich.name,
+                                          unter: "Bereich von \(projekt.name)", symbol: "arrow.turn.down.right",
+                                          istBereich: true))
+                }
             }
         }
         ziele = neu
@@ -188,20 +246,30 @@ final class TeilenModell: ObservableObject {
     }
 
     func senden() async {
-        guard !sendet else { return }
+        guard !sendet, fertig == nil, offen == 0, lesefehler == nil else { return }
+        guard TeilenPruefung.hatInhalt(link: link, text: text, bilder: bilder.count) else { return }
+        let ziel = self.ziel
         sendet = true; fehler = nil
         defer { sendet = false }
+        var abgeschickt = false
         do {
             await verbinden()
-            var anhaenge: [String] = []
-            for (d, name) in bilder {
-                let j = try await anfrage("hochladen", roh: d, query: [URLQueryItem(name: "ordner", value: "Eingang"), URLQueryItem(name: "name", value: name)])
-                if let p = (j["abgelegt"] as? String) ?? (j["pfad"] as? String), !p.isEmpty { anhaenge.append(p) }
+            let projekt = ziel.hasPrefix("projekt:")
+            let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            var neu = false
+            if (projekt && !bilder.isEmpty) || t.count > 4000 {
+                let info = try await anfrage("einstellungen")
+                neu = (info["einstellungen"] as? [String: Any])?["neues_aussehen"] as? Bool == true
             }
             var teile: [String] = ["[Geteilt aus \(quelle)]"]
             if let l = link { teile.append(l.absoluteString) }
-            let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !t.isEmpty, t != link?.absoluteString { teile.append(String(t.prefix(4000))) }
+            if !t.isEmpty, t != link?.absoluteString {
+                guard neu || t.count <= 4000 else {
+                    fehler = "Bitte den geteilten Text auf höchstens 4.000 Zeichen kürzen."
+                    return
+                }
+                teile.append(t)
+            }
             var auftrag: [String] = []
             if let s = schnell, let x = Self.schnellTexte.first(where: { $0.0 == s }) { auftrag.append(x.1) }
             let n = notiz.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -209,19 +277,53 @@ final class TeilenModell: ObservableObject {
             if auftrag.isEmpty { auftrag.append("Schau dir das an und sag kurz, was es ist.") }
             let nachricht = teile.joined(separator: "\n") + "\n\n" + auftrag.joined(separator: " ")
             let zielName = ziele.first(where: { $0.id == ziel })?.titel ?? "Neuer Chat"
-            if ziel.hasPrefix("projekt:") {
+            guard nachricht.utf16.count <= 20_000 else {
+                fehler = "Bitte die Nachricht kürzen. Mit Link und Auftrag sind höchstens 20.000 Zeichen möglich."
+                return
+            }
+            var anhaenge: [String] = []
+            for (d, name) in bilder {
+                if let pfad = hochgeladen[name] {
+                    anhaenge.append(pfad)
+                    continue
+                }
+                let j = try await anfrage("hochladen", roh: d, query: [URLQueryItem(name: "ordner", value: "Eingang"), URLQueryItem(name: "name", value: name)])
+                guard let pfad = (j["abgelegt"] as? String) ?? (j["pfad"] as? String),
+                      !pfad.isEmpty, !anhaenge.contains(pfad) else {
+                    fehler = "Ein Bild wurde nicht bestätigt. Bitte erneut versuchen."
+                    return
+                }
+                hochgeladen[name] = pfad
+                anhaenge.append(pfad)
+            }
+            if projekt {
                 let pid = String(ziel.dropFirst(8))
-                let mit = anhaenge.isEmpty ? "" : "\n[Anhänge in der Ablage: \(anhaenge.joined(separator: "; "))]"
-                _ = try await anfrage("projekt-senden", ["pid": pid, "text": nachricht + mit])
+                let inhalt: String
+                if neu {
+                    inhalt = ([nachricht] + anhaenge.map { "`\($0)`" }).joined(separator: "\n")
+                } else {
+                    inhalt = nachricht + (anhaenge.isEmpty ? "" : "\n[Anhänge in der Ablage: \(anhaenge.joined(separator: "; "))]")
+                }
+                guard inhalt.utf16.count <= 20_000 else {
+                    fehler = "Bitte die Nachricht kürzen, damit alle Bildpfade in die 20.000 Zeichen passen."
+                    return
+                }
+                abgeschickt = true
+                let j = try await anfrage("projekt-senden", ["pid": pid, "text": inhalt])
+                guard j["ok"] as? Bool == true else { throw URLError(.badServerResponse) }
                 fertig = (zielName, "projekt:\(pid)")
             } else {
                 let id = ziel.hasPrefix("chat:") ? String(ziel.dropFirst(5)) : "neu"
+                abgeschickt = true
                 let j = try await anfrage("chat-senden", ["id": id, "text": nachricht, "anhaenge": anhaenge])
-                fertig = (zielName, "chat:\(j["id"] as? String ?? id)")
+                guard let chat = j["id"] as? String, !chat.isEmpty, chat != "neu", id == "neu" || chat == id else {
+                    throw URLError(.badServerResponse)
+                }
+                fertig = (zielName, "chat:\(chat)")
             }
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch {
-            fehler = error.localizedDescription
+            fehler = abgeschickt ? "Versand nicht bestätigt. Bitte vor erneutem Senden den Verlauf prüfen. " + error.localizedDescription : error.localizedDescription
             UINotificationFeedbackGenerator().notificationOccurred(.error)
         }
     }
@@ -262,7 +364,7 @@ struct TeilenAnsicht: View {
                         }
                         titel("WOHIN")
                         VStack(spacing: 0) {
-                            ForEach(m.ziele) { z in zeile(z) }
+                            ForEach(m.ziele) { z in zeile(z).padding(.leading, z.istBereich ? 20 : 0) }
                             Button { withAnimation { m.sucheOffen.toggle() } } label: {
                                 HStack(spacing: 12) {
                                     Image(systemName: "ellipsis").frame(width: 30, height: 30).background(Circle().fill(Color.white.opacity(0.08)))
@@ -287,9 +389,16 @@ struct TeilenAnsicht: View {
                         }
                         .background(RoundedRectangle(cornerRadius: 14).fill(fl))
                         .overlay(RoundedRectangle(cornerRadius: 14).stroke(rand))
-                        if let f = m.fehler { Label(f, systemImage: "exclamationmark.triangle").font(.footnote).foregroundColor(.orange) }
                     }
                     .padding(.horizontal, 16).padding(.bottom, 100)
+                }
+            }
+            .disabled(m.sendet)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if let f = m.lesefehler ?? m.fehler {
+                    Label(f, systemImage: "exclamationmark.triangle")
+                        .font(.footnote).foregroundColor(.orange)
+                        .padding(.horizontal, 16).padding(.bottom, 86)
                 }
             }
             VStack {
@@ -297,12 +406,12 @@ struct TeilenAnsicht: View {
                 Button { Task { await m.senden() } } label: {
                     HStack(spacing: 8) {
                         if m.sendet { ProgressView().tint(.white) }
-                        Text(m.sendet ? "Wird geschickt …" : "An Hubai schicken").font(.headline)
+                        Text(m.offen > 0 ? "Wird geladen …" : m.sendet ? "Wird geschickt …" : "An Hubai schicken").font(.headline)
                     }
                     .foregroundColor(.white).frame(maxWidth: .infinity).padding(.vertical, 15)
                     .background(RoundedRectangle(cornerRadius: 16).fill(akzent))
                 }
-                .disabled(m.sendet)
+                .disabled(m.sendet || m.offen > 0 || m.lesefehler != nil)
                 .padding(.horizontal, 16).padding(.bottom, 16)
             }
             if let f = m.fertig { geschickt(f) }

@@ -31,7 +31,12 @@ enum Push {
     static var token: String?
     static var fehler: String?
     static var warten: [(String?, String?) -> Void] = []
-    static var offenerLink: String?
+    static var links: [(id: String, ziel: String)] = []
+    static var zurueckgestellt: [(id: String, ziel: String)] = []
+    static func nachholen() {
+        links.append(contentsOf: zurueckgestellt)
+        zurueckgestellt.removeAll()
+    }
     static func fertig() { let w = warten; warten = []; for f in w { f(token, fehler) } }
 }
 
@@ -44,6 +49,10 @@ enum HubaiStart {
 final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     var window: UIWindow?
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        // Ältere Versionen haben für den Start einen privaten Schnappschuss abgelegt.
+        if let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            try? FileManager.default.removeItem(at: cache.appendingPathComponent("letzter-bildschirm.png"))
+        }
         Werbeblock.shared.vorbereiten()
         UNUserNotificationCenter.current().delegate = self
         // Standort-Bereich: iOS weckt die App beim Kommen/Gehen (auch wenn sie zu ist), der Empfänger muss dann bereitstehen
@@ -64,17 +73,24 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
     // Sichtschutz: im App-Umschalter keine Passwörter oder Kontostände zeigen
     private let schutz: UIView = {
         let v = UIView(); v.backgroundColor = HINTERGRUND
+        v.accessibilityViewIsModal = true
         let l = UILabel(); l.text = "Hubai"; l.textColor = .white; l.font = .systemFont(ofSize: 28, weight: .bold)
         l.translatesAutoresizingMaskIntoConstraints = false; v.addSubview(l)
         NSLayoutConstraint.activate([l.centerXAnchor.constraint(equalTo: v.centerXAnchor), l.centerYAnchor.constraint(equalTo: v.centerYAnchor)])
         return v
     }()
     func applicationWillResignActive(_ application: UIApplication) {
+        hauptController?.pausieren()
         Weckwort.shared.anhalten()
         guard let w = window else { return }
         schutz.frame = w.bounds; schutz.autoresizingMask = [.flexibleWidth, .flexibleHeight]; w.addSubview(schutz)
     }
-    func applicationDidBecomeActive(_ application: UIApplication) { schutz.removeFromSuperview(); Standort.shared.nachholen(); WidgetCenter.shared.reloadAllTimelines(); Weckwort.shared.starten() }
+    func applicationDidBecomeActive(_ application: UIApplication) {
+        if let c = hauptController { c.fortsetzen(schutz) } else { schutz.removeFromSuperview() }
+        Standort.shared.nachholen()
+        WidgetCenter.shared.reloadAllTimelines()
+        Weckwort.shared.starten()
+    }
 
     // MARK: Push
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
@@ -98,13 +114,26 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         return true
     }
     func oeffne(_ link: String) {
-        if let hc = hauptController, hc.istGeladen { hc.senden(["art": "oeffnen", "link": link]) } else { Push.offenerLink = link }
+        guard !link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              link.utf8.count <= 2048, link.rangeOfCharacter(from: .controlCharacters) == nil else { return }
+        Push.nachholen()
+        // Hinter der Sperre darf nur der erste Wunsch auf Freigabe warten.
+        guard hauptController?.nimmtWeitereZieleAn == true || Push.links.isEmpty else { return }
+        Push.links.append((UUID().uuidString, link))
+        hauptController?.weitergeben()
     }
+    private var mitteilungen = Set<String>()
     // Antippen: passende Stelle in der App öffnen
     func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse, withCompletionHandler fertig: @escaping () -> Void) {
-        let link = r.notification.request.content.userInfo["link"] as? String ?? "mitteilungen"
-        if let hc = hauptController, hc.istGeladen { hc.senden(["art": "oeffnen", "link": link]) } else { Push.offenerLink = link }
-        fertig()
+        let nachricht = r.notification.request
+        let link = nachricht.content.userInfo["link"] as? String ?? "mitteilungen"
+        let identitaet = nachricht.identifier + String(r.notification.date.timeIntervalSince1970)
+        DispatchQueue.main.async {
+            defer { fertig() }
+            guard r.actionIdentifier == UNNotificationDefaultActionIdentifier,
+                  self.mitteilungen.insert(identitaet).inserted else { return }
+            self.oeffne(link)
+        }
     }
 }
 
@@ -113,6 +142,21 @@ final class SchwacheBruecke: NSObject, WKScriptMessageHandler {
     weak var ziel: WKScriptMessageHandler?
     init(_ ziel: WKScriptMessageHandler) { self.ziel = ziel }
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) { ziel?.userContentController(c, didReceive: m) }
+}
+
+/// Meldet auch das Ende eines Blatts, bei dem die darunterliegende
+/// Seite durchgehend sichtbar bleibt. Vorhandene Delegates bleiben erhalten.
+private final class BlattEnde: UIView {
+    var entfernt: (() -> Void)?
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window == nil, let melden = entfernt else { return }
+        entfernt = nil
+        DispatchQueue.main.async { [weak self] in
+            self?.removeFromSuperview()
+            melden()
+        }
+    }
 }
 
 final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, QLPreviewControllerDataSource, UIScrollViewDelegate {
@@ -124,11 +168,282 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
     private let lade = UIActivityIndicatorView(style: .large)
     private var geladen = false
     private var koppelnVersucht = false
-    var istGeladen: Bool { geladen }
     private var hell = false
-    // Sofort-Start (Antonius 26.11., Mittelweg „wie eine echte App“): letztes Bild der App zeigen, bis die Seite da ist
-    private let startBild = UIImageView()
-    private static var bildDatei: URL { FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("letzter-bildschirm.png") }
+    private let startBild = UILabel()
+    private var frei = false
+    fileprivate var nimmtWeitereZieleAn: Bool { aktiv && frei && !verdeckt && !chatSchutz.wartet }
+    private var seite = UUID()
+    private var rueckmeldungen = Rueckmeldungen()
+    private var chatWechsel = false
+    private var linkLaeuft: String?
+    private var zweiterVersuch = Set<String>()
+    private var spaeteWiederholung = Set<String>()
+    private weak var auffrischen: UIRefreshControl?
+    private var navigation: WKNavigation?
+    private let beginn = ProcessInfo.processInfo.systemUptime
+    private var gemessen = Set<String>()
+
+    private func messen(_ punkt: String) {
+        guard gemessen.insert(punkt).inserted else { return }
+        let ms = Int((ProcessInfo.processInfo.systemUptime - beginn) * 1000)
+        NSLog("Hubai Start %@ %ld ms", punkt, ms)
+    }
+
+    private var aktiv: Bool {
+        UIApplication.shared.applicationState == .active && UIApplication.shared.isProtectedDataAvailable
+    }
+
+    private var chatSchutz = ChatSchutz()
+
+    private func ansichtenSperren() {
+        // Auch Quick Look, Teilen und weitere Blätter über dem Chat schützen.
+        var oben = presentedViewController
+        while let vc = oben {
+            (vc as? ChatController)?.modell.sperren()
+            (vc as? ChatController)?.mikro.abbrechen()
+            vc.viewIfLoaded?.isUserInteractionEnabled = false
+            vc.viewIfLoaded?.isHidden = true
+            oben = vc.presentedViewController
+        }
+        if presentedViewController != nil { dismiss(animated: false) }
+    }
+
+    private var frist: UUID?
+    private var verdeckt = false
+    private func verdecken(_ wert: Bool) {
+        if !wert { frist = nil }
+        verdeckt = wert
+        web.alpha = wert ? 0 : 1
+        web.isUserInteractionEnabled = !wert
+        web.accessibilityElementsHidden = wert
+        leiste.isHidden = wert || !frei || !leisteAn
+        if !wert {
+            offline.isHidden = true
+            startBildWeg()
+            if geladen { lade.stopAnimating() }
+            if !leiste.isHidden { messen("Leiste") }
+        }
+    }
+
+    private var zugangStand = UUID()
+    private var rueckkehrPruefen: (() -> Void)?
+
+    private weak var zugangErneut: UIButton?
+
+    private func wiederholungAnbieten(auf schutz: UIView) {
+        let knopf = UIButton(configuration: .filled())
+        knopf.setTitle("Zugang erneut prüfen", for: .normal)
+        knopf.addAction(UIAction { [weak self, weak schutz] _ in
+            guard let self, let schutz, schutz.superview != nil, self.aktiv,
+                  self.chatSchutz.wartet else { return }
+            self.fortsetzen(schutz)
+        }, for: .touchUpInside)
+        knopf.translatesAutoresizingMaskIntoConstraints = false
+        schutz.addSubview(knopf)
+        NSLayoutConstraint.activate([
+            knopf.centerXAnchor.constraint(equalTo: schutz.centerXAnchor),
+            knopf.topAnchor.constraint(equalTo: schutz.centerYAnchor, constant: 36),
+            knopf.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        ])
+        zugangErneut = knopf
+        UIAccessibility.post(notification: .layoutChanged, argument: knopf)
+    }
+
+    func pausieren() {
+        zugangErneut?.removeFromSuperview()
+        rueckkehrPruefen = nil
+        chatSchutz.pausieren()
+        js("window.hubaiUebergabe?.('pause')")
+        deckel.removeFromSuperview()
+        deckel.image = nil
+        frei = false
+        leiste.isUserInteractionEnabled = false
+    }
+
+    func fortsetzen(_ schutz: UIView) {
+        zugangErneut?.removeFromSuperview()
+        Push.nachholen()
+        guard chatSchutz.wartet || schutz.superview != nil else {
+            // Der Erststart hat sein eigenes Zeitlimit ab didCommit.
+            if verdeckt { js("window.hubaiUebergabe?.('erneut')") }
+            leiste.isUserInteractionEnabled = frei && aktiv
+            weitergeben()
+            return
+        }
+        let lauf = chatSchutz.beginnen()
+        let sperre = chatSchutz.sperre
+        func beenden(_ erlaubt: Bool, sperrbild: Bool = false) {
+            let aktiv = self.aktiv
+            guard let chatBehalten = self.chatSchutz.abschliessen(lauf, stand: sperre, erlaubt: erlaubt, aktiv: aktiv) else { return }
+            self.rueckkehrPruefen = nil
+            self.zugangErneut?.removeFromSuperview()
+
+            // Die frische Freigabe gilt für die aktuelle Seite. Ein zuvor
+            // gesperrter Chat bleibt geschlossen, auch nach neuer Anmeldung.
+            self.frei = erlaubt && aktiv
+
+            self.leiste.isUserInteractionEnabled = self.frei
+            if !self.frei && !sperrbild {
+                self.startBildWeg()
+                self.lade.stopAnimating()
+                // Keine Eingaben durch automatisches Neuladen verlieren.
+                self.offlineText.text = "Der Zugang konnte noch nicht geprüft werden."
+                self.view.bringSubviewToFront(self.offline)
+                self.offline.isHidden = false
+                self.js("window.hubaiUebergabe?.('erneut')")
+            }
+            RueckkehrAnzeige.anwenden(frei: self.frei, sperrbild: sperrbild, behalten: chatBehalten,
+                bildEntfernen: {
+                    self.deckel.removeFromSuperview()
+                    self.deckel.image = nil
+                },
+                schliessen: self.ansichtenSperren, verdecken: self.verdecken,
+                aufdecken: { schutz.removeFromSuperview() })
+            self.weitergeben()
+        }
+        // Ein neues Dokument und jede neue Zugangsmeldung entwerten die
+        // alte Antwort. Nur Freigabe, sichtbares Schloss oder Zeitlimit beenden.
+        var letzte = UUID()
+        rueckkehrPruefen = {
+            let stand = self.seite
+            let zugang = self.zugangStand
+            let nr = UUID()
+            letzte = nr
+            self.web?.evaluateJavaScript("window.hubaiUebergabe?.('rueckkehr')") { ok, _ in
+                guard stand == self.seite, zugang == self.zugangStand, nr == letzte, lauf == self.chatSchutz.lauf else { return }
+                if self.verdeckt && !self.chatSchutz.wartet && self.aktiv {
+                    // Nach dem Zeitlimit nur das Ergebnis der weiterhin aktuellen
+                    // Prüfung annehmen. Der geschlossene Chat bleibt geschlossen.
+                    guard ok as? Bool == true || ok as? String == "sperrbild" else { return }
+                    self.frei = ok as? Bool == true
+                    self.verdecken(false)
+                    if self.geladen { self.lade.stopAnimating() }
+                    self.leiste.isUserInteractionEnabled = self.frei
+                    self.weitergeben()
+                    return
+                }
+                if ok as? Bool == true { beenden(true) }
+                else if ok as? String == "sperrbild" { beenden(false, sperrbild: true) }
+            }
+        }
+        js("window.hubaiUebergabe?.('aktiv'," + Self.jsText(lauf.uuidString) + ")")
+        rueckkehrPruefen?()
+        // Die Sitzung wird lokal im Webfenster geprüft. Zwei Sekunden sind
+        // nur die Wartezeit bis zur manuellen Wiederholung, keine Freigabe.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            guard self.chatSchutz.lauf == lauf, self.chatSchutz.wartet else { return }
+            // Der Chat hält den Entwurf nur im Speicher. Bei langsamer
+            // Antwort bleibt er unter dem Sichtschutz, auch bei der Fotoauswahl.
+            if self.aktiv, schutz.superview != nil, self.presentedViewController is ChatController,
+               self.chatSchutz.darfVerdecktWarten(lauf, stand: sperre) {
+                self.wiederholungAnbieten(auf: schutz)
+                return
+            }
+            beenden(false)
+        }
+    }
+
+    private func uebergabe(_ art: String, _ wert: String = "", auftrag: String = "", fertig: ((Bool) -> Void)? = nil) {
+        // Ein Chat kann schon aus dem laufenden Seitenaufbau kommen.
+        guard aktiv, frei, !chatSchutz.wartet, !verdeckt, art == "chat" || geladen else { fertig?(false); return }
+        let stand = seite
+        let lauf = chatSchutz.lauf
+        let sperre = chatSchutz.sperre
+        let zugang = zugangStand
+        let args = [art, wert, auftrag].map(Self.jsText).joined(separator: ",")
+        let skript = "window.hubaiUebergabe && window.hubaiUebergabe(" + args + ")"
+        let versuch = Zustellversuch()
+        let abschliessen: (Any?) -> Void = { [weak self] ok in
+            guard let self else { return }
+            if art == "link" {
+                // Zustellbestätigungen gehören zum Auftrag, auch über das
+                // Zeitlimit und einen Wechsel des Hauptdokuments hinaus.
+                if ok as? Bool == true || ok as? String == "verworfen" {
+                    _ = versuch.beenden()
+                    Push.links.removeAll { $0.id == auftrag }
+                    Push.zurueckgestellt.removeAll { $0.id == auftrag }
+                    self.zweiterVersuch.remove(auftrag)
+                    self.spaeteWiederholung.remove(auftrag)
+                    if self.linkLaeuft == auftrag { self.linkLaeuft = nil }
+                    self.weitergeben()
+                    return
+                }
+                guard versuch.beenden() else {
+                    // Nach dem Zeitlimit kann der erste Aufruf noch scheitern.
+                    // Solange er lief, hat die Seite keinen zweiten gestartet.
+                    if ok as? String == "spaeter",
+                       let i = Push.zurueckgestellt.firstIndex(where: { $0.id == auftrag }),
+                       self.spaeteWiederholung.insert(auftrag).inserted {
+                        let wartend = Push.zurueckgestellt.remove(at: i)
+                        Push.links.append(wartend)
+                        self.weitergeben()
+                    }
+                    return
+                }
+                guard self.linkLaeuft == auftrag else { return }
+                // Ein WebKit-Fehler ist keine Zustellung. Andere Ziele dürfen
+                // weiterlaufen, dieser Auftrag bleibt mit derselben ID erhalten.
+                if (ok == nil || ok is NSNull || ok as? String == "spaeter" || ok as? String == "wartet"), Push.links.first?.id == auftrag,
+                   self.linkLaeuft == auftrag {
+                    let link = Push.links.removeFirst()
+                    Push.zurueckgestellt.append(link)
+                    if ok as? String != "wartet", self.zweiterVersuch.insert(auftrag).inserted {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                            guard let self, let i = Push.zurueckgestellt.firstIndex(where: { $0.id == auftrag }) else { return }
+                            let wartend = Push.zurueckgestellt.remove(at: i)
+                            Push.links.append(wartend)
+                            self.weitergeben()
+                        }
+                    }
+                    self.linkLaeuft = nil
+                    self.weitergeben()
+                    return
+                }
+                fertig?(false)
+            } else {
+                guard self.seite == stand, versuch.beenden() else { return }
+                fertig?(ok as? Bool == true && self.aktiv && lauf == self.chatSchutz.lauf &&
+                    sperre == self.chatSchutz.sperre && self.chatSchutz.darfOeffnen(
+                        zugang, aktuell: self.zugangStand, frei: self.frei, verdeckt: self.verdeckt))
+            }
+        }
+        web.callAsyncJavaScript("return await (" + skript + ")", arguments: [:], in: nil, in: .page) { ergebnis in
+            abschliessen(try? ergebnis.get())
+        }
+        if art == "link" || art == "chat" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { abschliessen(nil) }
+        }
+    }
+
+    private weak var blattEnde: BlattEnde?
+
+    func weitergeben() {
+        guard geladen, aktiv, frei, !chatSchutz.wartet, !chatWechsel,
+              linkLaeuft == nil, let link = Push.links.first else { return }
+        if let blatt = presentedViewController {
+            if blattEnde?.superview !== blatt.view {
+                let ende = BlattEnde(frame: .zero)
+                ende.isUserInteractionEnabled = false
+                ende.entfernt = { [weak self] in self?.weitergeben() }
+                blattEnde = ende
+                blatt.view.addSubview(ende)
+            }
+            return
+        }
+        let zugang = zugangStand
+        let lauf = chatSchutz.lauf
+        linkLaeuft = link.id
+        let dokument = seite
+        uebergabe("link", link.ziel, auftrag: link.id) { [weak self] _ in
+            guard let self, self.linkLaeuft == link.id else { return }
+            self.linkLaeuft = nil
+            guard Push.links.first?.id == link.id else { return }
+            // Nur eine vorübergehende Sperre kommt hier an.
+            if dokument != self.seite || zugang != self.zugangStand || lauf != self.chatSchutz.lauf {
+                self.weitergeben()
+            }
+        }
+    }
     // Hülle 6 (Antonius 27.11.: „unten verschoben … oben Hubai hinter der Notch … Gefühl wie ein Browser“)
     private var rand: UIEdgeInsets = .init(top: -1, left: 0, bottom: -1, right: 0)
     private let deckel = UIImageView()  // letztes Bild über der Seite, solange sie mit neuem Stand neu lädt
@@ -151,6 +466,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         cfg.userContentController.addUserScript(WKUserScript(source: "document.documentElement.classList.add('nativ','fest');window.HUBAI_HUELLE=10;", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // App-gebundene Domain (Info.plist WKAppBoundDomains): erlaubt den Service Worker, der die Oberfläche auf dem iPhone speichert
         if #available(iOS 14.0, *) { cfg.limitsNavigationsToAppBoundDomains = true }
+        cfg.userContentController.addUserScript(WKUserScript(source: Uebergabe.skript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         web = WKWebView(frame: view.bounds, configuration: cfg)
         web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         web.isOpaque = false
@@ -187,28 +503,34 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         view.addSubview(web)
         leiste.isHidden = true
         leiste.alpha = 0
-        leiste.tippen = { [weak self] ziel in self?.js("window.hubaiLeiste && window.hubaiLeiste(" + Self.jsText(ziel) + ")") }
-        leiste.hubai = { [weak self] in self?.js("window.hubaiFab && window.hubaiFab()") }
-        leiste.lang = { [weak self] in self?.js("window.hubaiLeisteLang && window.hubaiLeisteLang()") }
-        leiste.fabMenue = { [weak self] art in self?.js("window.hubaiFab && window.hubaiFab(" + Self.jsText(art) + ")") }
+        leiste.tippen = { [weak self] ziel in self?.uebergabe("leiste", ziel) }
+        leiste.liveStart = { [weak self] in self?.kugelGespräch() }
+        leiste.hubai = { [weak self] in self?.uebergabe("fab") }
+        leiste.lang = { [weak self] in self?.uebergabe("lang") }
+        leiste.fabMenue = { [weak self] art in self?.uebergabe("fab", art) }
         view.addSubview(leiste)
         offlineBauen()
-        lade.color = .white
         lade.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(lade)
-        NSLayoutConstraint.activate([lade.centerXAnchor.constraint(equalTo: view.centerXAnchor), lade.centerYAnchor.constraint(equalTo: view.centerYAnchor)])
+        NSLayoutConstraint.activate([lade.centerXAnchor.constraint(equalTo: view.centerXAnchor), lade.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: 48)])
         startBild.frame = view.bounds
         startBild.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        startBild.contentMode = .scaleAspectFill
-        startBild.image = UIImage(contentsOfFile: Self.bildDatei.path)
+        // Keine privaten Inhalte vor der Freigabe und keine Bildschirmkopie auf der Platte.
+        startBild.text = "Hubai"
+        startBild.font = .preferredFont(forTextStyle: .largeTitle)
+        startBild.textAlignment = .center
+        startBild.backgroundColor = .systemBackground
+        startBild.textColor = .label
+        lade.color = .secondaryLabel
         view.addSubview(startBild)
         // Kreisel nur, wenn es wirklich dauert
-        lade.isHidden = true
-        lade.startAnimating()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in if self?.geladen == false { self?.lade.isHidden = false; self?.view.bringSubviewToFront(self!.lade) } }
+        lade.hidesWhenStopped = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self, !self.geladen, self.offline.isHidden else { return }
+            self.lade.startAnimating()
+            self.view.bringSubviewToFront(self.lade)
+        }
         laden()
-        NotificationCenter.default.addObserver(self, selector: #selector(bildMerken), name: UIApplication.didEnterBackgroundNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(wiederDa), name: UIApplication.willEnterForegroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(tastatur(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(tastatur(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
     }
@@ -230,14 +552,18 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
 
     // MARK: Notch und Home-Strich
     override func viewDidLayoutSubviews() { super.viewDidLayoutSubviews(); randMelden(); leisteLegen() }
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if startBild.superview != nil { messen("Startbild") }
+        weitergeben()
+    }
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         navigationController?.setNavigationBarHidden(true, animated: animated)
-        // Zurück aus dem nativen Chat: die Seite soll ihren Stand (z. B. Chat-Liste) auffrischen
-        if geladen { js("window.hubaiZurueck && window.hubaiZurueck()") }
+        // ChatController.zu meldet das Ende genau einmal, auch beim Zuziehen.
     }
     private func leisteLegen() {
-        let h = HubaiLeiste.gesamt(view.safeAreaInsets.bottom)
+        let h = leiste.neu ? 64 + max(8, view.safeAreaInsets.bottom) : HubaiLeiste.gesamt(view.safeAreaInsets.bottom)
         leiste.frame = CGRect(x: 0, y: view.bounds.height - h, width: view.bounds.width, height: h)
     }
     private func js(_ s: String) { web?.evaluateJavaScript(s, completionHandler: nil) }
@@ -264,8 +590,13 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
     }
     /// Letztes Bild über die Seite legen, bis sie neu geladen ist (kein Aufblitzen beim Update)
     private func deckelAuf(_ fertig: @escaping () -> Void) {
+        guard frei, aktiv, !chatSchutz.wartet else { fertig(); return }
+        let lauf = chatSchutz.lauf
+        let zugang = zugangStand
+        let dokument = seite
         web.takeSnapshot(with: WKSnapshotConfiguration()) { bild, _ in
-            if let bild = bild {
+            if let bild, self.aktiv, self.frei, lauf == self.chatSchutz.lauf,
+               dokument == self.seite, zugang == self.zugangStand {
                 self.deckel.image = bild
                 self.deckel.frame = self.web.frame
                 self.deckel.alpha = 1
@@ -288,21 +619,33 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             Task { _ = await Verbindung.automatischKoppeln(name: UIDevice.current.name); await MainActor.run { self.laden() } }
             return
         }
-        let los = { _ = self.web.load(URLRequest(url: ZENTRALE, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 20)) }
+        let los = {
+            let anfrage = URLRequest(url: ZENTRALE, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 20)
+            if self.web.load(anfrage) == nil {
+                self.auffrischenBeenden()
+                self.startBildWeg()
+                self.lade.stopAnimating()
+                self.offline.isHidden = false
+            }
+        }
         if let c = Verbindung.cookie, !Verbindung.ueberTailscale {
             Verbindung.cookieSetzen()
             web.configuration.websiteDataStore.httpCookieStore.setCookie(c) { los() }
         } else { los() }
     }
-    @objc private func neuLaden(_ r: UIRefreshControl) { if geladen { web.reload() } else { laden() }; DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { r.endRefreshing() } }
-    @objc private func wiederDa() { if !geladen { laden() } }
-    @objc private func bildMerken() {
-        guard geladen else { return }
-        let c = WKSnapshotConfiguration()
-        web.takeSnapshot(with: c) { bild, _ in
-            if let d = bild?.pngData() { try? d.write(to: Self.bildDatei, options: .atomic) }
-        }
+    @objc private func neuLaden(_ r: UIRefreshControl) {
+        auffrischen = r
+        if geladen {
+            if web.reload() == nil { auffrischenBeenden() }
+        } else { laden() }
     }
+
+    private func auffrischenBeenden() {
+        if auffrischen != nil { WidgetCenter.shared.reloadAllTimelines() }
+        auffrischen?.endRefreshing()
+        auffrischen = nil
+    }
+
     private func startBildWeg() {
         guard startBild.superview != nil else { return }
         UIView.animate(withDuration: 0.18, animations: { self.startBild.alpha = 0 }) { _ in self.startBild.removeFromSuperview() }
@@ -349,6 +692,8 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         view.addSubview(offline)
     }
     private func zeigeOffline(_ e: Error) {
+        deckel.removeFromSuperview()
+        deckel.image = nil
         lade.stopAnimating()
         startBildWeg()
         let n = e as NSError
@@ -361,22 +706,84 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
     }
 
     // MARK: Navigation
+    func webView(_ w: WKWebView, didStartProvisionalNavigation n: WKNavigation!) {
+        navigation = n
+    }
+
+    func webView(_ w: WKWebView, didCommit n: WKNavigation!) {
+        ansichtenSperren()
+        deckel.removeFromSuperview()
+        deckel.image = nil
+        seite = UUID()
+        verdecken(true)
+        geladen = false
+        frei = false
+        // Der laufende Auftrag wird durch Antwort oder Zeitlimit beendet.
+        chatWechsel = false
+        rueckmeldungen = Rueckmeldungen()
+        leisteAn = false
+        leiste.isHidden = true
+        leiste.alpha = 0
+        zugangZeitlimit()
+    }
+
+    private func zugangZeitlimit() {
+        let dokument = seite
+        let versuch = UUID()
+        frist = versuch
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            guard let self, self.seite == dokument, self.verdeckt, self.frist == versuch else { return }
+            self.frist = nil
+            self.startBildWeg()
+            self.lade.stopAnimating()
+            self.offlineText.text = "Der Zugang konnte noch nicht geprüft werden."
+            self.view.bringSubviewToFront(self.offline)
+            self.offline.isHidden = false
+        }
+    }
+
     func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
-        geladen = true; lade.stopAnimating(); offline.isHidden = true
+        guard n === navigation else { return }
+        auffrischenBeenden()
+        Push.nachholen()
+        geladen = true
+        if !verdeckt { lade.stopAnimating(); offline.isHidden = true }
         if Verbindung.schluessel == nil, w.url?.host == Verbindung.oeffentlich.host {
             w.configuration.websiteDataStore.httpCookieStore.getAllCookies { cs in
                 if let c = cs.first(where: { $0.name == "hubai_geraet" && !$0.value.isEmpty }) { Verbindung.schluessel = c.value; Verbindung.cookieSetzen() }
             }
         }
         randMelden(erzwingen: true)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.deckelWeg() }
-        if let l = Push.offenerLink { Push.offenerLink = nil; DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self.senden(["art": "oeffnen", "link": l]) } }
-        // kurz warten, bis die Seite gezeichnet ist, dann das Startbild ausblenden
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.startBildWeg() }
+        weitergeben()
     }
-    func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) { zeigeOffline(e) }
-    func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) { zeigeOffline(e) }
-    func webViewWebContentProcessDidTerminate(_ w: WKWebView) { w.reload() }
+    func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) {
+        guard n === navigation else { return }
+        auffrischenBeenden()
+        zeigeOffline(e)
+    }
+    func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {
+        guard n === navigation else { return }
+        auffrischenBeenden()
+        zeigeOffline(e)
+    }
+    func webViewWebContentProcessDidTerminate(_ w: WKWebView) {
+        auffrischenBeenden()
+        geladen = false
+        frei = false
+        seite = UUID()
+        rueckmeldungen = Rueckmeldungen()
+        chatWechsel = false
+        linkLaeuft = nil
+        ansichtenSperren()
+        deckel.removeFromSuperview()
+        deckel.image = nil
+        verdecken(true)
+        startBildWeg()
+        lade.stopAnimating()
+        offlineText.text = "Die Seite wurde beendet. Bitte lade sie erneut."
+        view.bringSubviewToFront(offline)
+        offline.isHidden = false
+    }
 
     func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = a.request.url else { return decisionHandler(.cancel) }
@@ -416,11 +823,48 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
 
     // MARK: Brücke
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+        guard m.frameInfo.isMainFrame, let url = m.frameInfo.request.url,
+              url.scheme == "https", istZentrale(url), ["/z", "/z/"].contains(url.path) else { return }
         guard let d = m.body as? [String: Any], let art = d["art"] as? String else { return }
-        let id = d["id"] as? String
+        let id: String?
+        if art == "zugang" || (art == "mic-stop" && d["id"] == nil) ||
+            (art == "chat-oeffnen" && d["chatId"] == nil) {
+            id = nil
+        } else {
+            guard let auftrag = rueckmeldungen.beginnen(d["id"] as? String) else { return }
+            id = auftrag
+        }
         switch art {
+        case "zugang":
+            zugangStand = UUID()
+            let erlaubt = d["frei"] as? Bool == true
+            let warFrei = frei
+            frei = erlaubt && aktiv
+            if frei != warFrei || d["sperrbild"] as? Bool == true { WidgetCenter.shared.reloadAllTimelines() }
+            if aktiv && (erlaubt || d["sperrbild"] as? Bool == true) {
+                verdecken(false)
+                if geladen { lade.stopAnimating() }
+            } else {
+                let neuVerdeckt = !verdeckt
+                verdecken(true)
+                if neuVerdeckt { zugangZeitlimit() }
+            }
+            leiste.isUserInteractionEnabled = frei && aktiv
+            if frei { Push.nachholen(); weitergeben() }
+            else if d["pause"] as? Bool != true {
+                chatSchutz.sperren()
+                deckel.removeFromSuperview()
+                deckel.image = nil
+                if aktiv { ansichtenSperren() }
+                else if !erlaubt { (presentedViewController as? ChatController)?.modell.sperren() }
+            }
+            rueckkehrPruefen?()
+        case "bedienbar":
+            guard frei, aktiv, d["erfolg"] as? Bool == true else { return fehler(id, "Noch nicht bereit") }
+            messen("Erster erfolgreicher Tipp")
+            antwort(id, [:])
         case "status":
-            antwort(id, ["hpGespeichert": Schluessel.vorhanden(), "faceid": LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil), "sprache": true, "version": 13, "push": true, "standort": true, "weckwort": Weckwort.shared.an])
+            antwort(id, ["hpGespeichert": Schluessel.vorhanden(), "faceid": LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil), "sprache": true, "version": 14, "push": true, "standort": true, "weckwort": Weckwort.shared.an])
         case "deckel": deckelAuf { self.antwort(id, [:]) }
         case "kopieren":
             UIPasteboard.general.string = d["text"] as? String ?? ""
@@ -451,7 +895,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         case "standort-an": Standort.shared.an(radius: d["radius"] as? Double ?? 150, neuesZuhause: d["hier"] as? Bool ?? false) { erg in self.antwort(id, erg) }
         case "standort-aus": Standort.shared.aus(); antwort(id, Standort.shared.stand())
         case "mic-start": Sprache.shared.start(controller: self, id: id)
-        case "mic-stop": Sprache.shared.stop()
+        case "mic-stop": Sprache.shared.stop(); antwort(id, [:])
         case "weckwort": Weckwort.shared.an = d["an"] as? Bool ?? true; antwort(id, ["an": Weckwort.shared.an])
         case "stimme":   // Vorlese-Stimme aus den Einstellungen (iphone oder eine Stimme von hubai), dazu: im Sprachmodus dazwischenreden
             Vorleser.wahlMerken(d["wahl"] as? String)
@@ -481,16 +925,33 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             view.window?.backgroundColor = farbe
             setNeedsStatusBarAppearanceUpdate()
             antwort(id, [:])
+        case "leisten-ziel":
+            guard frei, aktiv, leisteAn, let x = d["x"] as? Double,
+                  let breite = d["breite"] as? Double, breite.isFinite, breite > 0 else {
+                return fehler(id, "Kein gültiger Platz")
+            }
+            let punkt = CGFloat(x / breite) * leiste.bounds.width
+            antwort(id, ["ziel": leiste.zielFuerZug(x: punkt) ?? -1])
         case "leiste":
             // Knöpfe der echten Leiste: [{id, titel, symbol, an}], dazu sichtbar und Akzentfarbe
             let roh = d["knoepfe"] as? [[String: Any]] ?? []
             let k = roh.map { LeistenKnopf(id: $0["id"] as? String ?? "", titel: $0["titel"] as? String ?? "", symbol: $0["symbol"] as? String ?? "circle", an: $0["an"] as? Bool ?? false, farbe: UIColor(hubaiHex: $0["farbe"] as? String)) }
-            leiste.setzen(k, akzent: UIColor(hubaiHex: d["akzent"] as? String), hintergrund: UIColor(hubaiHex: d["bg"] as? String), hubai: d["hubai"] as? Int)
-            let sichtbar = (d["sichtbar"] as? Bool ?? true) && !k.isEmpty
+            let neu = d["neu"] as? Bool == true
+            let grund = neu ? d["fl"] : d["bg"]
+            leiste.setzen(k, akzent: UIColor(hubaiHex: d["akzent"] as? String),
+                          hintergrund: UIColor(hubaiHex: grund as? String), hubai: d["hubai"] as? Int,
+                          neu: neu, ziel: d["ziel"] as? Int)
+            leisteLegen()
+            let sichtbar = (d["sichtbar"] as? Bool ?? true) && (neu || !k.isEmpty)
             if sichtbar != leisteAn {
                 leisteAn = sichtbar
-                if sichtbar { leiste.isHidden = false; view.bringSubviewToFront(leiste) }
-                UIView.animate(withDuration: 0.2, animations: { self.leiste.alpha = sichtbar ? 1 : 0 }) { _ in if !self.leisteAn { self.leiste.isHidden = true } }
+                if sichtbar && frei && !verdeckt { leiste.isHidden = false; view.bringSubviewToFront(leiste) }
+                UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.2, animations: {
+                    self.leiste.alpha = sichtbar ? 1 : 0
+                }) { fertig in
+                    if !self.leisteAn { self.leiste.isHidden = true }
+                    else if fertig && sichtbar && !self.leiste.isHidden { self.messen("Leiste") }
+                }
             }
             antwort(id, [:])
         case "medien-browser":
@@ -518,8 +979,23 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             antwort(id, [:])
         case "chat-oeffnen":
             // Hubai-Chat nativ (Entwurf N3): echter iOS-Bildschirm mit Zurück-Wischen
-            chatOeffnen(d)
-            antwort(id, [:])
+            let anfrage = id
+            guard let chat = Uebergabe.chat(d), !chatWechsel, presentedViewController == nil else {
+                if let nr = anfrage { fehler(nr, "Chat nicht verfügbar") }
+                return
+            }
+            chatWechsel = true
+            uebergabe("chat") { [weak self] ok in
+                guard let self else { return }
+                self.chatWechsel = false
+                guard ok, self.presentedViewController == nil else {
+                    if let nr = anfrage { self.fehler(nr, "Chat gesperrt") }
+                    self.js("window.hubaiZurueck && window.hubaiZurueck()")
+                    self.weitergeben()
+                    return
+                }
+                self.chatOeffnen(d, chat: chat, anfrage: anfrage)
+            }
         case "faceid": faceID(grund: d["grund"] as? String ?? "Tresor öffnen", id: id)
         case "hp-merken":
             if let pw = d["passwort"] as? String, !pw.isEmpty, Schluessel.speichern(pw) { antwort(id, [:]) } else { fehler(id, "Merken ging nicht") }
@@ -533,8 +1009,26 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         guard let data = try? JSONSerialization.data(withJSONObject: obj), let json = String(data: data, encoding: .utf8) else { return }
         DispatchQueue.main.async { self.web.evaluateJavaScript("window.hubaiNativ && window.hubaiNativ(" + json + ")") }
     }
-    func antwort(_ id: String?, _ obj: [String: Any]) { var o = obj; o["id"] = id ?? ""; o["ok"] = true; senden(o) }
-    func fehler(_ id: String?, _ text: String) { senden(["id": id ?? "", "ok": false, "fehler": text]) }
+    func antwort(_ id: String?, _ obj: [String: Any]) {
+        quittieren(id, obj, ok: true)
+    }
+
+    func fehler(_ id: String?, _ text: String) {
+        quittieren(id, ["fehler": text], ok: false)
+    }
+
+    private func quittieren(_ id: String?, _ obj: [String: Any], ok: Bool) {
+        guard let id else { return }
+        DispatchQueue.main.async {
+            guard let nr = self.rueckmeldungen.abschliessen(id) else { return }
+            var daten = obj
+            daten["id"] = nr
+            daten["ok"] = ok
+            guard let data = try? JSONSerialization.data(withJSONObject: daten),
+                  let json = String(data: data, encoding: .utf8) else { return }
+            self.web.evaluateJavaScript("window.hubaiNativ && window.hubaiNativ(" + json + ")")
+        }
+    }
 
     // MARK: Face ID + Schlüsselbund
     private func faceID(grund: String, id: String?) {
@@ -577,12 +1071,33 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         oben.present(vc, animated: true)
     }
 
+    private func kugelGespräch() {
+        guard leiste.neu, leisteAn, geladen, nimmtWeitereZieleAn, !chatWechsel,
+              presentedViewController == nil, linkLaeuft == nil else { return }
+        chatWechsel = true
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        uebergabe("chat") { [weak self] ok in
+            guard let self else { return }
+            self.chatWechsel = false
+            guard ok, self.leiste.neu, self.leisteAn, self.nimmtWeitereZieleAn,
+                  self.presentedViewController == nil else { self.weitergeben(); return }
+            self.view.endEditing(true)
+            let stil = ChatStil.aus([:], akzent: AKZENT, hintergrund: HINTERGRUND, hell: false)
+            let vc = KugelGespräch(leiste: self.leiste, stil: stil) { [weak self] in
+                guard let self, let live = self.presentedViewController as? KugelGespräch else { return }
+                live.dismiss(animated: !UIAccessibility.isReduceMotionEnabled) { self.weitergeben() }
+            }
+            self.present(vc, animated: !UIAccessibility.isReduceMotionEnabled)
+        }
+    }
+
     // MARK: Nativer Chat (Hülle 8, Entwürfe C1–C5, H1–H5)
-    private func chatOeffnen(_ d: [String: Any]) {
+    private func chatOeffnen(_ d: [String: Any], chat: String, anfrage: String?) {
         let farbe = UIColor(hubaiHex: d["bg"] as? String) ?? (view.backgroundColor ?? HINTERGRUND)
         let istHell = d["hell"] as? Bool ?? hell
         let stil = ChatStil.aus(d, akzent: UIColor(hubaiHex: d["akzent"] as? String) ?? AKZENT, hintergrund: farbe, hell: istHell)
         var u = ChatUmgebung()
+        u.neu = d["neu"] as? Bool == true
         u.oeffnen = { [weak self] url in self?.vorschau(url) }
         u.teilen = { [weak self] url, name in
             guard let self = self else { return }
@@ -597,20 +1112,27 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         }
         u.gehe = { [weak self] z in
             guard let self = self, let j = try? JSONSerialization.data(withJSONObject: z), let t = String(data: j, encoding: .utf8) else { return }
-            self.dismiss(animated: true) { self.js("window.hubaiLeiste && window.hubaiLeiste(" + Self.jsText(t) + ")") }
+            self.dismiss(animated: true) { self.uebergabe("leiste", t) }
         }
         u.schliessen = { [weak self] in self?.dismiss(animated: true) }
-        let vc = ChatController(id: d["id"] as? String ?? "neu", titel: d["titel"] as? String ?? "", stil: stil, hintergrund: farbe, hell: istHell, start: d["start"] as? String, umgebung: u)
-        vc.zu = { [weak self] in self?.js("window.hubaiZurueck && window.hubaiZurueck()") }
+        let vc = ChatController(id: chat, titel: d["titel"] as? String ?? "", stil: stil, hintergrund: farbe, hell: istHell, start: d["start"] as? String, umgebung: u)
+        let chatSeite = seite
+        vc.zu = { [weak self] in
+            guard self?.seite == chatSeite else { return }
+            self?.js("window.hubaiZurueck && window.hubaiZurueck()")
+            DispatchQueue.main.async { self?.weitergeben() }
+        }
         vc.modalPresentationStyle = .pageSheet
         if let s = vc.sheetPresentationController {
             s.detents = [.large()]
             s.prefersGrabberVisible = true
             s.preferredCornerRadius = 24
         }
-        // ist schon ein Chat offen: diesen schließen, dann den neuen zeigen
-        if presentedViewController is ChatController { dismiss(animated: false) { self.present(vc, animated: true) } }
-        else { oberster.present(vc, animated: true) }
+        let stand = seite
+        present(vc, animated: true) { [weak self] in
+            guard let self, stand == self.seite, let nr = anfrage else { return }
+            self.antwort(nr, [:])
+        }
     }
     private func vorschau(_ url: URL) {
         let name = url.lastPathComponent.removingPercentEncoding ?? url.lastPathComponent

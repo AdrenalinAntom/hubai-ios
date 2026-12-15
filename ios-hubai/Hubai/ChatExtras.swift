@@ -14,6 +14,7 @@ struct HubaiKugel: View {
     var zustand: KugelZustand = .ruhe
     var pegel: Double = 0
 
+    var ruhig = false
     private func atmen(_ t: Double) -> Double {
         switch zustand {
         case .spricht: return 0.06 * sin(t * 7) + 0.04 * sin(t * 11.3)
@@ -24,13 +25,13 @@ struct HubaiKugel: View {
     }
 
     var body: some View {
-        TimelineView(.animation) { kontext in
+        TimelineView(.animation(paused: ruhig && (zustand == .denkt || zustand == .ruhe))) { kontext in
             let t = kontext.date.timeIntervalSinceReferenceDate
-            let skala: CGFloat = 1 + CGFloat(atmen(t)) + (zustand == .hoert ? CGFloat(pegel) * 0.28 : 0)
+            let skala: CGFloat = 1 + CGFloat(ruhig && zustand != .spricht ? 0 : atmen(t)) + (zustand == .hoert ? CGFloat(pegel) * 0.28 : 0)
             ZStack {
                 Circle()
                     .fill(RadialGradient(colors: [Color(red: 0.72, green: 0.83, blue: 1), Color(red: 0.3, green: 0.55, blue: 1), Color(red: 0.48, green: 0.3, blue: 1), Color(red: 0.16, green: 0.1, blue: 0.36)], center: UnitPoint(x: 0.35, y: 0.3), startRadius: 0, endRadius: groesse * 0.75))
-                if zustand == .denkt {
+                if zustand == .denkt && !ruhig {
                     Circle().trim(from: 0, to: 0.3)
                         .stroke(Color.white.opacity(0.7), style: StrokeStyle(lineWidth: max(2, groesse * 0.025), lineCap: .round))
                         .rotationEffect(.degrees(t.truncatingRemainder(dividingBy: 1.2) / 1.2 * 360))
@@ -54,6 +55,7 @@ struct ChatEintrag: Identifiable, Equatable {
     let titel: String
     let zeit: Date
     let projekt: String?
+    let projektInfo: ProjektInfo?
     let angeheftet: Bool
     let treffer: String?
     var ki: String? = nil
@@ -66,6 +68,16 @@ struct LaufKurz: Identifiable, Equatable {
     let ki: String
     let schritt: String
     let chat: String?
+    let pid: String?
+    let tid: String?
+    let projektName: String?
+    let projektInfo: ProjektInfo?
+}
+
+struct LaufGruppe: Identifiable {
+    let id: String
+    let projekt: ProjektInfo?
+    var laeufe: [LaufKurz]
 }
 
 enum KiFarbe {
@@ -99,14 +111,41 @@ enum KiFarbe {
 final class ChatListe: ObservableObject {
     @Published var chats: [ChatEintrag] = []
     @Published var laeuft: Set<String> = []
-    @Published var projekte: [(String, String)] = []
+    @Published var projekte: [ProjektInfo] = []
+
+    // Nur die Übersicht verdichten. Laufende Threads behalten ihr echtes Ziel.
+    var hauptprojekte: [ProjektInfo] { ProjektGruppe.aus(projekte).map(\.haupt) }
+
+    func projekt(_ id: String?) -> ProjektInfo? {
+        projekte.first { $0.id == id }
+    }
+
+    // Reihenfolge des ersten Auftretens behalten. Einzelchats bleiben einzeln.
+    var gruppiert: [LaufGruppe] {
+        var ergebnis: [LaufGruppe] = []
+        var index: [String: Int] = [:]
+        for lauf in laeufe {
+            guard let pid = lauf.pid, !pid.isEmpty, lauf.chat == nil else {
+                ergebnis.append(LaufGruppe(id: "lauf-" + lauf.id, projekt: nil, laeufe: [lauf]))
+                continue
+            }
+            if let i = index[pid] {
+                ergebnis[i].laeufe.append(lauf)
+            } else {
+                index[pid] = ergebnis.count
+                let info = lauf.projektInfo ?? projekt(pid) ?? ProjektInfo(id: pid, name: lauf.projektName ?? "Projekt")
+                ergebnis.append(LaufGruppe(id: "projekt-" + pid, projekt: info, laeufe: [lauf]))
+            }
+        }
+        return ergebnis
+    }
     @Published var treffer: [ChatEintrag]?
     @Published var laeufe: [LaufKurz] = []
 
     static func eintraege(_ j: [String: Any]) -> [ChatEintrag] {
         (j["gespraeche"] as? [[String: Any]] ?? []).compactMap { g in
             guard let id = g["id"] as? String else { return nil }
-            return ChatEintrag(id: id, titel: g["titel"] as? String ?? "Chat", zeit: Date(timeIntervalSince1970: (g["zeit"] as? Double ?? 0) / 1000), projekt: g["projekt"] as? String, angeheftet: g["angeheftet"] != nil && !(g["angeheftet"] is NSNull), treffer: g["treffer"] as? String, ki: g["ki"] as? String)
+            return ChatEintrag(id: id, titel: g["titel"] as? String ?? "Chat", zeit: Date(timeIntervalSince1970: (g["zeit"] as? Double ?? 0) / 1000), projekt: g["projekt"] as? String, projektInfo: ProjektInfo(g["projektInfo"]), angeheftet: g["angeheftet"] != nil && !(g["angeheftet"] is NSNull), treffer: g["treffer"] as? String, ki: g["ki"] as? String)
         }
     }
 
@@ -116,7 +155,7 @@ final class ChatListe: ObservableObject {
             laeuft = Set(j["laeuft"] as? [String] ?? [])
         }
         if let j = try? await HubaiAPI.post("projekte", [:]) {
-            projekte = (j["projekte"] as? [[String: Any]] ?? []).compactMap { p in (p["id"] as? String).map { ($0, p["name"] as? String ?? "Projekt") } }
+            projekte = (j["projekte"] as? [[String: Any]] ?? []).compactMap { ProjektInfo($0) }
         }
         if let j = try? await HubaiAPI.post("live", [:]) {
             let roh = j["laeufe"] as? [[String: Any]] ?? []
@@ -126,7 +165,9 @@ final class ChatListe: ObservableObject {
                 let schritte = x["schritte"] as? [[String: Any]] ?? []
                 let ziel = x["ziel"] as? [String: Any] ?? [:]
                 let chat: String? = (ziel["b"] as? String) == "hubai" ? (ziel["id"] as? String) : nil
-                l.append(LaufKurz(id: id, titel: x["titel"] as? String ?? "Hubai arbeitet", ki: x["ki"] as? String ?? "", schritt: schritte.last?["text"] as? String ?? "", chat: chat))
+                l.append(LaufKurz(id: id, titel: x["titel"] as? String ?? "Hubai arbeitet", ki: x["ki"] as? String ?? "", schritt: schritte.last?["text"] as? String ?? "", chat: chat,
+                    pid: (ziel["pid"] ?? x["pid"]) as? String, tid: (ziel["tid"] ?? x["tid"]) as? String,
+                    projektName: x["unter"] as? String, projektInfo: ProjektInfo(x["projektInfo"])))
             }
             laeufe = l
         }
@@ -149,6 +190,7 @@ final class ChatListe: ObservableObject {
 
 struct ChatSeitenleiste: View {
     let stil: ChatStil
+    let neu: Bool
     let aktuell: String
     let laeuftHier: Bool
     let waehlen: (String, String) -> Void
@@ -204,12 +246,20 @@ struct ChatSeitenleiste: View {
                         aktion("bolt.fill", "Live & Verlauf", Color(red: 0.24, green: 0.84, blue: 0.55)) { gehe(["b": "live", "hb": 1]) }
                         if !liste.laeufe.isEmpty {
                             abschnitt("LÄUFT GERADE")
-                            ForEach(liste.laeufe) { l in laufZeile(l) }
+                            if neu {
+                                ForEach(liste.gruppiert) { gruppe in
+                                    if let info = gruppe.projekt { projektZeile(info) }
+                                    ForEach(gruppe.laeufe) { l in
+                                        laufZeile(l).padding(.leading, gruppe.projekt == nil ? 0 : 20)
+                                    }
+                                }
+                            } else { ForEach(liste.laeufe) { l in laufZeile(l) } }
                         }
                         if !liste.projekte.isEmpty {
                             abschnitt("PROJEKTE")
-                            ForEach(Array(liste.projekte.prefix(6).enumerated()), id: \.offset) { i, p in
-                                aktion("folder.fill", p.1, BalkenAnsicht.farben[(i + 1) % BalkenAnsicht.farben.count]) { gehe(["b": "projekte", "pid": p.0]) }
+                            ForEach(Array(liste.hauptprojekte.enumerated()), id: \.element.id) { i, p in
+                                if neu { projektZeile(p) }
+                                else { aktion("folder.fill", p.name, BalkenAnsicht.farben[(i + 1) % BalkenAnsicht.farben.count]) { gehe(["b": "projekte", "pid": p.id]) } }
                             }
                         }
                         ForEach(gruppen, id: \.0) { g in
@@ -263,6 +313,16 @@ struct ChatSeitenleiste: View {
         .buttonStyle(.plain)
     }
 
+    private func projektZeile(_ info: ProjektInfo) -> some View {
+        Button { gehe(["b": "projekte", "pid": info.id]) } label: {
+            HStack(spacing: 10) {
+                ProjektIcon(info: info, groesse: 28)
+                Text(info.name).font(.body.weight(.medium)).foregroundColor(stil.text).lineLimit(1)
+                Spacer(minLength: 0)
+            }.padding(.horizontal, 16).padding(.vertical, 8).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
     private func chatZeile(_ c: ChatEintrag) -> some View {
         let laeuft = liste.laeuft.contains(c.id) || (c.id == aktuell && laeuftHier)
         return Button { waehlen(c.id, c.titel) } label: {
@@ -270,6 +330,7 @@ struct ChatSeitenleiste: View {
                 if laeuft { Circle().fill(Color.green).frame(width: 7, height: 7).shadow(color: .green, radius: 4) }
                 else { Circle().fill(KiFarbe.farbe(c.ki)).frame(width: 7, height: 7) }
                 VStack(alignment: .leading, spacing: 2) {
+                    if neu, let info = c.projektInfo ?? liste.projekt(c.projekt) { ProjektLabel(info: info) }
                     Text(c.titel).font(.body).foregroundColor(stil.text).lineLimit(1)
                     if let t = c.treffer, !t.isEmpty { Text(t).font(.caption).foregroundColor(stil.leise).lineLimit(2) }
                     else { Text(laeuft ? "Hubai arbeitet" : unterzeile(c)).font(.caption).foregroundColor(stil.leise).lineLimit(1) }
@@ -303,11 +364,19 @@ extension ChatSeitenleiste {
     func laufZeile(_ l: LaufKurz) -> some View {
         let unten: String = [KiFarbe.name(l.ki), l.schritt].filter { !$0.isEmpty }.joined(separator: " · ")
         return Button {
-            if let c = l.chat { waehlen(c, l.titel) } else { gehe(["b": "live", "hb": 1]) }
+            if let c = l.chat { waehlen(c, l.titel) }
+            else if neu, let pid = l.pid, !pid.isEmpty {
+                var ziel = ["b": "projekte", "pid": pid]
+                ziel["tid"] = l.tid
+                gehe(ziel)
+            } else { gehe(["b": "live", "hb": 1]) }
         } label: {
             HStack(spacing: 10) {
                 Circle().fill(KiFarbe.farbe(l.ki)).frame(width: 7, height: 7)
                 VStack(alignment: .leading, spacing: 2) {
+                    if neu, l.chat != nil, let info = l.projektInfo ?? liste.projekt(liste.chats.first { $0.id == l.chat }?.projekt) {
+                        ProjektLabel(info: info)
+                    }
                     Text(l.titel).font(.body).foregroundColor(stil.text).lineLimit(1)
                     if !unten.isEmpty { Text(unten).font(.caption).foregroundColor(stil.leise).lineLimit(1) }
                 }
@@ -533,6 +602,7 @@ struct SprachModus: View {
     @ObservedObject var m: ChatModell
     let stil: ChatStil
     let schliessen: () -> Void
+    var ausKugel = false
     @StateObject private var s = SprachSteuerung()
     // Live über hubai (Antonius 13.12.), sonst der bisherige Weg (Erkennen → Hubai-Chat → Vorlesen)
     @StateObject private var live = LiveSteuerung()
@@ -545,7 +615,9 @@ struct SprachModus: View {
 
     private var zustandText: String {
         if mitLive {
+            if live.meldung != nil { return "Live-Gespräch gestoppt" }
             if !live.bereit { return "Verbinde mit Hubai Live …" }
+            if !live.mikroLiefert && !live.stumm { return "Mikrofon wird geprüft …" }
             switch live.zustand {
             case .hoert: return "Ich höre zu … rede einfach"
             case .denkt: return live.auftraege.values.first.map { "Hubai erledigt: \($0)" } ?? "Hubai denkt nach …"
@@ -573,16 +645,34 @@ struct SprachModus: View {
                 }
                 .padding(.horizontal, 24).padding(.top, 14)
                 Spacer()
-                HubaiKugel(groesse: 190, zustand: zustand, pegel: pegel)
+                HubaiKugel(groesse: 190, zustand: zustand, pegel: pegel, ruhig: m.neuesAussehen)
                     .onTapGesture { if mitLive { live.kugelTippen() } else { s.kugelTippen() } }
                     .accessibilityLabel("Hubai-Kugel")
                     .accessibilityAddTraits(.isButton)
-                Text(zustandText).font(.footnote.weight(.medium)).foregroundColor(.white.opacity(0.6)).padding(.top, 44).animation(.easeOut, value: zustand)
+                Text(zustandText).font(.footnote.weight(.medium)).foregroundColor(.white.opacity(0.6)).padding(.top, 44).animation(m.neuesAussehen ? nil : .easeOut, value: zustand)
                 VStack(spacing: 14) {
-                    if !duText.isEmpty { Text("„\(duText)“").font(.body).foregroundColor(.white.opacity(0.85)).multilineTextAlignment(.center).lineLimit(4) }
+                    if (!mitLive || live.meldung == nil) && !duText.isEmpty { Text("„\(duText)“").font(.body).foregroundColor(.white.opacity(0.85)).multilineTextAlignment(.center).lineLimit(4) }
                     if !hubaiText.isEmpty { Text(hubaiText).font(.body.weight(.semibold)).foregroundColor(.white).multilineTextAlignment(.center).lineLimit(6) }
+                    if mitLive && live.meldung != nil {
+                        Button("Erneut versuchen") { live.start() }
+                            .buttonStyle(.borderedProminent)
+                        if live.zugriffFehlt {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                Link("iPhone-Einstellungen öffnen", destination: url).foregroundColor(.white)
+                            }
+                        } else {
+                            Button("Bisherigen Sprachmodus nutzen") {
+                                mitLive = false
+                                s.start(m)
+                            }.foregroundColor(.white)
+                        }
+                    }
                     if mitLive && !live.auftraege.isEmpty {
-                        HStack(spacing: 8) { ProgressView().tint(.white); Text("Hubai arbeitet im Hintergrund").font(.caption).foregroundColor(.white.opacity(0.7)) }
+                        HStack(spacing: 8) {
+                            if m.neuesAussehen { Circle().fill(Color.white).frame(width: 7, height: 7) }
+                            else { ProgressView().tint(.white) }
+                            Text("Hubai arbeitet im Hintergrund").font(.caption).foregroundColor(.white.opacity(0.7))
+                        }
                     }
                 }
                 .padding(.horizontal, 32).padding(.top, 18)
@@ -590,6 +680,7 @@ struct SprachModus: View {
                 Spacer()
                 HStack(spacing: 28) {
                     knopf(zustand == .stumm ? "mic.slash.fill" : "mic.fill", hinter: Color.white.opacity(zustand == .stumm ? 0.28 : 0.12), name: "Mikro") { if mitLive { live.stummSchalten() } else { s.stummSchalten() } }
+                        .disabled(mitLive && !live.bereit)
                     knopf("xmark", hinter: Color(red: 1, green: 0.27, blue: 0.23), name: "Beenden") { beenden() }
                 }
                 .padding(.bottom, 40)
@@ -599,16 +690,17 @@ struct SprachModus: View {
         .onAppear {
             Weckwort.shared.pause()
             Vorleser.shared.stopp()
-            live.start { _ in mitLive = false; s.start(m) }
+            mitLive = true
+            live.start()
         }
         .onDisappear { live.ende(); s.ende(); Weckwort.shared.weiter() }
     }
 
     /// Nach einem Live-Gespräch steht die Mitschrift als Chat „Live-Gespräch …“ da: den zeigen
     private func beenden() {
-        let id = mitLive && live.bereit ? live.chatID : nil
+        let id = mitLive ? live.chatID : nil
         live.ende(); s.ende()
-        if let id = id { m.wechseln(id, titel: "Live-Gespräch") }
+        if !ausKugel, let id = id { m.wechseln(id, titel: "Live-Gespräch") }
         schliessen()
     }
 

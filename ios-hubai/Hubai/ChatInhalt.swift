@@ -1163,7 +1163,8 @@ struct BildVollbild: View {
 
 /// Bild zum Zoomen mit zwei Fingern (doppelt tippen = Zoom an/aus)
 struct ZoomBild: UIViewRepresentable {
-    let url: URL
+    let url: URL?
+    var lokal: UIImage? = nil
     func makeCoordinator() -> Helfer { Helfer() }
     func makeUIView(context: Context) -> UIScrollView {
         let s = UIScrollView()
@@ -1183,7 +1184,8 @@ struct ZoomBild: UIViewRepresentable {
         d.numberOfTapsRequired = 2
         s.addGestureRecognizer(d)
         let c = context.coordinator
-        BildLader.shared.laden(url) { [weak s] b in iv.image = b; if let s = s { c.anpassen(s) } }
+        if let lokal { iv.image = lokal }
+        else if let url { BildLader.shared.laden(url) { [weak s] b in iv.image = b; if let s { c.anpassen(s) } } }
         return s
     }
     func updateUIView(_ s: UIScrollView, context: Context) { DispatchQueue.main.async { context.coordinator.anpassen(s) } }

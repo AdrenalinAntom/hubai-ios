@@ -53,7 +53,7 @@ targets:
         WKAppBoundDomains: [hubai.tail9c36b1.ts.net, hubai.berlinhunted.de]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
-        NSMicrophoneUsageDescription: Hubai hört zu, solange du den Sprechen-Knopf hältst, und schickt deine Worte als Text an Claude.
+        NSMicrophoneUsageDescription: Hubai nutzt das Mikrofon für Spracheingaben, das aktivierte Weckwort und Live-Gespräche. Im Live-Gespräch wird der Ton über deinen Hubai-Server an Gemini übertragen.
         NSSpeechRecognitionUsageDescription: Deine Sprache wird auf dem iPhone in Text umgewandelt, damit du mit Claude sprechen kannst.
         NSLocationWhenInUseUsageDescription: Hubai merkt sich, wo dein Zuhause ist.
         NSLocationAlwaysAndWhenInUseUsageDescription: Hubai merkt sich sparsam, wo du warst (nur bei deutlichen Ortswechseln), und schaltet beim Kommen und Gehen Heizung, Licht oder Sauger so, wie du es eingestellt hast. Die Daten bleiben auf deinem Server hubai.

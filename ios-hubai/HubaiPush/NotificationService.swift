@@ -2,30 +2,44 @@
 // Links steht groß das Bild der Art (Smart Home, Geld, Termine …), unten rechts klein das Hubai-Zeichen.
 // Das geht über „Communication Notifications“: eine INSendMessageIntent mit dem Bild als Absender.
 // Fehlt die Fähigkeit, bleibt die Mitteilung wie sie ist und bekommt das Bild als kleines Vorschaubild.
+import Foundation
 import UserNotifications
 import Intents
 
 final class NotificationService: UNNotificationServiceExtension {
     private var fertig: ((UNNotificationContent) -> Void)?
-    private var inhalt: UNMutableNotificationContent?
+    private let sperre = NSLock()
+    private var inhalt: UNNotificationContent?
 
     override func didReceive(_ request: UNNotificationRequest, withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
+        sperre.lock()
         fertig = contentHandler
-        guard let c = request.content.mutableCopy() as? UNMutableNotificationContent else { contentHandler(request.content); return }
-        inhalt = c
+        inhalt = request.content
+        sperre.unlock()
+        guard let c = request.content.mutableCopy() as? UNMutableNotificationContent else { ausliefern(request.content); return }
         let art = (c.userInfo["art"] as? String) ?? (c.threadIdentifier.isEmpty ? "sonst" : c.threadIdentifier)
         let name = Self.bildName(art: art, titel: c.title)
-        guard let url = Bundle.main.url(forResource: name, withExtension: "png") else { contentHandler(c); return }
+        guard let url = Bundle.main.url(forResource: name, withExtension: "png") else { ausliefern(c); return }
 
         if #available(iOS 15.0, *), let neu = Self.alsKommunikation(c, bild: url, art: art) {
-            contentHandler(neu); return
+            ausliefern(neu); return
         }
         if let a = try? Self.anhang(url) { c.attachments = [a] }
-        contentHandler(c)
+        ausliefern(c)
     }
 
     override func serviceExtensionTimeWillExpire() {
-        if let f = fertig, let c = inhalt { f(c) }
+        ausliefern(nil)
+    }
+
+    private func ausliefern(_ ergebnis: UNNotificationContent?) {
+        sperre.lock()
+        let senden = fertig
+        let meldung = ergebnis ?? inhalt
+        fertig = nil
+        inhalt = nil
+        sperre.unlock()
+        if let meldung { senden?(meldung) }
     }
 
     // Sauger gehört zu Smart Home (Antonius 26.11.), Anmeldungen bekommen den Schlüssel.

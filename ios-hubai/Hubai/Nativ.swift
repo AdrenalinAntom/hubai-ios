@@ -1541,18 +1541,6 @@ struct ChatAnsicht: View {
                             .lineLimit(1...6).multilineTextAlignment(.leading)
                             .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
                             .focused($fokus).foregroundColor(stil.text)
-                            .onPasteCommand(of: [.image]) { anbieter in
-                                for quelle in anbieter where quelle.canLoadObject(ofClass: UIImage.self) {
-                                    hochladend += 1
-                                    quelle.loadObject(ofClass: UIImage.self) { wert, _ in
-                                        DispatchQueue.main.async {
-                                            hochladend -= 1
-                                            if let bild = wert as? UIImage { bildAnhaengen(bild) }
-                                            else { entwurfFehler = "Bild konnte nicht eingefügt werden." }
-                                        }
-                                    }
-                                }
-                            }
                         eingabeAktionen
                     }
                     .disabled(versand)
@@ -1586,6 +1574,21 @@ struct ChatAnsicht: View {
     private var anhangMenue: some View {
         Menu {
             Button { fotosAuf = true } label: { Label("Fotos", systemImage: "photo.on.rectangle") }
+            if umgebung.neu {
+                Button {
+                    guard !versand, !m.sendet, !wechselt else { return }
+                    // Erst auf ausdrücklichen Wunsch lesen. Text fügt das Textfeld selbst ein.
+                    guard let bilder = UIPasteboard.general.images, !bilder.isEmpty else {
+                        m.melden("Kein Bild zum Einfügen verfügbar.")
+                        return
+                    }
+                    guard bilder.count <= 10 else {
+                        m.melden("Bitte höchstens 10 Bilder auf einmal einfügen.")
+                        return
+                    }
+                    for bild in bilder { bildAnhaengen(bild) }
+                } label: { Label("Bilder einfügen", systemImage: "doc.on.clipboard") }
+            }
             if UIImagePickerController.isSourceTypeAvailable(.camera) {
                 Button { kameraAuf = true } label: { Label("Kamera", systemImage: "camera") }
             }

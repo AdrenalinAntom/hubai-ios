@@ -13,6 +13,14 @@ function methode(name) {
   return block.split('\n    }')[0];
 }
 
+test('Bilder auf iOS nur nach Antippen über das Anhangmenü einfügen', () => {
+  assert.doesNotMatch(swift, /\.onPasteCommand\s*\(/);
+  const menue = swift.slice(swift.indexOf('private var anhangMenue:'), swift.indexOf('private var eingabeAktionen:'));
+  assert.match(menue, /if umgebung\.neu\s*\{\s*Button\s*\{\s*guard !versand, !m\.sendet/);
+  assert.match(menue, /UIPasteboard\.general\.images[\s\S]*bilder\.count <= 10[\s\S]*bildAnhaengen\(bild\)/);
+  assert.equal(swift.match(/UIPasteboard\.general\.images/g)?.length, 1);
+});
+
 test('Die Übergabe prüft verspätete Freigaben auch ohne iPhone', () => {
   const skripte = pfad => [...lesen(pfad).matchAll(/#"""([\s\S]*?)"""#/g)].map(m => m[1]);
   const [vor, nach] = skripte('UebergabeTests.swift');

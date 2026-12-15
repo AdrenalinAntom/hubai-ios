@@ -6,6 +6,10 @@ name: Hubai iPhone
 on:
   workflow_dispatch:
     inputs:
+      stand:
+        description: 'Erwarteter öffentlicher Commit beim automatischen Abgleich'
+        type: string
+        required: false
       bauen:
         description: 'Bauen und zu TestFlight hochladen (sonst nur Kennung prüfen)'
         type: boolean
@@ -20,6 +24,11 @@ env:
 
 jobs:
   kennung:
+    if: >-
+      github.repository == 'AdrenalinAntom/hubai-ios' &&
+      github.event.repository.visibility == 'public' &&
+      github.ref == 'refs/heads/main' &&
+      (inputs.stand == '' || inputs.stand == github.sha)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -72,6 +81,8 @@ jobs:
     if: ${{ inputs.bauen }}
     runs-on: macos-15-intel
     timeout-minutes: 45
+    outputs:
+      nummer: ${{ steps.archiv.outputs.nummer }}
     steps:
       - uses: actions/checkout@v4
       - name: Neuestes Xcode wählen
@@ -90,6 +101,7 @@ jobs:
           fi
           cd ios-hubai && "$XG" generate
       - name: Bauen und zu TestFlight hochladen
+        id: archiv
         working-directory: ios-hubai
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
@@ -98,13 +110,15 @@ jobs:
           TEAM: ${{ secrets.APPLE_TEAM_ID }}
           KOMMUNIKATION: ${{ needs.kennung.outputs.kommunikation }}
         run: |
+          NUMMER=$((GITHUB_RUN_NUMBER + 100))
+          echo "nummer=$NUMMER" >> "$GITHUB_OUTPUT"
           KEY="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
           printf '%s\n' "$ASC_KEY_P8" > "$KEY"
           AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KEY" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
           # Wie bei der Live-App: Archiv unsigniert bauen, beim Export signiert Apples Cloud-Zertifikat.
           xcodebuild -project Hubai.xcodeproj -scheme Hubai -configuration Release \
             -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/Hubai.xcarchive" \
-            DEVELOPMENT_TEAM="$TEAM" CURRENT_PROJECT_VERSION="$((GITHUB_RUN_NUMBER + 100))" \
+            DEVELOPMENT_TEAM="$TEAM" CURRENT_PROJECT_VERSION="$NUMMER" \
             CODE_SIGNING_ALLOWED=NO archive | tail -80
           test ${PIPESTATUS[0]} -eq 0
           APP_PATH="$RUNNER_TEMP/Hubai.xcarchive/Products/Applications/Hubai.app"
@@ -136,11 +150,11 @@ jobs:
           test ${PIPESTATUS[0]} -eq 0
           rm -f "$KEY"
 
-  # Antonius (Konto-Nutzer) bekommt jeden Build sofort über die interne Gruppe, ohne Apples Beta-Prüfung.
+  # Die bestehende interne Gruppe bekommt alle Builds. Keine neuen Tester einladen.
   intern:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 17
     env:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
@@ -149,4 +163,4 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           pip install -q 'pyjwt[crypto]'
-          cd mobile/scripts && python3 testflight_intern.py
+          cd mobile/scripts && python3 -u testflight_status.py "${{ needs.build.outputs.nummer }}"

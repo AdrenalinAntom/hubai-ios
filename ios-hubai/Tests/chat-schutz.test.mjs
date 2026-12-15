@@ -110,3 +110,26 @@ test('Die Wiederholung nach zwei Sekunden gilt nur für die laufende Prüfung', 
   assert.match(app, /asyncAfter\(deadline: .now\(\) \+ 2\) \{\s+guard self.chatSchutz.lauf == lauf, self.chatSchutz.wartet else \{ return \}/);
   assert.match(app, /self\.chatSchutz\.wartet else \{ return \}\s+self\.fortsetzen\(schutz\)/);
 });
+
+test('Antworten haben getrennte 44er Tippflächen bei unveränderter Symbolgröße', () => {
+  const zeile = swift.slice(swift.indexOf('private func aktionsZeile'), swift.indexOf('private func bewerten'));
+  const klein = swift.split('private func klein(')[1].split('\n    }')[0];
+  const flaeche = /\.frame\(width: 44, height: 44\)\.contentShape\(Rectangle\(\)\)/;
+  assert.match(zeile.split('Image(systemName: "ellipsis")')[1], flaeche);
+  assert.match(zeile, /accessibilityLabel\("Mehr"\)/);
+  assert.match(klein, /size: 15[\s\S]*width: 34, height: 32/);
+  assert.match(klein, flaeche);
+  assert.match(zeile, /ViewThatFits[\s\S]*ScrollView\(\.horizontal/);
+});
+
+test('Verwerfen sperrt das Loslassen und trennt späte Diktatantworten', () => {
+  const knopf = swift.slice(swift.indexOf('private var verwerfenKnopf'), swift.indexOf('private func micFertig'));
+  assert.match(knopf, /druck\.verwerfen\(\)\s+mic\.abbrechen\(\)[\s\S]*Label\("Verwerfen"/);
+  assert.match(knopf, /onChanged[\s\S]*translation.width <= -64[\s\S]*druck\.verwerfen\(\)[\s\S]*guard druck\.beginnen/);
+  assert.match(knopf, /onEnded[\s\S]*guard druck\.loslassen\(\) else \{ return \}[\s\S]*mic\.sendenNachStopp/);
+  assert.match(knopf, /onChange\(of: mikroBeruehrt\)[\s\S]*guard !aktiv, druck\.aktiv[\s\S]*druck = MikroDruck\(\)/);
+  const mikro = swift.split('final class ChatMikro:')[1];
+  assert.match(mikro, /self\.aufnahme == nummer/);
+  assert.match(mikro, /func abbrechen\(\)[\s\S]*aufnahme = UUID\(\)\s+fertig = nil[\s\S]*sendenNachStopp = false/);
+  assert.match(swift, /aufnahmeImBild: some View[\s\S]*?verwerfenKnopf\.foregroundColor\(\.white\)/);
+});

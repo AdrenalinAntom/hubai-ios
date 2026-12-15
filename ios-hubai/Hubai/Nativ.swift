@@ -855,7 +855,8 @@ struct ChatAnsicht: View {
     @ObservedObject private var mic: ChatMikro
     @ObservedObject private var vorleser = Vorleser.shared
     // Sprechen-Knopf: halten = beim Loslassen senden, kurz tippen = freihändig (nochmal tippen = Text ins Feld)
-    @State private var gedrueckt = false
+    @GestureState private var mikroBeruehrt = false
+    @State private var druck = MikroDruck()
     @State private var druckStart = Date()
     @State private var druckStartetMic = false
     @State private var micVorher = ""
@@ -1029,10 +1030,13 @@ struct ChatAnsicht: View {
 
     @ViewBuilder private var aufnahmeImBild: some View {
         if umgebung.neu && mic.hoert {
-            Button { mic.stop() } label: {
-                Label(mic.prueft ? "Prüfe Diktat" : "Aufnahme stoppen", systemImage: "stop.circle.fill")
-                    .font(.caption.bold()).foregroundColor(.white).padding(10).background(.red, in: Capsule())
-            }.disabled(mic.prueft).padding(.top, 42)
+            HStack {
+                verwerfenKnopf.foregroundColor(.white).background(.black.opacity(0.75), in: Capsule())
+                Button { mic.stop() } label: {
+                    Label(mic.prueft ? "Prüfe Diktat" : "Aufnahme stoppen", systemImage: "stop.circle.fill")
+                        .font(.caption.bold()).foregroundColor(.white).padding(10).background(.red, in: Capsule())
+                }.disabled(mic.prueft)
+            }.padding(.top, 42)
         }
     }
 
@@ -1414,7 +1418,7 @@ struct ChatAnsicht: View {
     /// Unter jeder Antwort (H5): Kopieren, Vorlesen, Teilen, Nochmal, Daumen
     private func aktionsZeile(_ n: ChatNachricht, letzte: Bool) -> some View {
         let b = bewertung[n.id] ?? 0
-        return HStack(spacing: 2) {
+        let knoepfe = HStack(spacing: 0) {
             klein("doc.on.doc", "Kopieren") { UIPasteboard.general.string = ChatParser.klartext(n.text); UINotificationFeedbackGenerator().notificationOccurred(.success); m.melden("Kopiert") }
             klein(vorleser.aktiv == n.id ? "speaker.wave.2.fill" : "speaker.wave.2", "Vorlesen", an: vorleser.aktiv == n.id) {
                 if vorleser.aktiv == n.id { vorleser.stopp() } else { vorleser.lesen(n.text, id: n.id) }
@@ -1427,14 +1431,31 @@ struct ChatAnsicht: View {
                 Button { auswahlText = AuswahlTextEintrag(text: ChatParser.klartext(n.text)) } label: { Label("Text auswählen", systemImage: "selection.pin.in.out") }
                 Button { eingabe = "Zu deiner Antwort: "; fokus = true } label: { Label("Darauf antworten", systemImage: "arrowshape.turn.up.left") }
             } label: {
-                Image(systemName: "ellipsis").font(.system(size: 15, weight: .medium)).foregroundColor(stil.leise).frame(width: 34, height: 32)
+                Image(systemName: "ellipsis").font(.system(size: 15, weight: .medium)).foregroundColor(stil.leise).frame(width: 44, height: 44).contentShape(Rectangle())
             }
-            Spacer(minLength: 0)
-            if let ki = n.ki, ki != "claude", !ki.isEmpty {
-                Text(ki == "chatgpt" ? "ChatGPT" : ki == "gemini" ? "Gemini" : ki).font(.caption2).foregroundColor(stil.leise)
+            .accessibilityLabel("Mehr")
+        }
+        let modell = Text(n.ki == "chatgpt" ? "ChatGPT" : n.ki == "gemini" ? "Gemini" : (n.ki ?? ""))
+            .font(.caption2).foregroundColor(stil.leise)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 2) {
+                knoepfe
+                Spacer(minLength: 0)
+                if let ki = n.ki, ki != "claude", !ki.isEmpty { modell.fixedSize() }
+            }
+            VStack(alignment: .trailing, spacing: 0) {
+                knoepfe
+                if let ki = n.ki, ki != "claude", !ki.isEmpty { modell }
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack {
+                    knoepfe
+                    if let ki = n.ki, ki != "claude", !ki.isEmpty { modell }
+                }
             }
         }
         .padding(.leading, -8)
+        .padding(.vertical, -6)
     }
 
     private func bewerten(_ id: String, _ w: Int) {
@@ -1449,6 +1470,7 @@ struct ChatAnsicht: View {
             Image(systemName: s).font(.system(size: 15, weight: .medium)).foregroundColor(an ? akzent : stil.leise)
                 .frame(width: 34, height: 32)
                 .background(RoundedRectangle(cornerRadius: 9).fill(an ? akzent.opacity(0.14) : Color.clear))
+                .frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .accessibilityLabel(name)
     }
@@ -1501,7 +1523,11 @@ struct ChatAnsicht: View {
                 if mic.hoert {
                     HStack(spacing: 6) {
                         Image(systemName: "waveform").foregroundColor(.red).scaleEffect(1 + CGFloat(mic.pegel) * 0.4).animation(.easeOut(duration: 0.1), value: mic.pegel)
-                        Text(mic.prueft ? "Hubai hört genau hin …" : mic.halten ? (umgebung.neu && !leer ? "Loslassen zum Einfügen" : "Loslassen zum Senden") : "Ich höre zu … Pfeil schickt ab, Stopp schreibt ins Feld").font(.caption).foregroundColor(stil.leise)
+                        Text(aufnahmeHinweis).font(.caption).foregroundColor(stil.leise)
+                        if umgebung.neu {
+                            Spacer(minLength: 0)
+                            verwerfenKnopf.foregroundColor(.red)
+                        }
                     }
                     .padding(.horizontal, 4)
                 }
@@ -1575,6 +1601,10 @@ struct ChatAnsicht: View {
     }
 
     @ViewBuilder private var eingabeAktionen: some View {
+        // Dieselbe Gestenfläche bleibt beim Wechsel vom Live-Knopf zum Sendepfeil bestehen.
+        if mic.hoert || (leer ? !m.laeuft : umgebung.neu) {
+            micKnopf
+        }
         if m.laeuft && leer && !mic.hoert {
             Button { Task { await m.stoppen() } } label: {
                 RoundedRectangle(cornerRadius: 3).fill(stil.hell ? Color.white : Color.black).frame(width: 12, height: 12)
@@ -1583,7 +1613,6 @@ struct ChatAnsicht: View {
             .accessibilityLabel("Stopp")
         } else if mic.hoert {
             // Antonius 13.12.: wie Claude, aus der Aufnahme wird rechts ein Pfeil zum direkten Abschicken
-            micKnopf
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 mic.sendenNachStopp = true
@@ -1600,14 +1629,12 @@ struct ChatAnsicht: View {
             .accessibilityLabel("Aufnahme senden")
             .transition(.scale.combined(with: .opacity))
         } else if leer {
-            micKnopf
             Button { fokus = false; sprachmodus = true } label: {
                 Image(systemName: "waveform").font(.system(size: 15, weight: .bold)).foregroundColor(stil.hell ? .white : .black)
                     .frame(width: 34, height: 34).background(Circle().fill(stil.text))
             }
             .accessibilityLabel("Live-Gespräch starten")
         } else {
-            if umgebung.neu { micKnopf }
             sendenKnopf
         }
     }
@@ -1626,6 +1653,26 @@ struct ChatAnsicht: View {
     }
 
     // Mikrofon (Antonius 03.12.: „keine Sprachnachricht mehr, wenn ich schon im Chat bin“)
+    private var aufnahmeHinweis: String {
+        if mic.prueft { return "Hubai hört genau hin …" }
+        if !mic.halten { return "Ich höre zu … Pfeil schickt ab, Stopp schreibt ins Feld" }
+        if !umgebung.neu { return "Loslassen zum Senden" }
+        return leer ? "Loslassen zum Senden · ← Verwerfen" : "Loslassen zum Einfügen · ← Verwerfen"
+    }
+
+    private var verwerfenKnopf: some View {
+        Button {
+            druck.verwerfen()
+            mic.abbrechen()
+        } label: {
+            Label("Verwerfen", systemImage: "trash")
+                .font(.caption.bold()).padding(.horizontal, 8).frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
     private var micKnopf: some View {
         ZStack {
             Circle().fill(mic.hoert ? (mic.prueft ? Color.gray : Color.red) : stil.fl2)
@@ -1636,13 +1683,18 @@ struct ChatAnsicht: View {
             }
         }
         .frame(width: 34, height: 34)
-        .scaleEffect(gedrueckt ? 1.15 : 1)
-        .animation(.spring(response: 0.25, dampingFraction: 0.7), value: gedrueckt)
+        .scaleEffect(druck.aktiv ? 1.15 : 1)
+        .animation(.spring(response: 0.25, dampingFraction: 0.7), value: druck.aktiv)
         .contentShape(Circle())
-        .gesture(DragGesture(minimumDistance: 0)
-            .onChanged { _ in
-                guard !gedrueckt else { return }
-                gedrueckt = true
+        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .updating($mikroBeruehrt) { _, aktiv, _ in aktiv = true }
+            .onChanged { wert in
+                if umgebung.neu && wert.translation.width <= -64 {
+                    druck.verwerfen()
+                    mic.abbrechen()
+                    return
+                }
+                guard druck.beginnen() else { return }
                 druckStart = Date()
                 druckStartetMic = false
                 if mic.hoert { return }
@@ -1653,8 +1705,12 @@ struct ChatAnsicht: View {
                 Vorleser.shared.stopp()
                 mic.start { text, fehler in micFertig(text, fehler: fehler) }
             }
-            .onEnded { _ in
-                gedrueckt = false
+            .onEnded { wert in
+                guard druck.loslassen() else { return }
+                if umgebung.neu && wert.translation.width <= -64 {
+                    mic.abbrechen()
+                    return
+                }
                 if druckStartetMic {
                     if mic.hoert && Date().timeIntervalSince(druckStart) > 0.45 {
                         mic.sendenNachStopp = !umgebung.neu || (eingabe.isEmpty && anhaenge.isEmpty && fotos.isEmpty && hochladend == 0)
@@ -1663,6 +1719,12 @@ struct ChatAnsicht: View {
                     else { mic.halten = false }
                 } else if mic.hoert { mic.stop() }
             })
+        .onChange(of: mikroBeruehrt) { aktiv in
+            // Bei einer Systemunterbrechung kann onEnded ausbleiben.
+            guard !aktiv, druck.aktiv else { return }
+            druck = MikroDruck()
+            if druckStartetMic && umgebung.neu { mic.abbrechen() }
+        }
         .accessibilityLabel(mic.hoert ? "Aufnahme stoppen" : "Diktieren")
         .accessibilityAddTraits(.isButton)
     }

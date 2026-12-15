@@ -4,6 +4,16 @@ import Foundation
 @main
 struct EingabeschutzTests {
     static func main() {
+        var druck = MikroDruck()
+        precondition(druck.beginnen())
+        druck.verwerfen()
+        precondition(!druck.beginnen())
+        precondition(!druck.loslassen())
+        precondition(!druck.loslassen())
+        druck.verwerfen() // Abbruch nach kurzem Tippen sperrt den nächsten Druck nicht.
+        precondition(druck.beginnen())
+        precondition(druck.loslassen())
+
         var wache = TonFrist()
         let erster = wache.setzen()
         let nachPaket = wache.setzen()

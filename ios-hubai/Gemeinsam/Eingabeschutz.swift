@@ -36,3 +36,24 @@ enum TeilenPruefung {
         link != nil || bilder > 0 || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }
+
+/// Nach einem Abbruch darf derselbe Finger weder neu aufnehmen noch senden.
+struct MikroDruck {
+    private(set) var aktiv = false
+    private var verworfen = false
+
+    mutating func beginnen() -> Bool {
+        guard !aktiv else { return false }
+        aktiv = true
+        return true
+    }
+
+    mutating func verwerfen() {
+        if aktiv { verworfen = true }
+    }
+
+    mutating func loslassen() -> Bool {
+        defer { self = MikroDruck() }
+        return aktiv && !verworfen
+    }
+}

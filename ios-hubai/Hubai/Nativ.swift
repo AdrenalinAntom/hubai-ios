@@ -275,6 +275,26 @@ struct ChatNachricht: Identifiable, Equatable {
     var anhaenge: [String] = []
     var sprache = false
     var gestoppt = false
+    var abo: ChatAbo? = nil
+}
+
+/// Nur die aktuelle Karte bestimmt die einmalige Auswahl, unabhängig von der Chat-Einstellung.
+struct ChatAbo: Equatable {
+    let id: String
+    let von: String
+    let ziele: [String]
+
+    init?(_ roh: Any?) {
+        guard let karte = roh as? [String: Any],
+              let id = karte["id"] as? String, !id.isEmpty,
+              let von = karte["von"] as? String, !von.isEmpty,
+              let ziele = karte["ziele"] as? [String] else { return nil }
+        self.id = id
+        self.von = von
+        self.ziele = ziele
+    }
+
+    var auswahl: [String] { ziele + [von] }
 }
 
 /// Ein Schritt, den Hubai gemacht hat oder gerade macht (Entwürfe L1–L4). text = fertig, jetzt = laufend.
@@ -370,7 +390,7 @@ final class ChatModell: ObservableObject {
             let roh = j["nachrichten"] as? [[String: Any]] ?? []
             let neu: [ChatNachricht] = roh.enumerated().map { i, n in
                 let zeit = (n["zeit"] as? Double).map { String(Int($0)) } ?? String(i)
-                return ChatNachricht(id: "\(i)-\(zeit)", wer: n["wer"] as? String ?? "", text: n["text"] as? String ?? "", ki: n["ki"] as? String, schritte: ChatSchritt.liste(n["schritte"]), dauer: (n["dauer"] as? Double).map { Int($0) }, anhaenge: n["anhaenge"] as? [String] ?? [], sprache: n["sprache"] as? Bool ?? false, gestoppt: n["gestoppt"] as? Bool ?? false)
+                return ChatNachricht(id: "\(i)-\(zeit)", wer: n["wer"] as? String ?? "", text: n["text"] as? String ?? "", ki: n["ki"] as? String, schritte: ChatSchritt.liste(n["schritte"]), dauer: (n["dauer"] as? Double).map { Int($0) }, anhaenge: n["anhaenge"] as? [String] ?? [], sprache: n["sprache"] as? Bool ?? false, gestoppt: n["gestoppt"] as? Bool ?? false, abo: ChatAbo(n["abo"]))
             }
             let live = ChatSchritt.liste(j["schritte"])
             if live != schritte { withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) { schritte = live } }
@@ -435,12 +455,31 @@ final class ChatModell: ObservableObject {
 
     /// Antwort nochmal erzeugen: letzte eigene Nachricht erneut schicken
     func nochmal() async {
-        guard let du = nachrichten.last(where: { $0.wer == "du" }) else { return }
-        if nachrichten.last?.wer == "fehler" {
-            do { _ = try await HubaiAPI.post("chat-nochmal", ["id": id]); laeuft = true; await laden() } catch { fehler = error.localizedDescription }
-            return
-        }
+        guard !laeuft, nachrichten.last(where: { $0.wer != "system" })?.wer != "fehler", let du = nachrichten.last(where: { $0.wer == "du" }) else { return }
         _ = await senden(du.text, anhaenge: du.anhaenge)
+    }
+
+    func erneut(_ n: ChatNachricht, mit anbieter: String? = nil) async {
+        guard !sendet, !laeuft, n.wer == "fehler", nachrichten.last(where: { $0.wer != "system" }) == n else { return }
+        var daten = ["id": id]
+        if let karte = n.abo {
+            guard let k = anbieter, karte.auswahl.contains(k) else { return }
+            daten["abo"] = karte.id
+            daten["ki"] = k
+        }
+        sendet = true
+        defer { sendet = false }
+        let gen = generation
+        do {
+            _ = try await HubaiAPI.post("chat-nochmal", daten)
+            guard gen == generation else { return }
+            generation += 1 // Ältere Abfragen dürfen die verwendete Karte nicht zurückbringen.
+            laeuft = true
+            await laden()
+        } catch {
+            guard gen == generation else { return }
+            fehler = error.localizedDescription
+        }
     }
 
     func kiSetzen(_ k: String) async {
@@ -834,9 +873,21 @@ struct ChatAnsicht: View {
         } else if n.wer == "fehler" {
             VStack(alignment: .leading, spacing: 8) {
                 Label(n.text, systemImage: "exclamationmark.triangle.fill").font(.subheadline).foregroundColor(.red)
-                if i == m.nachrichten.count - 1 && !m.laeuft {
-                    Button { Task { await m.nochmal() } } label: { Label("Nochmal versuchen", systemImage: "arrow.clockwise").font(.subheadline.weight(.semibold)) }
-                        .buttonStyle(.bordered).tint(akzent)
+                if i == m.nachrichten.lastIndex(where: { $0.wer != "system" }) && !m.laeuft && !m.sendet {
+                    if let karte = n.abo {
+                        ForEach(karte.auswahl, id: \.self) { k in
+                            let name = Self.kiNamen.first { $0.0 == k }?.1 ?? k
+                            Button { Task { await m.erneut(n, mit: k) } } label: {
+                                Label((k == karte.von ? "Erneut mit " : "Einmal weiter mit ") + name, systemImage: "arrow.clockwise")
+                                    .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 34)
+                            }
+                            .buttonStyle(.bordered).tint(akzent)
+                        }
+                        Text("Ohne Auswahl bleibt die Anfrage pausiert.").font(.footnote).foregroundColor(stil.leise)
+                    } else {
+                        Button { Task { await m.erneut(n) } } label: { Label("Nochmal versuchen", systemImage: "arrow.clockwise").font(.subheadline.weight(.semibold)) }
+                            .buttonStyle(.bordered).tint(akzent)
+                    }
                 }
             }
         } else { hubaiAntwort(n, i) }

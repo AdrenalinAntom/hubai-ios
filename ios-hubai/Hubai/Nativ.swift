@@ -781,7 +781,70 @@ enum ChatText {
         }
         return (zeilen.joined(separator: "\n"), bilder)
     }
+    // Technisches einklappen (Antonius 16.12., wie Web #299): ab einer eigenen Zeile „Technisch“ bis zu Testen / Selbst machen / Nichts zu tun oder der nächsten Frage.
+    static let technikZeile = try! NSRegularExpression(pattern: "^[ \\t]*(?:#{1,4}[ \\t]*)?(?:\\*\\*)?Technisch(?:e (?:Einzelheiten|Details))?(?:\\*\\*)?[ \\t]*:?(?:\\*\\*)?[ \\t]*$", options: [.caseInsensitive, .anchorsMatchLines])
+    static let technikEnde = try! NSRegularExpression(pattern: "^[ \\t]*(?:#{1,4}[ \\t]*)?(?:\\*\\*)?(?:Testen|Selbst machen|Nichts zu tun)(?=\\.?\\*\\*|[ \\t]*:|[ \\t]*\\.?[ \\t]*$)", options: [.caseInsensitive, .anchorsMatchLines])
+    static let technikFrage = try! NSRegularExpression(pattern: "^[^\\r\\n]*\\?[ *_)\\t]*$", options: [.anchorsMatchLines])
+    static let technikKarte = try! NSRegularExpression(pattern: "\\[\\[(?:frage|zahlung|vorschlaege|angebot|kauf):", options: [])
+    static let technikZaun = try! NSRegularExpression(pattern: "^[ \\t]*(?:(`{3,})[^\\n]*\\n.*?(?:^[ \\t]*\\1`*[ \\t]*$|\\z)|(~{3,})[^\\n]*\\n.*?(?:^[ \\t]*\\2~*[ \\t]*$|\\z))", options: [.anchorsMatchLines, .dotMatchesLineSeparators])
+    /// Erste Fundstelle außerhalb von Codezäunen (Codeblöcke und Überschriften darin werden nie zerteilt)
+    private static func ausserhalbZaun(_ re: NSRegularExpression, in t: String) -> NSRange? {
+        let alle = NSRange(location: 0, length: (t as NSString).length)
+        let zaeune = technikZaun.matches(in: t, range: alle).map { $0.range }
+        return re.matches(in: t, range: alle).first { m in !zaeune.contains { NSLocationInRange(m.range.location, $0) } }?.range
+    }
+    /// Nur Anzeige: Der gespeicherte Text bleibt das Original (Kopieren, Vorlesen, Teilen nutzen ihn).
+    static func technikTeile(_ t: String) -> (vorn: String, technik: String, rest: String)? {
+        let ns = t as NSString
+        guard t.range(of: "technisch", options: .caseInsensitive) != nil,
+              let m = ausserhalbZaun(technikZeile, in: t) else { return nil }
+        // Steht vor dem Abschnitt schon eine Frage-/Zahlungskarte, bleibt die Antwort ungeteilt (sonst zählt jeder Teil Fragen für sich und die erste Wahl blockiert die zweite)
+        if ausserhalbZaun(technikKarte, in: ns.substring(to: m.location)) != nil { return nil }
+        let ab = ns.substring(from: m.location + m.length) as NSString
+        let ende = [technikEnde, technikKarte, technikFrage].compactMap { ausserhalbZaun($0, in: ab as String)?.location }.min()
+        let technik = (ende.map { ab.substring(to: $0) } ?? (ab as String)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !technik.isEmpty else { return nil }
+        // Auch Kartenbeispiele im Code zählen im bisherigen ChatParser mit. Die Nummerierung
+        // darf nie in zwei Antwortansichten mit derselben Nachrichten-ID neu beginnen.
+        if t.contains("[[") {
+            let karten = ChatParser.karten.matches(in: t, range: NSRange(location: 0, length: ns.length))
+                .filter { ["frage", "zahlung"].contains(ns.substring(with: $0.range(at: 1))) }
+            if let erste = karten.first, let letzte = karten.last,
+               erste.range.location < m.location && letzte.range.location >= m.location { return nil }
+            let grenze = m.location + m.length + (ende ?? ab.length)
+            if karten.contains(where: { $0.range.location >= m.location && $0.range.location < grenze }) { return nil }
+        }
+        let rest = ende.map { ab.substring(from: $0) } ?? ""
+        return (ns.substring(to: m.location), technik, rest.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
     static func istMedium(_ p: String) -> Bool { ["png", "jpg", "jpeg", "gif", "webp", "heic", "mp4", "mov", "m4v"].contains((p as NSString).pathExtension.lowercased()) }
+}
+
+/// „Technische Einzelheiten“: eingeklappt, per Tippen aufklappbar (VoiceOver: Zustand wird angesagt)
+struct TechnikEinklapper<Inhalt: View>: View {
+    let stil: ChatStil
+    let inhalt: Inhalt
+    @State private var offen = false
+    init(stil: ChatStil, @ViewBuilder inhalt: () -> Inhalt) { self.stil = stil; self.inhalt = inhalt() }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button { withAnimation(.easeInOut(duration: 0.2)) { offen.toggle() } } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).rotationEffect(.degrees(offen ? 90 : 0))
+                    Text("Technische Einzelheiten").font(.subheadline)
+                    Spacer(minLength: 0)
+                }
+                .foregroundColor(stil.leise)
+                .frame(minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Technische Einzelheiten")
+            .accessibilityValue(offen ? "aufgeklappt" : "eingeklappt")
+            .accessibilityAddTraits(.isButton)
+            if offen { inhalt.transition(.opacity) }
+        }
+    }
 }
 
 /// Was der Chat-Bildschirm von der App braucht (Vorschau, Teilen, Seiten öffnen, Webseiten)
@@ -1406,7 +1469,13 @@ struct ChatAnsicht: View {
         let letzte = i == m.nachrichten.count - 1
         return VStack(alignment: .leading, spacing: 10) {
             if !n.schritte.isEmpty { FertigSchritte(schritte: n.schritte, dauer: n.dauer, akzent: akzent) }
-            AntwortInhalt(text: text, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id)
+            if umgebung.neu, let t = ChatText.technikTeile(text) {
+                if !t.vorn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { AntwortInhalt(text: t.vorn, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id) }
+                TechnikEinklapper(stil: stil) { AntwortInhalt(text: t.technik, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id + "-technik") }
+                if !t.rest.isEmpty { AntwortInhalt(text: t.rest, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id) }
+            } else {
+                AntwortInhalt(text: text, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id)
+            }
             if !extra.isEmpty { BilderAnsicht(pfade: extra, stil: stil, aktionen: aktionen) }
             if n.gestoppt { Text("Gestoppt").font(.caption).foregroundColor(stil.leise) }
             if vorleser.aktiv == n.id { VorleseLeiste(stil: stil).transition(.opacity) }
@@ -1435,22 +1504,23 @@ struct ChatAnsicht: View {
             }
             .accessibilityLabel("Mehr")
         }
+        let zeigeModell = !umgebung.neu && n.ki != nil && n.ki != "claude" && n.ki != ""
         let modell = Text(n.ki == "chatgpt" ? "ChatGPT" : n.ki == "gemini" ? "Gemini" : (n.ki ?? ""))
             .font(.caption2).foregroundColor(stil.leise)
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 2) {
                 knoepfe
                 Spacer(minLength: 0)
-                if let ki = n.ki, ki != "claude", !ki.isEmpty { modell.fixedSize() }
+                if zeigeModell { modell.fixedSize() }
             }
             VStack(alignment: .trailing, spacing: 0) {
                 knoepfe
-                if let ki = n.ki, ki != "claude", !ki.isEmpty { modell }
+                if zeigeModell { modell }
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack {
                     knoepfe
-                    if let ki = n.ki, ki != "claude", !ki.isEmpty { modell }
+                    if zeigeModell { modell }
                 }
             }
         }

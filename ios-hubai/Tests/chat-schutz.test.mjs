@@ -141,3 +141,110 @@ test('Verwerfen sperrt das Loslassen und trennt späte Diktatantworten', () => {
   assert.match(mikro, /func abbrechen\(\)[\s\S]*aufnahme = UUID\(\)\s+fertig = nil[\s\S]*sendenNachStopp = false/);
   assert.match(swift, /aufnahmeImBild: some View[\s\S]*?verwerfenKnopf\.foregroundColor\(\.white\)/);
 });
+
+// Lesbare Antworten (0a7be0f582 Schritt 1): Technisches einklappen, kein Anbietername im neuen Aussehen
+const muster = name => {
+  const q = swift.match(new RegExp('static let ' + name + ' = try! NSRegularExpression\\(pattern: "(.*?)", options'))[1];
+  return q.replace(/\\\\/g, '\\');
+};
+function technikTeile(t) {
+  const zaun = new RegExp(muster('technikZaun').replaceAll('\\z', '(?![\\s\\S])'), 'gims'), zaeune = [...t.matchAll(zaun)].map(x => [x.index, x.index + x[0].length]);
+  const finde = (re, text) => {
+    const z = text === t ? zaeune : [...text.matchAll(zaun)].map(x => [x.index, x.index + x[0].length]);
+    return [...text.matchAll(re)].find(x => !z.some(([a, b]) => x.index >= a && x.index < b));
+  };
+  const m = finde(new RegExp(muster('technikZeile'), 'gim'), t);
+  if (!m) return null;
+  if (finde(new RegExp(muster('technikKarte'), 'g'), t.slice(0, m.index))) return null;
+  const ab = t.slice(m.index + m[0].length);
+  const ende = [finde(new RegExp(muster('technikEnde'), 'gim'), ab), finde(new RegExp(muster('technikKarte'), 'g'), ab), finde(new RegExp(muster('technikFrage'), 'gm'), ab)].filter(Boolean).map(x => x.index);
+  const e = ende.length ? Math.min(...ende) : -1;
+  const technik = (e >= 0 ? ab.slice(0, e) : ab).trim();
+  if (!technik) return null;
+  const karten = [...t.matchAll(/\[\[(?:frage|zahlung):[^\]\n]*\]\]/g)];
+  const grenze = m.index + m[0].length + (e < 0 ? ab.length : e);
+  if (karten[0]?.index < m.index && karten.at(-1)?.index >= m.index) return null;
+  if (karten.some(k => k.index >= m.index && k.index < grenze)) return null;
+  return { vorn: t.slice(0, m.index), technik, rest: e >= 0 ? ab.slice(e).trim() : '' };
+}
+
+test('Technisches wird nur in der Anzeige eingeklappt', () => {
+  const lang = '**Fertig: Der Bericht liegt bereit.**\n\nKurz erklärt.\n\n**Technisch**\nNr. 301, 182 Tests\n[[datei:Projekte/b.pdf]]\nZweite Zeile\n\n**Testen**\nBericht ansehen.';
+  const t = technikTeile(lang);
+  assert.match(t.vorn, /Fertig/);
+  assert.match(t.technik, /Nr\. 301[\s\S]*\[\[datei:[\s\S]*Zweite Zeile/);
+  assert.match(t.rest, /^\*\*Testen\*\*/);
+  assert.equal(technikTeile('**Fertig.** Alles gut.'), null, 'kurze Antwort ohne Einklappen');
+  assert.equal(technikTeile('**Technisch**\n\n**Testen**\nx'), null, 'leerer Abschnitt');
+  const nurTechnik = technikTeile('Technische Einzelheiten:\nBefehl abc');
+  assert.equal(nurTechnik.vorn.trim(), ''); assert.equal(nurTechnik.technik, 'Befehl abc');
+  const frage = technikTeile('Text\n## Technisch\nDatei x\n[[frage:Weiter?|Ja|Nein]]');
+  assert.equal(frage.technik, 'Datei x'); assert.match(frage.rest, /^\[\[frage:Weiter\?\|Ja\|Nein\]\]$/);
+  for (const k of ['**Testen.**', '**Nichts zu tun.**', '**Selbst machen.**']) assert.equal(technikTeile('**Technisch**\nx\n' + k + '\nEnde').rest, k + '\nEnde', k);
+  assert.equal(technikTeile('Der Technisch begabte Mensch'), null, 'nur eigene Zeile');
+  assert.equal(technikTeile('**Technisch**\nBefehl\nTesten wir das morgen.\nNoch Technik').rest, '', 'Fließtext mit „Testen“ beendet den Abschnitt nicht');
+  assert.match(technikTeile('**Technisch**\nBefehl\nTesten: Bericht ansehen.').rest, /^Testen:/);
+});
+
+test('Fragen vor „Technisch“ und Codezäune lassen die Antwort ungeteilt', () => {
+  const zwei = 'Text\n[[frage:A?|Ja|Nein]]\n\n**Technisch**\nBefehl\n[[frage:B?|Ja|Nein]]';
+  assert.equal(technikTeile(zwei), null, 'sonst zwei Fragekarten mit Index 0');
+  assert.ok(technikTeile('Beispiel:\n```\n[[frage:A?|Ja|Nein]]\n```\n**Technisch**\nx'), 'Beispielkarte im Codezaun verhindert nichts');
+  assert.equal(technikTeile('Text\n[[zahlung:Miete|50]]\n**Technisch**\nx'), null);
+  assert.equal(technikTeile('Code:\n```\nTechnisch\nx\n```\nEnde'), null, 'Technisch nur im Codezaun');
+  const mitCode = technikTeile('Kurz.\n**Technisch**\n```sh\nTesten\n## Technisch\nls\n```\nDanach\n**Testen**\ny');
+  assert.match(mitCode.technik, /^```sh[\s\S]*Testen[\s\S]*## Technisch[\s\S]*```\s+Danach$/, 'Codezaun ganz im Abschnitt, nichts darin zerteilt');
+  assert.equal(mitCode.rest, '**Testen**\ny');
+  const vier = technikTeile('**Technisch**\n````md\n```\nx\n```\n````\n[[frage:A?|Ja|Nein]]');
+  assert.equal(vier.technik, '````md\n```\nx\n```\n````', 'Vier-Backtick-Zaun mit eingebettetem Dreier-Zaun');
+  assert.equal(vier.rest, '[[frage:A?|Ja|Nein]]', 'Frage bleibt sichtbar');
+  assert.equal(technikTeile('```\n**Technisch**\nx\n```'), null, 'unabgeschlossener/umschließender Zaun');
+  assert.equal(technikTeile('```sh\nTechnisch\nls'), null, 'offener Zaun bis Ende');
+  assert.ok(technikTeile('Text\n**Technisch**\nx\n[[frage:A?|Ja|Nein]]').rest.startsWith('[[frage:'), 'eine Frage nach dem Abschnitt bleibt');
+  const quelle = swift.slice(swift.indexOf('static func technikTeile'), swift.indexOf('static func istMedium'));
+  assert.match(quelle, /ausserhalbZaun\(technikZeile, in: t\)/);
+  assert.match(quelle, /ausserhalbZaun\(\$0, in: ab as String\)/);
+  assert.doesNotMatch(quelle, /contains\("```"\)/);
+  assert.match(quelle, /ausserhalbZaun\(technikKarte, in: ns\.substring\(to: m\.location\)\) != nil \{ return nil \}/);
+});
+
+test('Neue Antwortanzeige: Original für Kopieren/Vorlesen, Aktionen erhalten, kein Anbietername', () => {
+  const antwort = swift.slice(swift.indexOf('private func hubaiAntwort'), swift.indexOf('/// Unter jeder Antwort'));
+  assert.match(antwort, /if umgebung\.neu, let t = ChatText\.technikTeile\(text\)[\s\S]*TechnikEinklapper[\s\S]*\} else \{\s+AntwortInhalt\(text: text/);
+  assert.equal(antwort.match(/antwort: naechsteDu\(i\)/g).length, 4, 'Fragen bleiben in allen Teilen beantwortbar');
+  assert.match(antwort, /aktionsZeile\(n, letzte: letzte\)/);
+  const zeile = swift.slice(swift.indexOf('private func aktionsZeile'), swift.indexOf('private func bewerten'));
+  assert.match(zeile, /let zeigeModell = !umgebung\.neu && n\.ki != nil/);
+  assert.equal(zeile.match(/if zeigeModell \{/g).length, 3);
+  assert.doesNotMatch(zeile, /if let ki = n\.ki/);
+  assert.match(zeile, /UIPasteboard\.general\.string = ChatParser\.klartext\(n\.text\)/);
+  assert.match(zeile, /vorleser\.lesen\(n\.text, id: n\.id\)/);
+  assert.match(zeile, /umgebung\.teilenText\(ChatParser\.klartext\(n\.text\)\)/);
+  assert.match(swift, /private static let kiNamen[\s\S]*ForEach\(Self\.kiNamen/, 'Modellwahl bleibt erreichbar');
+});
+
+test('Einklapper ist VoiceOver-tauglich und skaliert mit der Schrift', () => {
+  const k = swift.slice(swift.indexOf('struct TechnikEinklapper'), swift.indexOf('/// Was der Chat-Bildschirm'));
+  assert.match(k, /accessibilityValue\(offen \? "aufgeklappt" : "eingeklappt"\)/);
+  assert.match(k, /minHeight: 44/);
+  assert.match(k, /\.font\(\.subheadline\)/);
+  assert.match(k, /stil\.leise/);
+  assert.doesNotMatch(k, /fixedSize|lineLimit/);
+  assert.match(k, /@State private var offen = false/);
+});
+
+test('Codebeispiele mit Tilden und Rückfragen bleiben als Ganzes lesbar', () => {
+  for (const z of ['~~~','~~~~','```','````']) {
+    assert.equal(technikTeile(z+'md\nTechnisch\nx\n'+z+'\nAntwort.'), null);
+    const code = z+'js\nTesten\nif (ok) { /* Weiter? */ }\nWeiter?\n'+z;
+    const teile = technikTeile('Kurz.\nTechnisch\n'+code+'\nSoll ich das jetzt umsetzen?');
+    assert.equal(teile.technik,code);
+    assert.equal(teile.rest,'Soll ich das jetzt umsetzen?');
+  }
+  assert.equal(technikTeile('Text\nTechnisch\nBefehl\n**Soll ich fortfahren?**\nDanach.' ).rest, '**Soll ich fortfahren?**\nDanach.');
+  assert.equal(technikTeile('Technisch\nWeiter?'), null);
+  const beispiel = '~~~md\n[[frage:A?|Ja|Nein]]\n~~~';
+  assert.equal(technikTeile(beispiel+'\nTechnisch\nx\n[[frage:B?|Ja|Nein]]'), null);
+  assert.equal(technikTeile('Technisch\n'+beispiel+'\n[[frage:B?|Ja|Nein]]'), null);
+  assert.match(swift,/ChatParser\.karten\.matches\(in: t,/);
+});

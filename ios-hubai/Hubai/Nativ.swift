@@ -2909,6 +2909,7 @@ extension View {
     /// Antwort links in dezenter Fläche des gewählten Stils (fl2 mit feinem Rand), rechts Luft wie bei iOS.
     func antwortBlase(_ stil: ChatStil) -> some View {
         self
+            .environment(\.antwortUmbruch, true)
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .background(ChatBlasenForm(kleineEcke: .bottomLeft).fill(stil.fl2))

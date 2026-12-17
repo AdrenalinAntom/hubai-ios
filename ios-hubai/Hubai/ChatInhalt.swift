@@ -335,6 +335,17 @@ struct HubaiBild: View {
 
 // MARK: - Antwort zeichnen
 
+private enum AntwortUmbruch: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var antwortUmbruch: Bool {
+        get { self[AntwortUmbruch.self] }
+        set { self[AntwortUmbruch.self] = newValue }
+    }
+}
+
 struct AntwortInhalt: View {
     let text: String
     let stil: ChatStil
@@ -518,7 +529,17 @@ struct TabelleAnsicht: View {
     let zeilen: [[String]]
     let stil: ChatStil
 
+    @Environment(\.antwortUmbruch) private var umbruch
+
     var body: some View {
+        if umbruch {
+            AntwortTabelle(kopf: kopf, zeilen: zeilen, stil: stil)
+        } else {
+            bisher
+        }
+    }
+
+    private var bisher: some View {
         let zahl = kopf.indices.map { i in !zeilen.isEmpty && zeilen.allSatisfy { r in i >= r.count || r[i].isEmpty || r[i].range(of: "^[-+]?[\\d.,]+\\s*(€|%|[A-Za-z/]{0,8})?\\**$", options: .regularExpression) != nil || r[i].range(of: "^\\*\\*[-+]?[\\d.,]+", options: .regularExpression) != nil } }
         ScrollView(.horizontal, showsIndicators: false) {
             Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
@@ -559,6 +580,96 @@ extension TabelleAnsicht {
     }
 }
 
+private struct AntwortTabelle: View {
+    let kopf: [String]
+    let zeilen: [[String]]
+    let stil: ChatStil
+    @Environment(\.dynamicTypeSize) private var schrift
+
+    var body: some View {
+        let spalten = max(kopf.count, zeilen.map(\.count).max() ?? 0)
+        let titel = ueberschriften(spalten)
+        let werte = zeilen.map { $0.map { ChatParser.inline($0) } }
+        Group {
+            if schrift >= .xxLarge {
+                liste(titel, werte)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    raster(titel, werte).fixedSize(horizontal: true, vertical: true)
+                    liste(titel, werte)
+                }
+            }
+        }
+        .tint(stil.akzent)
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(stil.rand, lineWidth: 0.5))
+    }
+
+    private func ueberschriften(_ anzahl: Int) -> [AttributedString] {
+        let namen = kopf.map { ChatParser.inline($0) }
+        let sichtbar = namen.map { String($0.characters).trimmingCharacters(in: .whitespacesAndNewlines) }
+        let nummerieren = Set(sichtbar).count != anzahl || sichtbar.contains("")
+        return (0..<anzahl).map { i in
+            let nummer = AttributedString("Spalte \(i + 1)")
+            guard i < namen.count, !sichtbar[i].isEmpty else { return nummer }
+            return nummerieren ? nummer + AttributedString(" · ") + namen[i] : namen[i]
+        }
+    }
+
+    private func hintergrund(_ j: Int) -> Color {
+        zeilen[j].contains { $0.hasPrefix("**") }
+            ? Color.green.opacity(stil.hell ? 0.10 : 0.09) : .clear
+    }
+
+    private func titelText(_ t: AttributedString) -> some View {
+        Text(t).font(.caption.weight(.semibold)).foregroundColor(stil.leise)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func wertText(_ t: AttributedString) -> some View {
+        Text(t).font(.subheadline).foregroundColor(stil.text)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func raster(_ titel: [AttributedString], _ werte: [[AttributedString]]) -> some View {
+        Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+            GridRow {
+                ForEach(titel.indices, id: \.self) { i in titelText(titel[i]).padding(8) }
+            }
+            ForEach(werte.indices, id: \.self) { j in
+                GridRow {
+                    ForEach(werte[j].indices, id: \.self) { i in
+                        wertText(werte[j][i]).padding(8)
+                    }
+                }
+                .background(hintergrund(j))
+            }
+        }
+    }
+
+    private func liste(_ titel: [AttributedString], _ werte: [[AttributedString]]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if werte.isEmpty {
+                ForEach(titel.indices, id: \.self) { i in titelText(titel[i]).padding(8) }
+            }
+            ForEach(werte.indices, id: \.self) { j in
+                if j > 0 { Divider() }
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(0..<max(kopf.count, werte[j].count), id: \.self) { i in
+                        VStack(alignment: .leading, spacing: 2) {
+                            titelText(titel[i])
+                            if i < werte[j].count { wertText(werte[j][i]) }
+                        }
+                    }
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(hintergrund(j))
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 // MARK: Code
 
 struct CodeAnsicht: View {
@@ -568,26 +679,59 @@ struct CodeAnsicht: View {
     let melden: (String) -> Void
     @State private var kopiert = false
 
-    var body: some View {
+    @Environment(\.antwortUmbruch) private var umbruch
+
+    private func kopieren() {
+        UIPasteboard.general.string = code
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        withAnimation { kopiert = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { withAnimation { kopiert = false } }
+    }
+
+    private var umbrochen: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(sprache.isEmpty ? "Code" : sprache).font(.caption).foregroundColor(stil.leise)
-                Spacer()
-                Button {
-                    UIPasteboard.general.string = code
-                    UINotificationFeedbackGenerator().notificationOccurred(.success)
-                    withAnimation { kopiert = true }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { withAnimation { kopiert = false } }
-                } label: {
-                    Label(kopiert ? "Kopiert" : "Kopieren", systemImage: kopiert ? "checkmark" : "doc.on.doc").font(.caption.weight(.medium)).foregroundColor(kopiert ? .green : stil.leise)
+            HStack(spacing: 8) {
+                Text(verbatim: sprache.isEmpty ? "Code" : sprache)
+                    .font(.caption).foregroundColor(stil.leise)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button(action: kopieren) {
+                    Image(systemName: kopiert ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundColor(kopiert ? .green : stil.akzent)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(kopiert ? "Code kopiert" : "Code kopieren")
             }
-            .padding(.horizontal, 12).padding(.vertical, 7)
+            .padding(.leading, 12).padding(.trailing, 4)
             .background(stil.fl2)
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(code).font(.system(.footnote, design: .monospaced)).foregroundColor(stil.text).textSelection(.enabled)
-                    .padding(12).fixedSize(horizontal: true, vertical: true)
+            Text(verbatim: code).font(.system(.footnote, design: .monospaced))
+                .foregroundColor(stil.text).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(12)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if umbruch {
+                umbrochen
+            } else {
+                HStack {
+                    Text(sprache.isEmpty ? "Code" : sprache).font(.caption).foregroundColor(stil.leise)
+                    Spacer()
+                    Button(action: kopieren) {
+                        Label(kopiert ? "Kopiert" : "Kopieren", systemImage: kopiert ? "checkmark" : "doc.on.doc").font(.caption.weight(.medium)).foregroundColor(kopiert ? .green : stil.leise)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .background(stil.fl2)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(code).font(.system(.footnote, design: .monospaced)).foregroundColor(stil.text).textSelection(.enabled)
+                        .padding(12).fixedSize(horizontal: true, vertical: true)
+                }
             }
         }
         .background(stil.hell ? Color(uiColor: .secondarySystemBackground) : Color.black.opacity(0.35))

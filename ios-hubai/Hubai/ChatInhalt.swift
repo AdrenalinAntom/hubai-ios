@@ -97,8 +97,52 @@ enum ChatParser {
     static func istBild(_ p: String) -> Bool { bildEndung.contains((p as NSString).pathExtension.lowercased()) }
     static func istVideo(_ p: String) -> Bool { videoEndung.contains((p as NSString).pathExtension.lowercased()) }
 
+    // Markdown-Code vor der Suche nach Karten und lokalen Medien abtrennen.
+    // Einfache Pfade in Backticks bleiben die bisherigen Werkzeug-Vorschauen.
+    private static let inlineCode = try! NSRegularExpression(pattern: #"(?<!`)(`+)([^`\r\n]+)\1(?!`)"#)
+    static func codeTeile(_ t: String) -> [(code: Bool, text: String)] {
+        guard t.contains("`") || t.contains("~~~") else { return [(false, t)] }
+        let ns = t as NSString
+        let alle = NSRange(location: 0, length: ns.length)
+        var teile: [(code: Bool, text: String)] = []
+        var pos = 0
+        func einfuegen(_ r: NSRange) {
+            if pos < r.location { teile.append((false, ns.substring(with: NSRange(location: pos, length: r.location - pos)))) }
+            teile.append((true, ns.substring(with: r)))
+            pos = NSMaxRange(r)
+        }
+        let mitKarten = t.contains("[[")
+        func spannen(bis ende: Int) {
+            guard mitKarten, pos < ende else { return }
+            let bereich = NSRange(location: pos, length: ende - pos)
+            for m in inlineCode.matches(in: t, range: bereich) where ns.substring(with: m.range(at: 2)).contains("[[") {
+                einfuegen(m.range)
+            }
+        }
+        for m in ChatText.technikZaun.matches(in: t, range: alle) {
+            spannen(bis: m.range.location)
+            einfuegen(m.range)
+        }
+        spannen(bis: ns.length)
+        if pos < ns.length { teile.append((false, ns.substring(from: pos))) }
+        return teile
+    }
+
+    private static func beispiel(_ t: String) -> ChatBlock {
+        let zeilen = t.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        guard zeilen.count > 1 else { return .absatz(t) }
+        let kopf = zeilen[0].trimmingCharacters(in: .whitespaces)
+        guard let zeichen = kopf.first else { return .absatz(t) }
+        let zaun = kopf.prefix { $0 == zeichen }
+        let sprache = String(kopf.dropFirst(zaun.count)).trimmingCharacters(in: .whitespaces)
+        let ende = (zeilen.last ?? "").trimmingCharacters(in: .whitespaces)
+        let geschlossen = ende.count >= zaun.count && ende.allSatisfy { $0 == zeichen }
+        return .code(sprache, zeilen.dropFirst().dropLast(geschlossen ? 1 : 0).joined(separator: "\n"))
+    }
+
     /// Vorschläge ([[vorschlaege:A|B]]) stehen über der Eingabe, nicht in der Antwort
-    static func vorschlaege(_ t: String) -> [String] {
+    static func vorschlaege(_ roh: String) -> [String] {
+        let t = codeTeile(roh).map { $0.code ? "\n" : $0.text }.joined()
         let ns = t as NSString
         for m in karten.matches(in: t, range: NSRange(location: 0, length: ns.length)) where ns.substring(with: m.range(at: 1)) == "vorschlaege" {
             return ns.substring(with: m.range(at: 2)).split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.prefix(4).map { $0 }
@@ -108,6 +152,12 @@ enum ChatParser {
 
     /// Reiner Text zum Kopieren und Vorlesen (ohne Karten und Markdown-Zeichen)
     static func klartext(_ t: String) -> String {
+        let teile = codeTeile(t)
+        let aus = teile.map { $0.code ? $0.text : prosaKlartext($0.text) }.joined()
+        return teile.contains(where: { $0.code }) ? aus : aus.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func prosaKlartext(_ t: String) -> String {
         let ns = t as NSString
         var s = karten.stringByReplacingMatches(in: t, range: NSRange(location: 0, length: ns.length), withTemplate: "")
         s = s.replacingOccurrences(of: "\\[([^\\]]+)\\]\\([^)]+\\)", with: "$1", options: .regularExpression)
@@ -118,17 +168,29 @@ enum ChatParser {
         for z in ["**", "__", "`"] { s = s.replacingOccurrences(of: z, with: "") }
         s = s.replacingOccurrences(of: "|", with: " ")
         s = s.replacingOccurrences(of: "\\n{3,}", with: "\n\n", options: .regularExpression)
-        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return s
     }
 
     static func bloecke(_ roh: String, live: Bool = false) -> [ChatBlock] {
+        var aus: [ChatBlock] = []
+        var frageNr = 0
+        for teil in codeTeile(roh) {
+            if teil.code {
+                aus.append(beispiel(teil.text))
+            } else {
+                aus += kartenBloecke(teil.text, live: live, frageNr: &frageNr)
+            }
+        }
+        return aus
+    }
+
+    private static func kartenBloecke(_ roh: String, live: Bool, frageNr: inout Int) -> [ChatBlock] {
         var t = roh
         // Während Hubai schreibt: halbe Karte am Ende noch nicht zeigen
         if live, let r = t.range(of: "\\[\\[[^\\]]*$", options: .regularExpression) { t.removeSubrange(r) }
         let ns = t as NSString
         var aus: [ChatBlock] = []
         var pos = 0
-        var frageNr = 0
         func bilderDazu(_ p: String) {
             if case .bilder(let l)? = aus.last { aus[aus.count - 1] = .bilder(l + [p]) } else { aus.append(.bilder([p])) }
         }

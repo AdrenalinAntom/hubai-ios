@@ -922,12 +922,30 @@ enum ChatText {
         }
         return (zeilen.joined(separator: "\n"), bilder)
     }
+    // Nur Freitext wird zur Galerie. Auch ein zweites Vorkommen desselben
+    // Dateinamens in einem Codebeispiel bleibt vollständig erhalten.
+    static func antwortMedien(_ t: String, neu: Bool) -> (String, [String]) {
+        let teile = ChatParser.codeTeile(t)
+        var bilder: [String] = []
+        let texte = teile.map { teil -> String in
+            guard !teil.code, neu else { return teil.text }
+            let (text, pfade) = mitBildern(teil.text, karten: false)
+            for p in pfade where !bilder.contains(p) { bilder.append(p) }
+            return text
+        }
+        let prosa = teile.indices.map { teile[$0].code ? "\n" : texte[$0] }.joined()
+        let extra = bilder + medien(prosa).filter { !bilder.contains($0) }
+        guard !extra.isEmpty else { return (t, []) }
+        let text = teile.indices.map { teile[$0].code ? texte[$0] : ohnePfade(texte[$0], extra) }.joined()
+        return (text, extra)
+    }
+
     // Technisches einklappen (Antonius 16.12., wie Web #299): ab einer eigenen Zeile „Technisch“ bis zu Testen / Selbst machen / Nichts zu tun oder der nächsten Frage.
     static let technikZeile = try! NSRegularExpression(pattern: "^[ \\t]*(?:#{1,4}[ \\t]*)?(?:\\*\\*)?Technisch(?:e (?:Einzelheiten|Details))?(?:\\*\\*)?[ \\t]*:?(?:\\*\\*)?[ \\t]*$", options: [.caseInsensitive, .anchorsMatchLines])
     static let technikEnde = try! NSRegularExpression(pattern: "^[ \\t]*(?:#{1,4}[ \\t]*)?(?:\\*\\*)?(?:Testen|Selbst machen|Nichts zu tun)(?=\\.?\\*\\*|[ \\t]*:|[ \\t]*\\.?[ \\t]*$)", options: [.caseInsensitive, .anchorsMatchLines])
     static let technikFrage = try! NSRegularExpression(pattern: "^[^\\r\\n]*\\?[ *_)\\t]*$", options: [.anchorsMatchLines])
     static let technikKarte = try! NSRegularExpression(pattern: "\\[\\[(?:frage|zahlung|vorschlaege|angebot|kauf):", options: [])
-    static let technikZaun = try! NSRegularExpression(pattern: "^[ \\t]*(?:(`{3,})[^\\n]*\\n.*?(?:^[ \\t]*\\1`*[ \\t]*$|\\z)|(~{3,})[^\\n]*\\n.*?(?:^[ \\t]*\\2~*[ \\t]*$|\\z))", options: [.anchorsMatchLines, .dotMatchesLineSeparators])
+    static let technikZaun = try! NSRegularExpression(pattern: "^[ \\t]*(?:(`{3,})[^`\\n]*\\n.*?(?:^[ \\t]*\\1`*[ \\t]*$|\\z)|(~{3,})[^\\n]*\\n.*?(?:^[ \\t]*\\2~*[ \\t]*$|\\z))", options: [.anchorsMatchLines, .dotMatchesLineSeparators])
     /// Erste Fundstelle außerhalb von Codezäunen (Codeblöcke und Überschriften darin werden nie zerteilt)
     private static func ausserhalbZaun(_ re: NSRegularExpression, in t: String) -> NSRange? {
         let alle = NSRange(location: 0, length: (t as NSString).length)
@@ -945,7 +963,7 @@ enum ChatText {
         let ende = [technikEnde, technikKarte, technikFrage].compactMap { ausserhalbZaun($0, in: ab as String)?.location }.min()
         let technik = (ende.map { ab.substring(to: $0) } ?? (ab as String)).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !technik.isEmpty else { return nil }
-        // Auch Kartenbeispiele im Code zählen im bisherigen ChatParser mit. Die Nummerierung
+        // Auch bei unvollständigen Karten vorsichtshalber nicht aufteilen. Die Nummerierung
         // darf nie in zwei Antwortansichten mit derselben Nachrichten-ID neu beginnen.
         if t.contains("[[") {
             let karten = ChatParser.karten.matches(in: t, range: NSRange(location: 0, length: ns.length))
@@ -1729,9 +1747,7 @@ struct ChatAnsicht: View {
     }
 
     private func hubaiAntwort(_ n: ChatNachricht, _ i: Int) -> some View {
-        let roh = umgebung.neu ? ChatText.mitBildern(n.text, karten: false) : (n.text, [String]())
-        let extra = roh.1 + ChatText.medien(roh.0).filter { !roh.1.contains($0) }
-        let text = extra.isEmpty ? roh.0 : ChatText.ohnePfade(roh.0, extra)
+        let (text, extra) = ChatText.antwortMedien(n.text, neu: umgebung.neu)
         let letzte = i == m.nachrichten.count - 1
         return VStack(alignment: .leading, spacing: 10) {
             if !n.schritte.isEmpty { FertigSchritte(schritte: n.schritte, dauer: n.dauer, akzent: akzent) }

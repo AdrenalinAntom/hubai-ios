@@ -1385,8 +1385,11 @@ struct ChatAnsicht: View {
     @ViewBuilder private var liveTeil: some View {
         VStack(alignment: .leading, spacing: 10) {
             LiveSchritte(schritte: m.schritte, akzent: akzent, start: m.laufStart, kompakt: !m.entwurf.isEmpty, sendet: m.sendet && !m.laeuft, ruhig: umgebung.neu)
-            if umgebung.neu && !m.entwurf.isEmpty {
-                AntwortInhalt(text: m.entwurf, stil: stil, aktionen: aktionen, live: true)
+            if umgebung.neu {
+                // nur Leerraum (Leerzeichen, Zeilenumbrüche, CRLF) → keine leere Blase, aber auch nicht der alte Zweig
+                if !m.entwurf.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    AntwortInhalt(text: m.entwurf, stil: stil, aktionen: aktionen, live: true).antwortBlase(stil)
+                }
             } else if !m.entwurf.isEmpty { LiveAntwort(text: m.entwurf, stil: stil, aktionen: aktionen) }
         }
     }
@@ -1450,7 +1453,7 @@ struct ChatAnsicht: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
-                .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(akzent))
+                .background(umgebung.neu ? AnyShape(ChatBlasenForm(kleineEcke: .bottomRight)).fill(akzent) : AnyShape(RoundedRectangle(cornerRadius: 20, style: .continuous)).fill(akzent))
                 .contextMenu {
                     Button { UIPasteboard.general.string = text; m.melden("Kopiert") } label: { Label("Kopieren", systemImage: "doc.on.doc") }
                     Button { eingabe = text; fokus = true } label: { Label("Bearbeiten", systemImage: "pencil") }
@@ -1469,12 +1472,13 @@ struct ChatAnsicht: View {
         let letzte = i == m.nachrichten.count - 1
         return VStack(alignment: .leading, spacing: 10) {
             if !n.schritte.isEmpty { FertigSchritte(schritte: n.schritte, dauer: n.dauer, akzent: akzent) }
-            if umgebung.neu, let t = ChatText.technikTeile(text) {
-                if !t.vorn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { AntwortInhalt(text: t.vorn, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id) }
-                TechnikEinklapper(stil: stil) { AntwortInhalt(text: t.technik, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id + "-technik") }
-                if !t.rest.isEmpty { AntwortInhalt(text: t.rest, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id) }
+            if umgebung.neu {
+                // Neues Aussehen: Antworttext in eigener, dezenter Fläche; reine Medien/Leertext bekommen keine leere Blase
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    antwortKern(text, n, i).antwortBlase(stil)
+                }
             } else {
-                AntwortInhalt(text: text, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id)
+                antwortKern(text, n, i)
             }
             if !extra.isEmpty { BilderAnsicht(pfade: extra, stil: stil, aktionen: aktionen) }
             if n.gestoppt { Text("Gestoppt").font(.caption).foregroundColor(stil.leise) }
@@ -1482,6 +1486,19 @@ struct ChatAnsicht: View {
             if umgebung.neu { aktionsZeileNeu(n, letzte: letzte) } else { aktionsZeile(n, letzte: letzte) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Alle Teile (auch „Technisch“) in EINEM Container, damit die Blase genau eine Fläche ist.
+    private func antwortKern(_ text: String, _ n: ChatNachricht, _ i: Int) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if umgebung.neu, let t = ChatText.technikTeile(text) {
+                if !t.vorn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { AntwortInhalt(text: t.vorn, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id) }
+                TechnikEinklapper(stil: stil) { AntwortInhalt(text: t.technik, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id + "-technik") }
+                if !t.rest.isEmpty { AntwortInhalt(text: t.rest, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id) }
+            } else {
+                AntwortInhalt(text: text, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id)
+            }
+        }
     }
 
     /// Unter jeder Antwort (H5): Kopieren, Vorlesen, Teilen, Nochmal, Daumen
@@ -2529,5 +2546,48 @@ private final class KugelKreis: NSObject, UIViewControllerAnimatedTransitioning 
         flaeche.layer.mask = maske
         maske.add(animation, forKey: "kugel")
         CATransaction.commit()
+    }
+}
+
+// MARK: - Chatblasen im neuen Aussehen (0a7be0f582, 3B.1/3B.5, VI7/VI40)
+
+/// Weich runde Blase (Radius 20), nur die Ecke auf der Sprecherseite unten ist klein (6). Reine Form, keine Messung.
+struct ChatBlasenForm: Shape {
+    var kleineEcke: UIRectCorner
+    /// Radien höchstens halbe kleinere Abmessung (sehr kurze Nachricht, z. B. 32×39 pt): Ecken überschneiden sich nie.
+    static func radien(_ breite: CGFloat, _ hoehe: CGFloat) -> (gross: CGFloat, klein: CGFloat) {
+        let g = max(0, min(20, min(breite, hoehe) / 2))
+        let k = min(6, g)
+        return (g, k)
+    }
+    func path(in rect: CGRect) -> Path {
+        let (gross, klein) = Self.radien(rect.width, rect.height)
+        let tl = gross, tr = gross
+        let bl = kleineEcke.contains(.bottomLeft) ? klein : gross
+        let br = kleineEcke.contains(.bottomRight) ? klein : gross
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX + tl, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX - tr, y: rect.minY))
+        p.addArc(center: CGPoint(x: rect.maxX - tr, y: rect.minY + tr), radius: tr, startAngle: .degrees(-90), endAngle: .degrees(0), clockwise: false)
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - br))
+        p.addArc(center: CGPoint(x: rect.maxX - br, y: rect.maxY - br), radius: br, startAngle: .degrees(0), endAngle: .degrees(90), clockwise: false)
+        p.addLine(to: CGPoint(x: rect.minX + bl, y: rect.maxY))
+        p.addArc(center: CGPoint(x: rect.minX + bl, y: rect.maxY - bl), radius: bl, startAngle: .degrees(90), endAngle: .degrees(180), clockwise: false)
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.minY + tl))
+        p.addArc(center: CGPoint(x: rect.minX + tl, y: rect.minY + tl), radius: tl, startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false)
+        p.closeSubpath()
+        return p
+    }
+}
+
+extension View {
+    /// Antwort links in dezenter Fläche des gewählten Stils (fl2 mit feinem Rand), rechts Luft wie bei iOS.
+    func antwortBlase(_ stil: ChatStil) -> some View {
+        self
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(ChatBlasenForm(kleineEcke: .bottomLeft).fill(stil.fl2))
+            .overlay(ChatBlasenForm(kleineEcke: .bottomLeft).stroke(stil.rand, lineWidth: 0.5))
+            .padding(.trailing, 24)
     }
 }

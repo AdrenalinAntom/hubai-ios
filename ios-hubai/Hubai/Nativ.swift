@@ -860,13 +860,45 @@ enum ChatText {
         return Array(l.prefix(9))
     }
 
-    static let pfadMuster = try! NSRegularExpression(pattern: "`[^`\\n]+\\.(?:png|jpe?g|gif|webp|heic|mp4|mov|m4v)`", options: [.caseInsensitive])
-    /// Deine Nachricht ohne Foto-Pfade (Antonius 03.12.: „Den Link will ich dazu gar nicht sehen“)
-    static func duText(_ t: String) -> String {
-        let ns = t as NSString
-        var s = pfadMuster.stringByReplacingMatches(in: t, range: NSRange(location: 0, length: ns.length), withTemplate: "")
-        if let r = s.range(of: "^\\s*habe ich dir geschickt\\.?", options: [.regularExpression, .caseInsensitive]) { s.removeSubrange(r) }
-        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    // Nur der alte, eindeutige Versandvorspann ist Metadaten.
+    // Backticks oder Bildpfade mitten in einer Nachricht gehören zum Original.
+    static let alterVersand = try! NSRegularExpression(
+        pattern: #"^(?:`[^`\r\n]{1,300}`[ \t]*){1,10}habe ich dir geschickt\.(?=[ \t\r\n]|$) ?"#,
+        options: [.caseInsensitive]
+    )
+
+    static func eigeneNachricht(_ text: String) -> (String, [String]) {
+        func lokal(_ p: String) -> Bool {
+            !p.isEmpty && !p.contains(":") && !p.contains("\\") && !p.contains("`") &&
+                p.rangeOfCharacter(from: .controlCharacters) == nil &&
+                !p.components(separatedBy: "/").contains(where: { $0.isEmpty || $0 == "." || $0 == ".." })
+        }
+        let ns = text as NSString
+        if text.hasPrefix("`"), let m = alterVersand.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) {
+            let teile = ns.substring(with: m.range).components(separatedBy: "`")
+            var pfade: [String] = []
+            for i in stride(from: 1, to: teile.count, by: 2) {
+                let p = teile[i]
+                guard lokal(p), istMedium(p) else { return (text, []) }
+                if !pfade.contains(p) { pfade.append(p) }
+            }
+            return (ns.substring(from: NSMaxRange(m.range)), pfade)
+        }
+        // Alte reine Foto-Nachrichten. Kein zeilenweises Filtern von Code oder Prosa.
+        guard text.hasPrefix("Eingang/") || text.hasPrefix("[[bild:") || text.hasPrefix("[[datei:") else {
+            return (text, [])
+        }
+        var bilder: [String] = []
+        for zeile in text.components(separatedBy: "\n") {
+            var p = zeile
+            if (p.hasPrefix("[[bild:") || p.hasPrefix("[[datei:")) && p.hasSuffix("]]") {
+                p = String(p.dropFirst(p.hasPrefix("[[bild:") ? 7 : 8).dropLast(2))
+                guard !p.contains("[["), !p.contains("]]") else { return (text, []) }
+            } else if !p.hasPrefix("Eingang/") { return (text, []) }
+            guard lokal(p), ChatParser.istBild(p), bilder.count < 10 else { return (text, []) }
+            if !bilder.contains(p) { bilder.append(p) }
+        }
+        return ("", bilder)
     }
     /// Hubais Text ohne Pfade, die unten als Bild gezeigt werden
     static func ohnePfade(_ t: String, _ pfade: [String]) -> String {
@@ -1634,8 +1666,8 @@ struct ChatAnsicht: View {
 
     private func duBlase(_ n: ChatNachricht) -> some View {
         let chat = m.id
-        let inhalt = umgebung.neu ? ChatText.mitBildern(n.text) : (n.text, [String]())
-        let text = ChatText.duText(inhalt.0)
+        let inhalt = n.anhaenge.isEmpty ? ChatText.eigeneNachricht(n.text) : (n.text, [String]())
+        let text = inhalt.0
         let bilder = n.anhaenge.filter(ChatText.istMedium) + inhalt.1.filter { !n.anhaenge.contains($0) }
         let andere = n.anhaenge.filter { !ChatText.istMedium($0) }
         return VStack(alignment: .trailing, spacing: 6) {
@@ -1656,7 +1688,19 @@ struct ChatAnsicht: View {
             if !text.isEmpty || n.sprache {
                 VStack(alignment: .leading, spacing: 3) {
                     if n.sprache { Label("Sprachnachricht", systemImage: "mic.fill").font(.caption2.weight(.semibold)).foregroundColor(.white.opacity(0.85)) }
-                    if !text.isEmpty { Text(ChatParser.inline(text)).font(schrift.text(stil)).foregroundColor(.white).tint(.white) }
+                    if !text.isEmpty {
+                        // Codezaun, eingerückte Zeile oder Inline-Code: auch Links im Original zeigen.
+                        let codeMuster = #"(?m)^ {0,3}(?:```|~~~)|^(?: {4}| {0,3}\t)[ \t]*\S|`[^`]+`"#
+                        if umgebung.neu && text.range(of: codeMuster, options: .regularExpression) != nil {
+                            Text(verbatim: text)
+                                .font(schrift.text(stil).monospaced())
+                                .foregroundColor(.white)
+                                .lineLimit(nil)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Text(ChatParser.inline(text)).font(schrift.text(stil)).foregroundColor(.white).tint(.white)
+                        }
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)

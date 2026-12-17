@@ -565,6 +565,14 @@ final class ChatModell: ObservableObject {
     @Published var sendet = false
     @Published var laedtHoch = false
     @Published var ki = "auto"                  // auto | claude | chatgpt | gemini
+    @Published private(set) var kiWechselt = false
+    @Published private(set) var kiUnklar = false
+    var kiSperrhinweis: String? {
+        if kiWechselt { return "Die KI wird gerade gewechselt." }
+        if kiUnklar { return "KI-Wechsel unbestätigt. Bitte die KI erneut auswählen." }
+        if !geladen { return "Bitte warten, bis der Chat geladen ist." }
+        return nil
+    }
     @Published var angeheftet = false
     @Published var hinweis: String?
     @Published var geladen = false
@@ -599,6 +607,8 @@ final class ChatModell: ObservableObject {
         gesperrt = true
         generation += 1
         stopp()
+        kiWechselt = false
+        kiUnklar = false
     }
 
     /// Anderen Chat zeigen (Seitenleiste) oder neuen anfangen
@@ -606,6 +616,8 @@ final class ChatModell: ObservableObject {
         guard !gesperrt else { return }
         generation += 1
         sendet = false
+        kiWechselt = false
+        kiUnklar = false
         laufStart = nil
         hinweis = nil
         projekt = nil
@@ -651,7 +663,7 @@ final class ChatModell: ObservableObject {
                 laeuft = l
             }
             if let t = j["titel"] as? String, !t.isEmpty, t != titel { titel = t }
-            if let k = j["ki"] as? String, !k.isEmpty, k != ki { ki = k }
+            if !kiWechselt, let k = j["ki"] as? String, !k.isEmpty, k != ki { ki = k }
             let an = j["angeheftet"] != nil && !(j["angeheftet"] is NSNull)
             if an != angeheftet { angeheftet = an }
             fehler = nil
@@ -666,6 +678,7 @@ final class ChatModell: ObservableObject {
     func senden(_ text: String, anhaenge: [String] = [], sprache: Bool = false, gespraech: Bool = false) async -> Bool {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : text
         guard !gesperrt, !t.isEmpty || !anhaenge.isEmpty, !sendet else { return false }
+        if let grund = kiSperrhinweis { melden(grund); return false }
         sendet = true
         var gen = generation
         defer { if gen == generation { sendet = false } }
@@ -721,6 +734,7 @@ final class ChatModell: ObservableObject {
 
     func erneut(_ n: ChatNachricht, mit anbieter: String? = nil) async {
         guard !gesperrt, !sendet, !laeuft, n.wer == "fehler", nachrichten.last(where: { $0.wer != "system" }) == n else { return }
+        if let grund = kiSperrhinweis { melden(grund); return }
         var daten = ["id": id]
         if let karte = n.abo {
             guard let k = anbieter, karte.auswahl.contains(k) else { return }
@@ -744,11 +758,35 @@ final class ChatModell: ObservableObject {
     }
 
     func kiSetzen(_ k: String) async {
-        guard !gesperrt else { return }
-        ki = k
-        UISelectionFeedbackGenerator().selectionChanged()
-        if istNeu { UserDefaults.standard.set(k, forKey: "hubaiKi"); return }
-        _ = try? await HubaiAPI.post("chat-ki", ["id": id, "ki": k])
+        guard !gesperrt, !sendet, !kiWechselt, geladen else { return }
+        if istNeu {
+            ki = k
+            UserDefaults.standard.set(k, forKey: "hubaiKi")
+            UISelectionFeedbackGenerator().selectionChanged()
+            return
+        }
+        let gen = generation
+        kiWechselt = true
+        // Vor oder während der Auswahl begonnene Abfragen kennen noch den alten Stand.
+        abruf += 1
+        defer {
+            if gen == generation {
+                abruf += 1
+                kiWechselt = false
+            }
+        }
+        do {
+            let j = try await HubaiAPI.post("chat-ki", ["id": id, "ki": k])
+            guard gen == generation else { return }
+            guard (j["ki"] as? String) == k, j["fehler"] == nil else { throw URLError(.badServerResponse) }
+            ki = k
+            kiUnklar = false
+            UISelectionFeedbackGenerator().selectionChanged()
+        } catch {
+            guard gen == generation else { return }
+            kiUnklar = true
+            melden("KI-Wechsel unbestätigt. Bitte die KI erneut auswählen.")
+        }
     }
     func umbenennen(_ t: String) async {
         let gen = generation
@@ -1199,36 +1237,37 @@ struct ChatAnsicht: View {
 
     // MARK: Kopf (H2): Chats, Titel mit KI-Wahl, neuer Chat
     private static let kiNamen: [(String, String, String)] = [("auto", "Automatisch", "sparkles"), ("claude", "Claude", "asterisk"), ("chatgpt", "ChatGPT", "circle.hexagongrid"), ("gemini", "Gemini", "diamond")]
-    private var kiName: String { Self.kiNamen.first { $0.0 == m.ki }?.1 ?? "Automatisch" }
+    private var kiName: String {
+        if m.kiWechselt { return "Wechsel …" }
+        if m.kiUnklar { return "KI wählen" }
+        if !m.geladen { return "Lädt …" }
+        return Self.kiNamen.first { $0.0 == m.ki }?.1 ?? "Automatisch"
+    }
 
     private var kopf: some View {
-        HStack(spacing: 10) {
-            if umgebung.neu {
-                Button {
-                    if entwurfAktiv { verlassen = true } else { umgebung.schliessen() }
-                } label: {
-                    Label("Zurück", systemImage: "chevron.left").labelStyle(.iconOnly)
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
-                }.tint(akzent)
+        let chats = rundKnopf(umgebung.neu ? "bubble.left.and.bubble.right" : "line.3.horizontal", "Alle Chats") { fokus = false; withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = true } }
+            .disabled(wechselGesperrt)
+        let neu = rundKnopf("square.and.pencil", "Neuer Chat") { Vorleser.shared.stopp(); withAnimation(.easeOut(duration: 0.2)) { m.wechseln("neu") }; fokus = true }
+            .disabled(wechselGesperrt)
+        let menue = Menu {
+            Section("KI") {
+                ForEach(Self.kiNamen, id: \.0) { k in
+                    Button { Task { await m.kiSetzen(k.0) } } label: { Label(k.1, systemImage: m.geladen && !m.kiWechselt && !m.kiUnklar && m.ki == k.0 ? "checkmark" : k.2) }
+                        .disabled(!m.geladen || m.kiWechselt || m.sendet)
+                }
             }
-            rundKnopf(umgebung.neu ? "bubble.left.and.bubble.right" : "line.3.horizontal", "Alle Chats") { fokus = false; withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = true } }
-                .disabled(wechselGesperrt)
-            Spacer(minLength: 0)
-            Menu {
-                Section("KI") {
-                    ForEach(Self.kiNamen, id: \.0) { k in
-                        Button { Task { await m.kiSetzen(k.0) } } label: { Label(k.1, systemImage: m.ki == k.0 ? "checkmark" : k.2) }
-                    }
+            if !m.istNeu {
+                Section {
+                    Button { neuerName = m.titel; umbenennenAuf = true } label: { Label("Umbenennen", systemImage: "pencil") }
+                    Button { Task { await m.anheften() } } label: { Label(m.angeheftet ? "Nicht mehr anheften" : "Anheften", systemImage: m.angeheftet ? "pin.slash" : "pin") }
+                    Button { umgebung.teilenText(m.alsText) } label: { Label("Chat teilen", systemImage: "square.and.arrow.up") }
+                    Button(role: .destructive) { loeschenFrage = true } label: { Label("Löschen", systemImage: "trash") }
                 }
-                if !m.istNeu {
-                    Section {
-                        Button { neuerName = m.titel; umbenennenAuf = true } label: { Label("Umbenennen", systemImage: "pencil") }
-                        Button { Task { await m.anheften() } } label: { Label(m.angeheftet ? "Nicht mehr anheften" : "Anheften", systemImage: m.angeheftet ? "pin.slash" : "pin") }
-                        Button { umgebung.teilenText(m.alsText) } label: { Label("Chat teilen", systemImage: "square.and.arrow.up") }
-                        Button(role: .destructive) { loeschenFrage = true } label: { Label("Löschen", systemImage: "trash") }
-                    }
-                }
-            } label: {
+            }
+        } label: {
+            if umgebung.neu {
+                kopfAuswahl
+            } else {
                 HStack(spacing: 7) {
                     if let projekt = m.projekt {
                         ProjektIcon(info: projekt)
@@ -1246,14 +1285,77 @@ struct ChatAnsicht: View {
                 .overlay(Capsule().stroke(stil.rand, lineWidth: 0.5))
                 .frame(maxWidth: 240)
             }
-            Spacer(minLength: 0)
-            rundKnopf("square.and.pencil", "Neuer Chat") { Vorleser.shared.stopp(); withAnimation(.easeOut(duration: 0.2)) { m.wechseln("neu") }; fokus = true }
-                .disabled(wechselGesperrt)
+        }
+
+        return Group {
+            if umgebung.neu {
+                let links = HStack(spacing: 8) {
+                    Button {
+                        if entwurfAktiv { verlassen = true } else { umgebung.schliessen() }
+                    } label: {
+                        Label("Zurück", systemImage: "chevron.left").labelStyle(.iconOnly)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }.tint(akzent)
+                    chats
+                }
+                // Erst symmetrisch, dann die freie Breite rechts nutzen.
+                // Nur die letzte Variante darf die Beschriftung umbrechen.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        links
+                        menue.fixedSize(horizontal: true, vertical: false).frame(maxWidth: .infinity)
+                        neu.frame(width: 96, alignment: .trailing)
+                    }
+                    HStack(spacing: 8) {
+                        links
+                        menue.fixedSize(horizontal: true, vertical: false).frame(maxWidth: .infinity)
+                        neu
+                    }
+                    VStack(spacing: 4) {
+                        HStack(spacing: 8) {
+                            links
+                            Spacer(minLength: 0)
+                            neu
+                        }
+                        menue
+                    }
+                }
+            } else {
+                HStack(spacing: 10) {
+                    chats
+                    Spacer(minLength: 0)
+                    menue
+                    Spacer(minLength: 0)
+                    neu
+                }
+            }
         }
         .padding(.horizontal, 14)
         .padding(.top, 12)
         .padding(.bottom, 6)
         .background(stil.bg)
+    }
+
+    private var kopfAuswahl: some View {
+        let name = m.projekt?.name ?? "Hubai"
+        return HStack(spacing: 4) {
+            VStack(spacing: 0) {
+                Text(name).font(.subheadline.weight(.semibold)).lineLimit(2)
+                Text(kiName).font(.caption).lineLimit(nil)
+            }
+            .multilineTextAlignment(.center)
+            Image(systemName: "chevron.down").font(.caption2.bold()).accessibilityHidden(true)
+        }
+        .foregroundColor(stil.text)
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .frame(minHeight: 44)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(RoundedRectangle(cornerRadius: 16).fill(stil.fl))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(stil.rand, lineWidth: 0.5))
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(m.istNeu ? Text("\(name), KI auswählen") : Text("\(name), KI auswählen und Chatmenü öffnen"))
+        .accessibilityValue(Text(kiName))
     }
 
     private func rundKnopf(_ s: String, _ name: String, _ tippen: @escaping () -> Void) -> some View {
@@ -2154,6 +2256,7 @@ struct ChatAnsicht: View {
         let t = eingabe
         let mit = anhaenge
         guard !(t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && mit.isEmpty), hochladend == 0 else { return }
+        if let grund = m.kiSperrhinweis { m.melden(grund); return }
         if umgebung.neu {
             guard !versand, !m.sendet, !m.laeuft, fotos.isEmpty, !mic.hoert else { return }
             guard mit.count <= 10, t.utf16.count <= 20000 else {

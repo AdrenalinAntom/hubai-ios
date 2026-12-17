@@ -418,6 +418,57 @@ struct ChatNachricht: Identifiable, Equatable {
     var sprache = false
     var gestoppt = false
     var abo: ChatAbo? = nil
+    /// Sendezeit in Unix-Millisekunden, nur wenn hubai einen gültigen Wert geliefert hat (sonst nil, nie abgeleitet).
+    var zeit: Double? = nil
+
+    /// Ganzzahl wie bisher (Nachkommastellen abgeschnitten); nil bei fehlendem, nicht endlichem oder zu großem Wert statt Absturz.
+    static func ganz(_ roh: Any?) -> Int? {
+        guard let d = roh as? Double else { return nil }
+        return Int(exactly: d.rounded(.towardZero))
+    }
+}
+
+/// Uhrzeit und Tagesmarke im neuen Einzelchat. Nur belegte Zeiten zählen; nichts wird aus ID, Index oder aktueller Uhrzeit abgeleitet.
+enum ChatZeit {
+    /// Gültig: endlich und ab Jahr 1973 in Millisekunden (kleinere Werte wären Sekunden/Platzhalter → nicht anzeigen).
+    static func gueltig(_ roh: Any?) -> Double? {
+        guard let z = roh as? Double, z.isFinite, z >= 1e11, z <= 1e14 else { return nil }
+        return z
+    }
+
+    private static let zeitFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = .autoupdatingCurrent; f.timeZone = .autoupdatingCurrent
+        f.dateStyle = .none; f.timeStyle = .short
+        return f
+    }()
+    private static let tagFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = .autoupdatingCurrent; f.timeZone = .autoupdatingCurrent
+        f.setLocalizedDateFormatFromTemplate("EEEEdMMMMy")
+        return f
+    }()
+
+    static func uhrzeit(_ ms: Double?) -> String? {
+        guard let ms = ms else { return nil }
+        return zeitFormat.string(from: Date(timeIntervalSince1970: ms / 1000))
+    }
+
+    /// Nachrichten, die eine Zeit zeigen (nicht Systemhinweise, Fehler).
+    static func zeigtZeit(_ n: ChatNachricht) -> Bool { n.wer != "system" && n.wer != "fehler" && n.zeit != nil }
+
+    /// Index → Datumstext, einmal linear: vor dem ersten datierten Eintrag und bei jedem Tageswechsel (lokale Zeitzone, absolutes Datum).
+    static func marken(_ liste: [ChatNachricht], kalender: Calendar = .autoupdatingCurrent) -> [Int: String] {
+        var aus: [Int: String] = [:]
+        var letzter: DateComponents?
+        for (i, n) in liste.enumerated() where zeigtZeit(n) {
+            guard let ms = n.zeit else { continue }
+            let d = Date(timeIntervalSince1970: ms / 1000)
+            let tag = kalender.dateComponents([.era, .year, .month, .day], from: d)
+            if tag != letzter { aus[i] = tagFormat.string(from: d); letzter = tag }
+        }
+        return aus
+    }
 }
 
 /// Nur die aktuelle Karte bestimmt die einmalige Auswahl, unabhängig von der Chat-Einstellung.
@@ -557,8 +608,8 @@ final class ChatModell: ObservableObject {
                 return
             }
             let neu: [ChatNachricht] = roh.enumerated().map { i, n in
-                let zeit = (n["zeit"] as? Double).map { String(Int($0)) } ?? String(i)
-                return ChatNachricht(id: "\(i)-\(zeit)", wer: n["wer"] as? String ?? "", text: n["text"] as? String ?? "", ki: n["ki"] as? String, schritte: ChatSchritt.liste(n["schritte"]), dauer: (n["dauer"] as? Double).map { Int($0) }, anhaenge: n["anhaenge"] as? [String] ?? [], sprache: n["sprache"] as? Bool ?? false, gestoppt: n["gestoppt"] as? Bool ?? false, abo: ChatAbo(n["abo"]))
+                let zeit = ChatNachricht.ganz(n["zeit"]).map { String($0) } ?? String(i)
+                return ChatNachricht(id: "\(i)-\(zeit)", wer: n["wer"] as? String ?? "", text: n["text"] as? String ?? "", ki: n["ki"] as? String, schritte: ChatSchritt.liste(n["schritte"]), dauer: ChatNachricht.ganz(n["dauer"]), anhaenge: n["anhaenge"] as? [String] ?? [], sprache: n["sprache"] as? Bool ?? false, gestoppt: n["gestoppt"] as? Bool ?? false, abo: ChatAbo(n["abo"]), zeit: ChatZeit.gueltig(n["zeit"]))
             }
             if neuesAussehen {
                 let info = ProjektInfo(j["projekt"])
@@ -1334,7 +1385,14 @@ struct ChatAnsicht: View {
                         HStack(spacing: 10) { ProgressView(); Text("Chat wird geladen …").font(.subheadline).foregroundColor(stil.leise) }
                             .frame(maxWidth: .infinity).padding(.top, 40).transition(.opacity)
                     }
-                    ForEach(Array(m.nachrichten.enumerated()), id: \.element.id) { i, n in nachricht(n, i).id(n.id) }
+                    let marken = umgebung.neu ? ChatZeit.marken(m.nachrichten) : [:]
+                    ForEach(Array(m.nachrichten.enumerated()), id: \.element.id) { i, n in
+                        if let tag = marken[i] {
+                            Text(tag).font(.caption).foregroundColor(stil.leise).multilineTextAlignment(.center)
+                                .frame(maxWidth: .infinity).accessibilityAddTraits(.isHeader)
+                        }
+                        nachricht(n, i).id(n.id)
+                    }
                     ForEach(m.freigaben.filter { $0.status == "wartet" }) { f in freigabeKarte(f) }
                     if m.laeuft || m.sendet { liveTeil.id("denkt").transition(umgebung.neu ? .identity : .opacity) }
                     if let f = m.fehler {
@@ -1460,9 +1518,18 @@ struct ChatAnsicht: View {
                     Button { auswahlText = AuswahlTextEintrag(text: text) } label: { Label("Text auswählen", systemImage: "selection.pin.in.out") }
                 }
             }
+            if umgebung.neu, !text.isEmpty || n.sprache || !bilder.isEmpty || !andere.isEmpty { zeitText(n) }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 48)
+    }
+
+    /// Dezente Uhrzeit (lokale Zeitzone) unter der Nachricht; ohne belegte Zeit nichts.
+    @ViewBuilder private func zeitText(_ n: ChatNachricht) -> some View {
+        if ChatZeit.zeigtZeit(n), let z = ChatZeit.uhrzeit(n.zeit) {
+            Text(z).font(.caption2).foregroundColor(stil.leise)
+                .accessibilityLabel("Gesendet um \(z)")
+        }
     }
 
     private func hubaiAntwort(_ n: ChatNachricht, _ i: Int) -> some View {
@@ -1481,6 +1548,7 @@ struct ChatAnsicht: View {
                 antwortKern(text, n, i)
             }
             if !extra.isEmpty { BilderAnsicht(pfade: extra, stil: stil, aktionen: aktionen) }
+            if umgebung.neu, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !extra.isEmpty { zeitText(n) }
             if n.gestoppt { Text("Gestoppt").font(.caption).foregroundColor(stil.leise) }
             if vorleser.aktiv == n.id { VorleseLeiste(stil: stil).transition(.opacity) }
             if umgebung.neu { aktionsZeileNeu(n, letzte: letzte) } else { aktionsZeile(n, letzte: letzte) }

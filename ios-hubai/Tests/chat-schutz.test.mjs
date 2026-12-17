@@ -248,3 +248,48 @@ test('Codebeispiele mit Tilden und Rückfragen bleiben als Ganzes lesbar', () =>
   assert.equal(technikTeile('Technisch\n'+beispiel+'\n[[frage:B?|Ja|Nein]]'), null);
   assert.match(swift,/ChatParser\.karten\.matches\(in: t,/);
 });
+
+// Aktionszeile im neuen Aussehen (0a7be0f582, 3B.5 VI7/VI40) – statische Belege am Quelltext, kein Gerätetest
+const neueZeile = () => swift.slice(swift.indexOf('private func aktionsZeileNeu'), swift.indexOf('private func freigabeKarte'));
+
+test('Neue Aktionszeile: Vorlesen sichtbar in Akzentfarbe, Stoppen und VoiceOver-Zustand', () => {
+  const z = neueZeile();
+  assert.match(swift, /if umgebung\.neu \{ aktionsZeileNeu\(n, letzte: letzte\) \} else \{ aktionsZeile\(n, letzte: letzte\) \}/);
+  assert.match(z, /Label\(liest \? "Stoppen" : "Vorlesen"[\s\S]*foregroundColor\(akzent\)/);
+  assert.match(z, /if liest \{ vorleser\.stopp\(\) \} else \{ vorleser\.lesen\(n\.text, id: n\.id\) \}/, 'Original-Text, Stopp');
+  assert.match(z, /accessibilityLabel\(liest \? "Vorlesen stoppen" : "Vorlesen"\)[\s\S]*accessibilityValue\(liest \? "läuft" : ""\)/);
+  assert.equal(z.match(/vorleser\.lesen\(/g).length, 1, 'keine Doppelauslösung');
+});
+
+test('Neue Aktionszeile: alle Aktionen erhalten, Bewertung mit Auswahlzustand, Nochmal nur bei letzter Antwort', () => {
+  const z = neueZeile();
+  const menu = z.slice(z.indexOf('let mehr = Menu'), z.indexOf('.accessibilityLabel("Mehr")'));
+  for (const s of ['Teilen', 'Nochmal', 'Gut', 'Nicht gut', 'Text auswählen', 'Darauf antworten']) assert.ok(menu.includes('Label("' + s + '"'), s);
+  assert.match(menu, /umgebung\.teilenText\(ChatParser\.klartext\(n\.text\)\)/);
+  assert.match(menu, /if letzte && !m\.laeuft \{ Button \{ Task \{ await m\.nochmal\(\) \}/);
+  assert.match(menu, /bewerten\(n\.id, 1\)[\s\S]*accessibilityValue\(b == 1 \? "ausgewählt"[\s\S]*bewerten\(n\.id, -1\)[\s\S]*accessibilityValue\(b == -1 \? "ausgewählt"/);
+  assert.match(z, /UIPasteboard\.general\.string = ChatParser\.klartext\(n\.text\)/);
+  assert.match(z, /accessibilityLabel\("Kopieren"\)/);
+  assert.match(z, /eingabe = "Zu deiner Antwort: "; fokus = true/);
+});
+
+test('Neue Aktionszeile: ohne seitliches Scrollen, 44er Flächen, Umbruch statt Abschneiden; alte Zeile unverändert', () => {
+  const z = neueZeile();
+  assert.doesNotMatch(z, /ScrollView|lineLimit|fixedSize|GeometryReader|onChange|PreferenceKey/);
+  assert.match(z, /ViewThatFits\(in: \.horizontal\)[\s\S]*VStack\(alignment: \.leading/);
+  assert.equal(z.match(/minHeight: 44/g).length, 3, 'Kopieren, Vorlesen, Mehr');
+  assert.equal(z.match(/minWidth: 44/g).length, 2);
+  assert.doesNotMatch(z, /zeigeModell/, 'kein Anbietername im neuen Aussehen');
+  const alt = swift.slice(swift.indexOf('private func aktionsZeile('), swift.indexOf('private func bewerten'));
+  assert.match(alt, /ScrollView\(\.horizontal/, 'horizontaler Rückfall bleibt nur im alten Aussehen');
+});
+
+test('Neue Aktionszeile: Breitenrechnung 320/390 pt (synthetisch, Näherung)', () => {
+  const flaeche = 44, rand = 16 * 2, links = 8;
+  const alt = 7 * flaeche;                       // Kopieren, Vorlesen, Teilen, Nochmal, Gut, Nicht gut, Mehr
+  const neu = flaeche + (10 + 18 + 4 + 62 + 10) + flaeche; // Kopieren + „Vorlesen“ (Symbol+Text) + Mehr
+  for (const [breite, frei] of [[320, 320 - rand + links], [390, 390 - rand + links]]) {
+    assert.ok(neu <= frei, 'neu passt bei ' + breite);
+    if (breite === 320) assert.ok(alt > frei - links, 'alt: 308 > 296 → Scroll-Rückfall (Laptop-Befund)');
+  }
+});

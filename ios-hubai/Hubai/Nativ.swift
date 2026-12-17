@@ -1479,7 +1479,7 @@ struct ChatAnsicht: View {
             if !extra.isEmpty { BilderAnsicht(pfade: extra, stil: stil, aktionen: aktionen) }
             if n.gestoppt { Text("Gestoppt").font(.caption).foregroundColor(stil.leise) }
             if vorleser.aktiv == n.id { VorleseLeiste(stil: stil).transition(.opacity) }
-            aktionsZeile(n, letzte: letzte)
+            if umgebung.neu { aktionsZeileNeu(n, letzte: letzte) } else { aktionsZeile(n, letzte: letzte) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -1543,6 +1543,53 @@ struct ChatAnsicht: View {
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .accessibilityLabel(name)
+    }
+
+    /// Neues Aussehen (VI7/VI40): Kopieren, sichtbares „Vorlesen“ in Akzentfarbe, „Mehr“ mit allem Übrigen.
+    /// Kein seitliches Scrollen: bei wenig Platz (320 pt, große Schrift) bricht „Vorlesen“ in eine eigene Zeile um.
+    private func aktionsZeileNeu(_ n: ChatNachricht, letzte: Bool) -> some View {
+        let b = bewertung[n.id] ?? 0
+        let liest = vorleser.aktiv == n.id
+        let kopieren = Button {
+            UIPasteboard.general.string = ChatParser.klartext(n.text); UINotificationFeedbackGenerator().notificationOccurred(.success); m.melden("Kopiert")
+        } label: {
+            Image(systemName: "doc.on.doc").font(.system(size: 15, weight: .medium)).foregroundColor(stil.leise)
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Kopieren")
+        let vorlesen = Button {
+            if liest { vorleser.stopp() } else { vorleser.lesen(n.text, id: n.id) }
+        } label: {
+            Label(liest ? "Stoppen" : "Vorlesen", systemImage: liest ? "speaker.wave.2.fill" : "speaker.wave.2")
+                .font(.subheadline.weight(.medium)).foregroundColor(akzent)
+                .padding(.horizontal, 10).frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel(liest ? "Vorlesen stoppen" : "Vorlesen")
+        .accessibilityValue(liest ? "läuft" : "")
+        let mehr = Menu {
+            Button { umgebung.teilenText(ChatParser.klartext(n.text)) } label: { Label("Teilen", systemImage: "square.and.arrow.up") }
+            if letzte && !m.laeuft { Button { Task { await m.nochmal() } } label: { Label("Nochmal", systemImage: "arrow.clockwise") } }
+            Button { bewerten(n.id, 1) } label: { Label("Gut", systemImage: b == 1 ? "hand.thumbsup.fill" : "hand.thumbsup") }
+                .accessibilityValue(b == 1 ? "ausgewählt" : "")
+            Button { bewerten(n.id, -1) } label: { Label("Nicht gut", systemImage: b == -1 ? "hand.thumbsdown.fill" : "hand.thumbsdown") }
+                .accessibilityValue(b == -1 ? "ausgewählt" : "")
+            Button { auswahlText = AuswahlTextEintrag(text: ChatParser.klartext(n.text)) } label: { Label("Text auswählen", systemImage: "selection.pin.in.out") }
+            Button { eingabe = "Zu deiner Antwort: "; fokus = true } label: { Label("Darauf antworten", systemImage: "arrowshape.turn.up.left") }
+        } label: {
+            Image(systemName: "ellipsis").font(.system(size: 15, weight: .medium)).foregroundColor(b == 0 ? stil.leise : akzent)
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Mehr")
+        .accessibilityValue(b == 1 ? "Gut bewertet" : b == -1 ? "Nicht gut bewertet" : "")
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) { kopieren; vorlesen; Spacer(minLength: 0); mehr }
+            VStack(alignment: .leading, spacing: 0) {
+                vorlesen
+                HStack(spacing: 0) { kopieren; Spacer(minLength: 0); mehr }
+            }
+        }
+        .padding(.leading, -8)
+        .padding(.vertical, -6)
     }
 
     private func freigabeKarte(_ f: ChatFreigabe) -> some View {

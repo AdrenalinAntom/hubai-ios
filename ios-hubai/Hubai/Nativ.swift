@@ -405,6 +405,26 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
     }
 }
 
+/// Neues Aussehen: eindeutiger VoiceOver-Name; alte Ansicht bleibt ohne eigene Beschriftung.
+struct PfeilBeschriftung: ViewModifier {
+    let neu: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if neu { content.accessibilityLabel("Zur neuesten Nachricht") } else { content }
+    }
+}
+
+/// Entscheidet, ob der Verlauf bei einer Änderung zum Ende springt. Alte Ansicht: immer wie bisher.
+enum VerlaufFolgen {
+    /// vorher/jetzt = Nachrichtenzahl vor und nach der Änderung. Erste Ladung = 0 → mehr; eigene = lokal gesendete Nachricht (id "lokal-…") während des Sendens.
+    static func folgt(neu: Bool, amEnde: Bool, vorher: Int = 0, jetzt: Int = 0, letzteId: String? = nil, letzteWer: String? = nil, sendet: Bool = false) -> Bool {
+        if !neu || amEnde { return true }
+        guard jetzt > vorher else { return false }
+        let erste = vorher == 0
+        let eigene = sendet && letzteWer == "du" && (letzteId?.hasPrefix("lokal-") ?? false)
+        return erste || eigene
+    }
+}
+
 // MARK: - Hubai-Chat (Entwürfe N3, C1–C5, H2, H5)
 
 struct ChatNachricht: Identifiable, Equatable {
@@ -982,6 +1002,7 @@ struct ChatAnsicht: View {
     @State private var sprachmodus = false
     @State private var auswahlText: AuswahlTextEintrag?
     @State private var amEnde = true
+    @State private var letzteAnzahl = 0
     @State private var umbenennenAuf = false
     @State private var neuerName = ""
     @State private var loeschenFrage = false
@@ -1422,19 +1443,43 @@ struct ChatAnsicht: View {
                         Image(systemName: "arrow.down").font(.system(size: 15, weight: .bold)).foregroundColor(stil.text)
                             .frame(width: 38, height: 38).background(Circle().fill(stil.fl)).overlay(Circle().stroke(stil.rand, lineWidth: 0.5))
                             .shadow(color: .black.opacity(0.2), radius: 8, y: 3)
+                            .frame(width: umgebung.neu ? 44 : 38, height: umgebung.neu ? 44 : 38)
+                            .contentShape(Rectangle())
                     }
-                    .padding(.trailing, 16).padding(.bottom, 10)
+                    .modifier(PfeilBeschriftung(neu: umgebung.neu))
+                    .padding(.trailing, umgebung.neu ? 13 : 16).padding(.bottom, umgebung.neu ? 7 : 10)
                     .transition(.scale.combined(with: .opacity))
                 }
             }
-            .onAppear { DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { leser.scrollTo("ende", anchor: .bottom) } }
-            .onChange(of: m.nachrichten.count) { _ in withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) } }
-            .onChange(of: m.laeuft) { _ in withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) } }
+            .onAppear {
+                letzteAnzahl = m.nachrichten.count
+                let id = m.id
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { if m.id == id { leser.scrollTo("ende", anchor: .bottom) } }
+            }
+            // Neues Aussehen: nur am Ende (oder bei erster Ladung / eigener Nachricht) mitfahren; weiter oben bleibt die Lesestelle.
+            .onChange(of: m.nachrichten.count) { n in
+                let vorher = letzteAnzahl
+                letzteAnzahl = n
+                if VerlaufFolgen.folgt(neu: umgebung.neu, amEnde: amEnde, vorher: vorher, jetzt: n, letzteId: m.nachrichten.last?.id, letzteWer: m.nachrichten.last?.wer, sendet: m.sendet) {
+                    withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) }
+                }
+            }
+            .onChange(of: m.laeuft) { _ in
+                if VerlaufFolgen.folgt(neu: umgebung.neu, amEnde: amEnde) { withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) } }
+            }
             .onChange(of: m.schritte.count) { _ in if amEnde { withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) } } }
             .onChange(of: m.entwurf.count / 40) { _ in if amEnde { withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.2)) { leser.scrollTo("ende", anchor: .bottom) } } }
             .onChange(of: m.sendet) { an in if an { withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) } } }
-            .onChange(of: fokus) { an in if an { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { withAnimation { leser.scrollTo("ende", anchor: .bottom) } } } }
-            .onChange(of: m.id) { _ in DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { leser.scrollTo("ende", anchor: .bottom) } }
+            .onChange(of: fokus) { an in
+                if an {
+                    let id = m.id
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { if m.id == id { withAnimation { leser.scrollTo("ende", anchor: .bottom) } } }
+                }
+            }
+            .onChange(of: m.id) { neueId in
+                letzteAnzahl = m.nachrichten.count   // beim Wechsel leer (0) → Ladung gilt als erste
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { if m.id == neueId { leser.scrollTo("ende", anchor: .bottom) } }
+            }
         }
     }
 

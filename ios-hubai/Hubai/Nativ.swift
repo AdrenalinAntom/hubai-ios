@@ -1746,9 +1746,117 @@ struct ChatAnsicht: View {
         return ChatParser.vorschlaege(l.text)
     }
 
+    private struct Angebot: Identifiable, Equatable {
+        let chat: String
+        let id: String
+        let antwort: String
+        let texte: [String]
+    }
+
+    @State private var vorschlagsBlatt: Angebot?
+    @State private var vorschlagSendet = false
+
+    private var aktuellesAngebot: Angebot? {
+        guard umgebung.neu, !wechselGesperrt, !wechselt, !m.laedtHoch, !sprachmodus, m.entwurf.isEmpty,
+              let letzte = m.nachrichten.last else { return nil }
+        let texte = vorschlaege
+        guard !texte.isEmpty else { return nil }
+        return Angebot(chat: m.id, id: letzte.id, antwort: letzte.text, texte: texte)
+    }
+
+    private func waehlen(_ text: String, aus angebot: Angebot) {
+        guard !vorschlagSendet, aktuellesAngebot == angebot else { return }
+        vorschlagSendet = true
+        vorschlagsBlatt = nil
+        Task { @MainActor in
+            defer { vorschlagSendet = false }
+            guard aktuellesAngebot == angebot else { return }
+            _ = await m.senden(text)
+        }
+    }
+
+    private func vorschlagsZeile(_ angebot: Angebot) -> some View {
+        ViewThatFits(in: .horizontal) {
+            if !angebot.texte.contains(where: { $0.contains(where: \.isNewline) }) {
+                HStack(spacing: 8) {
+                    ForEach(angebot.texte.indices, id: \.self) { i in
+                        let text = angebot.texte[i]
+                        Button { waehlen(text, aus: angebot) } label: {
+                            Text(verbatim: text).font(.subheadline).foregroundColor(stil.text)
+                                .padding(.horizontal, 13).padding(.vertical, 8)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .background(Capsule().fill(stil.fl))
+                                .overlay(Capsule().stroke(stil.rand, lineWidth: 0.5))
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityHint("Sendet diesen Vorschlag")
+                    }
+                }
+                .fixedSize()
+            }
+            Button {
+                guard aktuellesAngebot == angebot else { return }
+                fokus = false
+                vorschlagsBlatt = angebot
+            } label: {
+                ViewThatFits(in: .horizontal) {
+                    Text("Vorschläge (\(angebot.texte.count))").fixedSize()
+                    Image(systemName: "list.bullet")
+                }
+                .font(.subheadline).foregroundColor(stil.text)
+                .padding(.horizontal, 13).padding(.vertical, 8)
+                .frame(minWidth: 44, minHeight: 44)
+                .background(Capsule().fill(stil.fl))
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Vorschläge (\(angebot.texte.count))")
+            .accessibilityHint("Öffnet die Auswahl")
+        }
+        .buttonStyle(.plain)
+        .disabled(vorschlagSendet)
+        .padding(.horizontal, 14)
+        .sheet(item: $vorschlagsBlatt) { auswahl in
+            NavigationStack {
+                ScrollView(.vertical) {
+                    VStack(spacing: 8) {
+                        ForEach(auswahl.texte.indices, id: \.self) { i in
+                            let text = auswahl.texte[i]
+                            Button {
+                                guard vorschlagsBlatt == auswahl else { return }
+                                waehlen(text, aus: auswahl)
+                            } label: {
+                                Text(verbatim: text).font(.body).multilineTextAlignment(.leading)
+                                    .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                                    .padding(.vertical, 8).padding(.horizontal, 13)
+                                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Sendet diesen Vorschlag")
+                        }
+                    }
+                    .padding(16)
+                }
+                .navigationTitle("Vorschläge")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Abbrechen") { vorschlagsBlatt = nil }
+                    }
+                }
+            }
+        }
+    }
+
     private var eingabeBereich: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if !vorschlaege.isEmpty && eingabe.isEmpty && !wechselGesperrt {
+        let angebot = aktuellesAngebot
+        return VStack(alignment: .leading, spacing: 8) {
+            if umgebung.neu {
+                if let angebot {
+                    vorschlagsZeile(angebot)
+                }
+            } else if !vorschlaege.isEmpty && eingabe.isEmpty && !wechselGesperrt {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(vorschlaege, id: \.self) { v in
@@ -1816,6 +1924,7 @@ struct ChatAnsicht: View {
         .padding(.top, 6)
         .padding(.bottom, 6)
         .background(stil.bg.opacity(0.96).ignoresSafeArea(edges: .bottom))
+        .onChange(of: angebot) { _ in vorschlagsBlatt = nil }
     }
 
     private var anhangMenue: some View {

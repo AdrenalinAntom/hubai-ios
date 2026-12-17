@@ -1530,6 +1530,7 @@ struct ChatAnsicht: View {
     }
 
     private func duBlase(_ n: ChatNachricht) -> some View {
+        let chat = m.id
         let inhalt = umgebung.neu ? ChatText.mitBildern(n.text) : (n.text, [String]())
         let text = ChatText.duText(inhalt.0)
         let bilder = n.anhaenge.filter(ChatText.istMedium) + inhalt.1.filter { !n.anhaenge.contains($0) }
@@ -1559,7 +1560,10 @@ struct ChatAnsicht: View {
                 .background(umgebung.neu ? AnyShape(ChatBlasenForm(kleineEcke: .bottomRight)).fill(akzent) : AnyShape(RoundedRectangle(cornerRadius: 20, style: .continuous)).fill(akzent))
                 .contextMenu {
                     Button { UIPasteboard.general.string = text; m.melden("Kopiert") } label: { Label("Kopieren", systemImage: "doc.on.doc") }
-                    Button { eingabe = text; fokus = true } label: { Label("Bearbeiten", systemImage: "pencil") }
+                    Button {
+                        guard !umgebung.neu || menueFrei(chat, n) else { return }
+                        eingabe = text; fokus = true
+                    } label: { Label("Bearbeiten", systemImage: "pencil") }
                     Button { auswahlText = AuswahlTextEintrag(text: text) } label: { Label("Text auswählen", systemImage: "selection.pin.in.out") }
                 }
             }
@@ -1658,11 +1662,31 @@ struct ChatAnsicht: View {
         .padding(.vertical, -6)
     }
 
-    private func bewerten(_ id: String, _ w: Int) {
+    // Nur die Herkunft beim Erstellen festhalten. Den Entwurf erst beim Tippen prüfen.
+    private func menueFrei(_ chat: String, _ nachricht: ChatNachricht) -> Bool {
+        guard !chat.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              chat == m.id, !m.istNeu, m.geladen, m.nachrichten.contains(nachricht),
+              !wechselt, wechselZiel == nil, !verlassen, !seitenleiste else {
+            m.melden("Bitte öffne das Menü erneut.")
+            return false
+        }
+        guard !wechselGesperrt, !fokus, entwurfFehler == nil, !ausSprache,
+              !druck.aktiv, !mikroBeruehrt, !sprachmodus, !m.laedtHoch,
+              auswahl.isEmpty, !fotosAuf, !dateienAuf, !kameraAuf,
+              !vorschlagSendet, !m.laeuft, m.entwurf.isEmpty else {
+            m.melden("Das Eingabefeld ist noch belegt.")
+            return false
+        }
+        return true
+    }
+
+    private func bewerten(_ id: String, _ w: Int, darfEinfuegen: () -> Bool = { false }) {
         UISelectionFeedbackGenerator().selectionChanged()
         bewertung[id] = bewertung[id] == w ? 0 : w
         UserDefaults.standard.set(bewertung, forKey: "hubaiBewertung")
-        if bewertung[id] == -1 { eingabe = "Das war nicht gut, weil "; fokus = true }
+        if bewertung[id] == -1 && (!umgebung.neu || darfEinfuegen()) {
+            eingabe = "Das war nicht gut, weil "; fokus = true
+        }
     }
 
     private func klein(_ s: String, _ name: String, an: Bool = false, _ tippen: @escaping () -> Void) -> some View {
@@ -1678,6 +1702,7 @@ struct ChatAnsicht: View {
     /// Neues Aussehen (VI7/VI40): Kopieren, sichtbares „Vorlesen“ in Akzentfarbe, „Mehr“ mit allem Übrigen.
     /// Kein seitliches Scrollen: bei wenig Platz (320 pt, große Schrift) bricht „Vorlesen“ in eine eigene Zeile um.
     private func aktionsZeileNeu(_ n: ChatNachricht, letzte: Bool) -> some View {
+        let chat = m.id
         let b = bewertung[n.id] ?? 0
         let liest = vorleser.aktiv == n.id
         let kopieren = Button {
@@ -1701,10 +1726,13 @@ struct ChatAnsicht: View {
             if letzte && !m.laeuft { Button { Task { await m.nochmal() } } label: { Label("Nochmal", systemImage: "arrow.clockwise") } }
             Button { bewerten(n.id, 1) } label: { Label("Gut", systemImage: b == 1 ? "hand.thumbsup.fill" : "hand.thumbsup") }
                 .accessibilityValue(b == 1 ? "ausgewählt" : "")
-            Button { bewerten(n.id, -1) } label: { Label("Nicht gut", systemImage: b == -1 ? "hand.thumbsdown.fill" : "hand.thumbsdown") }
+            Button { bewerten(n.id, -1) { menueFrei(chat, n) } } label: { Label("Nicht gut", systemImage: b == -1 ? "hand.thumbsdown.fill" : "hand.thumbsdown") }
                 .accessibilityValue(b == -1 ? "ausgewählt" : "")
             Button { auswahlText = AuswahlTextEintrag(text: ChatParser.klartext(n.text)) } label: { Label("Text auswählen", systemImage: "selection.pin.in.out") }
-            Button { eingabe = "Zu deiner Antwort: "; fokus = true } label: { Label("Darauf antworten", systemImage: "arrowshape.turn.up.left") }
+            Button {
+                guard menueFrei(chat, n) else { return }
+                eingabe = "Zu deiner Antwort: "; fokus = true
+            } label: { Label("Darauf antworten", systemImage: "arrowshape.turn.up.left") }
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 15, weight: .medium)).foregroundColor(b == 0 ? stil.leise : akzent)
                 .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())

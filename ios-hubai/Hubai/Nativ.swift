@@ -664,7 +664,7 @@ final class ChatModell: ObservableObject {
 
     /// gespraech: aus dem Sprachmodus, die Antwort wird vorgelesen (Hubai antwortet dann kurz und gesprochen)
     func senden(_ text: String, anhaenge: [String] = [], sprache: Bool = false, gespraech: Bool = false) async -> Bool {
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : text
         guard !gesperrt, !t.isEmpty || !anhaenge.isEmpty, !sendet else { return false }
         sendet = true
         var gen = generation

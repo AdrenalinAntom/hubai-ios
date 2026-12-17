@@ -18,6 +18,7 @@ struct ChatStil {
     var text: Color
     var leise: Color
     var hell: Bool
+    let neu: Bool
     let eckig: Bool
     let faktor: CGFloat?
 
@@ -35,6 +36,7 @@ struct ChatStil {
             text: f("text", hell ? UIColor(hubaiHex: "#11141B")! : UIColor(hubaiHex: "#F2F4F8")!),
             leise: f("leise", hell ? UIColor(hubaiHex: "#646C7C")! : UIColor(hubaiHex: "#9AA3B2")!),
             hell: hell,
+            neu: neu,
             eckig: neu && d["chat_stil"] as? String == "eckig",
             faktor: groesse == "klein" ? 0.9 : groesse == "gross" ? 1.17 : nil)
     }
@@ -317,6 +319,7 @@ final class BildLader {
 struct HubaiBild: View {
     let pfad: String
     var fuellen = false
+    var kompakteVorschau = false
     @State private var bild: UIImage?
     @State private var fehler = false
 
@@ -324,7 +327,14 @@ struct HubaiBild: View {
         let u = HubaiAPI.dateiURL(pfad)
         Group {
             if let b = bild ?? BildLader.shared.sofort(u) {
-                if fuellen { Image(uiImage: b).resizable().scaledToFill() } else { Image(uiImage: b).resizable().aspectRatio(b.size, contentMode: .fit) }
+                if fuellen {
+                    Image(uiImage: b).resizable().scaledToFill()
+                } else if kompakteVorschau {
+                    Image(uiImage: b).resizable().aspectRatio(b.size, contentMode: .fit)
+                        .frame(maxWidth: b.size.width, maxHeight: b.size.height)
+                } else {
+                    Image(uiImage: b).resizable().aspectRatio(b.size, contentMode: .fit)
+                }
             } else {
                 ZStack {
                     Rectangle().fill(Color(uiColor: .tertiarySystemFill))
@@ -783,8 +793,30 @@ struct BilderAnsicht: View {
     let stil: ChatStil
     let aktionen: ChatAktionen
 
+    private var kompakt: some View {
+        let seite: CGFloat = pfade.count == 1 ? 148 : 88
+        let spalten = pfade.count == 1 ? 1 : 2
+        let raster = Array(repeating: GridItem(.fixed(seite), spacing: 8), count: spalten)
+        return LazyVGrid(columns: raster, spacing: 8) {
+            ForEach(Array(pfade.enumerated()), id: \.offset) { i, p in
+                HubaiBild(pfad: p, kompakteVorschau: true)
+                    .id(p)
+                    .frame(width: seite, height: seite)
+                    .contentShape(Rectangle())
+                    .onTapGesture { UIImpactFeedbackGenerator(style: .light).impactOccurred(); aktionen.vollbild(pfade, i) }
+                    .contextMenu { BildMenue(pfad: p, aktionen: aktionen) } preview: {
+                        HubaiBild(pfad: p).frame(width: UIScreen.main.bounds.width - 32)
+                    }
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(stil.fl2))
+            }
+        }
+        .frame(width: CGFloat(spalten) * seite + CGFloat(spalten - 1) * 8)
+    }
+
     var body: some View {
-        if pfade.count <= 3 {
+        if stil.neu {
+            kompakt
+        } else if pfade.count <= 3 {
             VStack(spacing: 8) {
                 ForEach(Array(pfade.enumerated()), id: \.offset) { i, p in
                     einzeln(p, i, fuellen: false).frame(maxHeight: 460)

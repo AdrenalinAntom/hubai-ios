@@ -541,7 +541,7 @@ struct TabelleAnsicht: View {
 
     private var bisher: some View {
         let zahl = kopf.indices.map { i in !zeilen.isEmpty && zeilen.allSatisfy { r in i >= r.count || r[i].isEmpty || r[i].range(of: "^[-+]?[\\d.,]+\\s*(€|%|[A-Za-z/]{0,8})?\\**$", options: .regularExpression) != nil || r[i].range(of: "^\\*\\*[-+]?[\\d.,]+", options: .regularExpression) != nil } }
-        ScrollView(.horizontal, showsIndicators: false) {
+        return ScrollView(.horizontal, showsIndicators: false) {
             Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
                 GridRow {
                     ForEach(kopf.indices, id: \.self) { i in

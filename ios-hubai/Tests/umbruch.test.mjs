@@ -23,6 +23,11 @@ test('Nur die neue Blase schaltet Verlauf, Technik und Live um', () => {
   assert.match(chat, /if umbruch \{\s*AntwortTabelle\(kopf: kopf, zeilen: zeilen, stil: stil\)\s*\} else \{\s*bisher/);
 });
 
+test('TabelleAnsicht.bisher gibt nach der Spaltenberechnung die ScrollView zurück', () => {
+  const ansicht = chat.match(/struct TabelleAnsicht: View \{[\s\S]*?\n\}/)?.[0] ?? '';
+  assert.match(ansicht, /private var bisher: some View \{\s*let zahl = .*\n\s*return ScrollView\(\.horizontal, showsIndicators: false\) \{/);
+});
+
 test('Original bleibt auswählbar und geht unverändert an die Zwischenablage', () => {
   assert.match(neu, /Text\(verbatim: code\).*\.monospaced\)\)[\s\S]*textSelection\(\.enabled\)\s*\.fixedSize\(horizontal: false, vertical: true\)/);
   assert.match(neu, /Button\(action: kopieren\)[\s\S]*contentShape\(Rectangle\(\)\)[\s\S]*accessibilityLabel\(kopiert \? "Code kopiert" : "Code kopieren"\)/);

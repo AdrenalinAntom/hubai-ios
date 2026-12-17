@@ -2148,7 +2148,110 @@ struct ChatAnsicht: View {
     }
 
     // Angehängt, aber noch nicht gesendet: kleine Vorschau mit x
-    private var anhangStreifen: some View {
+    @ViewBuilder private var anhangStreifen: some View {
+        if umgebung.neu {
+            let abstand: CGFloat = 8
+            let hoehe: CGFloat = 48
+            let spalten = Array(repeating: GridItem(.flexible(), spacing: abstand), count: 2)
+            // Der Zähler umfasst auch den gesamten Dateiimport.
+            let anzahl = fotos.count + anhaenge.count + (hochladend > 0 ? 1 : 0)
+            ScrollView(.vertical) {
+                LazyVGrid(columns: spalten, spacing: abstand) {
+                    ForEach(fotos) { foto in
+                        let nummer = (fotos.firstIndex { $0.id == foto.id } ?? 0) + 1
+                        let name = "Foto \(nummer)"
+                        let aktion = foto.fehler ? "erneut hochladen" :
+                            (foto.bild == nil ? "wird geladen" : "wird hochgeladen, vergrößern")
+                        anhangPaar(name, aktion, hoehe, abstand, oeffnen: {
+                            guard let i = fotos.firstIndex(where: { $0.id == foto.id }),
+                                  fotos[i].fehler == foto.fehler else { return }
+                            if foto.fehler {
+                                fotos[i].fehler = false
+                                entwurfFehler = nil
+                                Task { await fotoLaden(foto) }
+                            } else if fotos[i].bild != nil {
+                                fokus = false
+                                lokaleSeite = fotos.prefix(i).compactMap { $0.bild }.count
+                                lokaleBilder = fotos.compactMap { $0.bild }
+                            }
+                        }, entfernen: {
+                            fotos.removeAll { $0.id == foto.id }
+                            if !fotos.contains(where: { $0.fehler }) { entwurfFehler = nil }
+                        }) {
+                            ZStack {
+                                stil.fl2
+                                if let bild = foto.bild { Image(uiImage: bild).resizable().scaledToFill() }
+                                if foto.fehler {
+                                    Image(systemName: "arrow.clockwise.circle.fill").font(.system(size: 28))
+                                        .foregroundStyle(.white, .red)
+                                } else {
+                                    ProgressView().padding(5).background(.thinMaterial, in: Circle())
+                                }
+                            }
+                        }
+                    }
+                    ForEach(anhaenge, id: \.self) { p in
+                        let name = (p as NSString).lastPathComponent
+                        anhangPaar(name, "öffnen", hoehe, abstand, oeffnen: {
+                            guard anhaenge.contains(p) else { return }
+                            let bilder = anhaenge.filter(ChatParser.istBild)
+                            if let i = bilder.firstIndex(of: p) {
+                                vollbild = VollbildAuswahl(pfade: bilder, start: i)
+                            } else { umgebung.oeffnen(HubaiAPI.dateiURL(p)) }
+                        }, entfernen: {
+                            anhaenge.removeAll { $0 == p }
+                        }) {
+                            if ChatParser.istBild(p) {
+                                vorschau(p)
+                            } else {
+                                let sf = DateiHelfer.symbol(p)
+                                ViewThatFits(in: .vertical) {
+                                    VStack(spacing: 2) {
+                                        Image(systemName: sf.0).foregroundColor(sf.1)
+                                        Text(name).font(.caption2).lineLimit(1).truncationMode(.middle)
+                                    }
+                                    Image(systemName: sf.0).font(.system(size: 24)).foregroundColor(sf.1)
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity).background(stil.fl2)
+                            }
+                        }
+                    }
+                    if hochladend > 0 {
+                        ProgressView().frame(width: 64, height: hoehe)
+                            .accessibilityLabel("Dateien werden hochgeladen")
+                    }
+                }
+            }
+            // Eine volle Reihe und bei Bedarf den Anfang der nächsten zeigen.
+            .frame(height: anzahl > spalten.count ? hoehe + 24 : hoehe)
+            .scrollDisabled(anzahl <= spalten.count)
+        } else {
+            alterAnhangStreifen
+        }
+    }
+
+    private func anhangPaar<Inhalt: View>(_ name: String, _ aktion: String, _ hoehe: CGFloat, _ abstand: CGFloat,
+                                          oeffnen: @escaping () -> Void, entfernen: @escaping () -> Void,
+                                          @ViewBuilder inhalt: () -> Inhalt) -> some View {
+        HStack(spacing: abstand) {
+            Button(action: oeffnen) {
+                inhalt().frame(width: 64, height: hoehe)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("\(name), \(aktion)")
+            Button(role: .destructive, action: entfernen) {
+                Image(systemName: "xmark.circle.fill").font(.system(size: 22)).foregroundColor(stil.leise)
+                    .frame(width: 48, height: hoehe)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("\(name) entfernen")
+        }
+        .buttonStyle(.plain)
+        .background(RoundedRectangle(cornerRadius: 12).fill(stil.fl2))
+    }
+
+    private var alterAnhangStreifen: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(fotos) { foto in

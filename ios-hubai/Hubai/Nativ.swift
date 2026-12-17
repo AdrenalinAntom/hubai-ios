@@ -1919,7 +1919,8 @@ struct ChatAnsicht: View {
                     if mic.hoert && !mic.text.isEmpty {
                         Text(mic.text).font(.footnote).lineLimit(2).foregroundColor(stil.leise)
                     }
-                    HStack(alignment: .bottom, spacing: 6) {
+                    // Die Tippflächen nutzen den Innenrand, ohne das Textfeld zu verkleinern.
+                    HStack(alignment: .center, spacing: 0) {
                         anhangMenue
                         TextField("Nachricht an Hubai", text: $eingabe, axis: .vertical)
                             .lineLimit(1...6).multilineTextAlignment(.leading)
@@ -1927,6 +1928,7 @@ struct ChatAnsicht: View {
                             .focused($fokus).foregroundColor(stil.text)
                         eingabeAktionen
                     }
+                    .padding(.horizontal, -6)
                     .disabled(versand)
                 } else {
                     TextField(mic.hoert ? "Ich höre zu …" : "Nachricht an Hubai", text: $eingabe, axis: .vertical)
@@ -1984,6 +1986,7 @@ struct ChatAnsicht: View {
                 .foregroundColor(stil.leise)
                 .frame(width: 34, height: 34)
                 .background(Circle().fill(stil.fl2))
+                .eingabeTippflaeche(umgebung.neu)
         }
         .accessibilityLabel("Foto oder Datei anhängen")
     }
@@ -1997,6 +2000,7 @@ struct ChatAnsicht: View {
             Button { Task { await m.stoppen() } } label: {
                 RoundedRectangle(cornerRadius: 3).fill(stil.hell ? Color.white : Color.black).frame(width: 12, height: 12)
                     .frame(width: 34, height: 34).background(Circle().fill(stil.text))
+                    .eingabeTippflaeche(umgebung.neu)
             }
             .accessibilityLabel("Stopp")
         } else if mic.hoert {
@@ -2012,6 +2016,7 @@ struct ChatAnsicht: View {
                     else { Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold)).foregroundColor(.white) }
                 }
                 .frame(width: 34, height: 34)
+                .eingabeTippflaeche(umgebung.neu)
             }
             .disabled(umgebung.neu && (!fotos.isEmpty || hochladend > 0 || mic.sendenNachStopp))
             .accessibilityLabel("Aufnahme senden")
@@ -2020,6 +2025,7 @@ struct ChatAnsicht: View {
             Button { fokus = false; sprachmodus = true } label: {
                 Image(systemName: "waveform").font(.system(size: 15, weight: .bold)).foregroundColor(stil.hell ? .white : .black)
                     .frame(width: 34, height: 34).background(Circle().fill(stil.text))
+                    .eingabeTippflaeche(umgebung.neu)
             }
             .accessibilityLabel("Live-Gespräch starten")
         } else {
@@ -2035,6 +2041,7 @@ struct ChatAnsicht: View {
                 .foregroundColor(.white)
                 .frame(width: 34, height: 34)
                 .background(Circle().fill(aus ? Color.gray.opacity(0.5) : akzent))
+                .eingabeTippflaeche(umgebung.neu)
         }
         .disabled(aus)
         .accessibilityLabel("Senden")
@@ -2074,6 +2081,7 @@ struct ChatAnsicht: View {
         .scaleEffect(druck.aktiv ? 1.15 : 1)
         .animation(.spring(response: 0.25, dampingFraction: 0.7), value: druck.aktiv)
         .contentShape(Circle())
+        .eingabeTippflaeche(umgebung.neu)
         .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
             .updating($mikroBeruehrt) { _, aktiv, _ in aktiv = true }
             .onChanged { wert in
@@ -2936,6 +2944,13 @@ struct ChatBlasenForm: Shape {
 }
 
 extension View {
+    fileprivate func eingabeTippflaeche(_ neu: Bool) -> some View {
+        padding(neu ? 5 : 0)
+            .background {
+                if neu { Color.clear.contentShape(Rectangle()) }
+            }
+    }
+
     /// Antwort links in dezenter Fläche des gewählten Stils (fl2 mit feinem Rand), rechts Luft wie bei iOS.
     func antwortBlase(_ stil: ChatStil) -> some View {
         let form = ChatBlasenForm(kleineEcke: .bottomLeft, eckig: stil.eckig)

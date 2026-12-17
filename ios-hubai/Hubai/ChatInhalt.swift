@@ -1162,6 +1162,32 @@ struct FrageKarte: View {
         .disabled(fertig)
     }
 
+    @Environment(\.self) private var umgebung
+
+    private func antwortZeile(_ t: String) -> some View {
+        let an = gewaehlt == t.lowercased()
+        return Button { waehlen(t) } label: {
+            HStack(spacing: 8) {
+                Text(t).font(.subheadline.weight(.semibold))
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
+                if an { Image(systemName: "checkmark").font(.footnote.bold()).fixedSize() }
+            }
+            .foregroundColor(stil.text)
+            .padding(.horizontal, umgebung.dynamicTypeSize.isAccessibilitySize ? 8 : 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(stil.fl2))
+            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(an ? stil.akzent : stil.rand, lineWidth: an ? 2 : 0.5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(fertig)
+        .accessibilityLabel(Text(t))
+        .accessibilityAddTraits(an ? .isSelected : [])
+    }
+
     @ViewBuilder private var frage: some View {
         let t = teile
         let opt = Array(t.dropFirst())
@@ -1171,7 +1197,17 @@ struct FrageKarte: View {
             Image(systemName: wahl.contains { ChatParser.zahl($0) != nil && $0.contains("€") } ? "eurosign.circle.fill" : "questionmark.circle.fill").foregroundColor(stil.akzent)
             Text(ChatParser.inline(t.first ?? "")).font(.subheadline.weight(.semibold)).foregroundColor(stil.text).fixedSize(horizontal: false, vertical: true)
         }
-        if wahl.count == 2, wahl[0].lowercased().hasPrefix("ja"), wahl[1].lowercased().hasPrefix("nein") {
+        let jaNein = wahl.count == 2 && wahl[0].lowercased().hasPrefix("ja") && wahl[1].lowercased().hasPrefix("nein")
+        if umgebung.antwortUmbruch && (jaNein || !wahl.contains(where: { $0.contains(" – ") })) {
+            VStack(spacing: 8) {
+                if jaNein {
+                    antwortZeile(wahl[1])
+                    antwortZeile(wahl[0])
+                } else {
+                    ForEach(wahl, id: \.self) { o in antwortZeile(o) }
+                }
+            }
+        } else if jaNein {
             HStack(spacing: 8) { knopf(wahl[1], haupt: false); knopf(wahl[0], haupt: true) }
         } else if wahl.count > 4 || wahl.contains(where: { $0.contains(" – ") }) {
             VStack(spacing: 6) {

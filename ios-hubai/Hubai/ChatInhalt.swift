@@ -1250,20 +1250,48 @@ struct FrageKarte: View {
                 ForEach(wahl, id: \.self) { o in
                     let tt = o.components(separatedBy: " – ")
                     let an = gewaehlt == tt[0].lowercased()
-                    Button { waehlen(tt[0]) } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(tt[0]).font(.subheadline.weight(.semibold)).foregroundColor(stil.text)
-                                if tt.count > 1 { Text(tt[1]).font(.caption).foregroundColor(stil.leise) }
+                    if umgebung.antwortUmbruch {
+                        Button { waehlen(tt[0]) } label: {
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(tt[0]).font(.subheadline.weight(.semibold)).foregroundColor(stil.text)
+                                    if tt.count > 1 {
+                                        Text(tt[1]).font(.footnote).foregroundColor(stil.leise)
+                                    }
+                                }
+                                .lineLimit(nil)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                Image(systemName: an ? "checkmark.circle.fill" : "chevron.right")
+                                    .foregroundColor(an ? stil.akzent : stil.leise)
+                                    .fixedSize()
+                                    .accessibilityHidden(true)
                             }
-                            Spacer()
-                            Image(systemName: an ? "checkmark.circle.fill" : "chevron.right").foregroundColor(an ? stil.akzent : stil.leise)
+                            .padding(.horizontal, 12).padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(stil.fl2))
+                            .contentShape(Rectangle())
                         }
-                        .padding(.horizontal, 12).padding(.vertical, 10)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(stil.fl2))
+                        .buttonStyle(.plain)
+                        .disabled(fertig)
+                        .accessibilityAddTraits(an ? .isSelected : [])
+                    } else {
+                        Button { waehlen(tt[0]) } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(tt[0]).font(.subheadline.weight(.semibold)).foregroundColor(stil.text)
+                                    if tt.count > 1 { Text(tt[1]).font(.caption).foregroundColor(stil.leise) }
+                                }
+                                Spacer()
+                                Image(systemName: an ? "checkmark.circle.fill" : "chevron.right").foregroundColor(an ? stil.akzent : stil.leise)
+                            }
+                            .padding(.horizontal, 12).padding(.vertical, 10)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(stil.fl2))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(fertig)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(fertig)
                 }
             }
         } else {
@@ -1281,13 +1309,32 @@ struct FrageKarte: View {
             }
         }
         if let e = eigenOpt, !fertig {
-            HStack(spacing: 8) {
-                TextField(String(e.dropFirst(6)).isEmpty ? "Eigene Antwort" : String(e.dropFirst(6)), text: $eigen)
-                    .padding(.horizontal, 12).padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(stil.fl2))
-                    .submitLabel(.send)
-                    .onSubmit { if !eigen.isEmpty { waehlen(eigen) } }
-                Button("OK") { if !eigen.isEmpty { waehlen(eigen) } }.font(.subheadline.weight(.semibold)).foregroundColor(stil.akzent)
+            if umgebung.antwortUmbruch {
+                VStack(alignment: .trailing, spacing: 8) {
+                    TextField(String(e.dropFirst(6)).isEmpty ? "Eigene Antwort" : String(e.dropFirst(6)), text: $eigen)
+                        .padding(.horizontal, 12).padding(.vertical, 9)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(stil.fl2))
+                        .submitLabel(.send)
+                        .onSubmit { if !eigen.isEmpty { waehlen(eigen) } }
+                    Button { if !eigen.isEmpty { waehlen(eigen) } } label: {
+                        Text("OK").font(.subheadline.weight(.semibold)).foregroundColor(stil.akzent)
+                            .padding(.horizontal, 12)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .background(Capsule().fill(stil.fl2))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    TextField(String(e.dropFirst(6)).isEmpty ? "Eigene Antwort" : String(e.dropFirst(6)), text: $eigen)
+                        .padding(.horizontal, 12).padding(.vertical, 9)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(stil.fl2))
+                        .submitLabel(.send)
+                        .onSubmit { if !eigen.isEmpty { waehlen(eigen) } }
+                    Button("OK") { if !eigen.isEmpty { waehlen(eigen) } }.font(.subheadline.weight(.semibold)).foregroundColor(stil.akzent)
+                }
             }
         }
     }

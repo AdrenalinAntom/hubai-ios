@@ -18,9 +18,14 @@ struct ChatStil {
     var text: Color
     var leise: Color
     var hell: Bool
+    let eckig: Bool
+    let faktor: CGFloat?
 
     static func aus(_ d: [String: Any], akzent: UIColor, hintergrund: UIColor, hell: Bool) -> ChatStil {
         func f(_ k: String, _ alt: UIColor) -> Color { Color(uiColor: UIColor(hubaiHex: d[k] as? String) ?? alt) }
+        // JSON-Zahlen wie 1 lassen sich ebenfalls zu Bool überbrücken.
+        let neu = (d["neu"] as? NSNumber).map { CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue } ?? false
+        let groesse = neu ? d["chat_groesse"] as? String : nil
         return ChatStil(
             akzent: Color(uiColor: akzent),
             bg: Color(uiColor: hintergrund),
@@ -29,7 +34,9 @@ struct ChatStil {
             rand: f("rand", hell ? UIColor(hubaiHex: "#E3E6EC")! : UIColor(hubaiHex: "#262C38")!),
             text: f("text", hell ? UIColor(hubaiHex: "#11141B")! : UIColor(hubaiHex: "#F2F4F8")!),
             leise: f("leise", hell ? UIColor(hubaiHex: "#646C7C")! : UIColor(hubaiHex: "#9AA3B2")!),
-            hell: hell)
+            hell: hell,
+            eckig: neu && d["chat_stil"] as? String == "eckig",
+            faktor: groesse == "klein" ? 0.9 : groesse == "gross" ? 1.17 : nil)
     }
 }
 
@@ -346,7 +353,28 @@ extension EnvironmentValues {
     }
 }
 
+/// Einmal relativ zur Systemschrift skalieren. Ohne Sondergröße bleiben die nativen Textstile.
+struct ChatSchrift: DynamicProperty {
+    @ScaledMetric(relativeTo: .body) private var basis: CGFloat = 17
+
+    init() {}
+
+    func punkte(_ stil: ChatStil) -> CGFloat? {
+        return stil.faktor.map { basis * $0 }
+    }
+
+    func text(_ stil: ChatStil) -> Font {
+        return punkte(stil).map { Font.system(size: $0) } ?? .body
+    }
+
+    func titel(_ stil: ChatStil, gross: Bool) -> Font {
+        guard let p = punkte(stil) else { return gross ? .title3.weight(.bold) : .headline }
+        return gross ? .system(size: p * 1.18, weight: .bold) : .system(size: p, weight: .semibold)
+    }
+}
+
 struct AntwortInhalt: View {
+    var schrift = ChatSchrift()
     let text: String
     let stil: ChatStil
     let aktionen: ChatAktionen
@@ -371,25 +399,25 @@ struct AntwortInhalt: View {
         switch b {
         case .absatz(let t):
             if live {
-                Text(ChatParser.inline(t)).font(.body).foregroundColor(stil.text).tint(stil.akzent).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                Text(ChatParser.inline(t)).font(schrift.text(stil)).foregroundColor(stil.text).tint(stil.akzent).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
             } else { wahl(t, .body, zeilen: 3) }
         case .ueberschrift(let n, let t):
             if live {
-                Text(ChatParser.inline(t)).font(n <= 2 ? .title3.weight(.bold) : .headline).foregroundColor(stil.text).padding(.top, 4)
+                Text(ChatParser.inline(t)).font(schrift.titel(stil, gross: n <= 2)).foregroundColor(stil.text).padding(.top, 4)
             } else { wahl(t, n <= 2 ? .title3 : .headline, fett: n <= 2).padding(.top, 4) }
         case .liste(let l, let nr):
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(Array(l.enumerated()), id: \.offset) { _, e in
                     HStack(alignment: live ? .firstTextBaseline : .top, spacing: 8) {
                         if nr, let r = e.0.range(of: "^\\S+", options: .regularExpression) {
-                            Text(String(e.0[r])).font(.body.weight(.semibold).monospacedDigit()).foregroundColor(stil.leise).frame(minWidth: 18, alignment: .trailing)
+                            Text(String(e.0[r])).font(schrift.text(stil).weight(.semibold).monospacedDigit()).foregroundColor(stil.leise).frame(minWidth: 18, alignment: .trailing)
                             let rest = String(e.0[r.upperBound...]).trimmingCharacters(in: .whitespaces)
-                            if live { Text(ChatParser.inline(rest)).foregroundColor(stil.text).tint(stil.akzent).fixedSize(horizontal: false, vertical: true) }
+                            if live { Text(ChatParser.inline(rest)).font(schrift.text(stil)).foregroundColor(stil.text).tint(stil.akzent).fixedSize(horizontal: false, vertical: true) }
                             else { wahl(rest, .body) }
                         } else {
                             Circle().fill(e.1 == 0 ? stil.akzent : stil.leise).frame(width: 6, height: 6)
                                 .offset(y: live ? -3 : 0).padding(.top, live ? 0 : 8)
-                            if live { Text(ChatParser.inline(e.0)).foregroundColor(stil.text).tint(stil.akzent).fixedSize(horizontal: false, vertical: true) }
+                            if live { Text(ChatParser.inline(e.0)).font(schrift.text(stil)).foregroundColor(stil.text).tint(stil.akzent).fixedSize(horizontal: false, vertical: true) }
                             else { wahl(e.0, .body) }
                         }
                     }
@@ -401,7 +429,7 @@ struct AntwortInhalt: View {
         case .zitat(let t):
             HStack(spacing: 10) {
                 RoundedRectangle(cornerRadius: 2).fill(stil.akzent.opacity(0.8)).frame(width: 3)
-                if live { Text(ChatParser.inline(t)).foregroundColor(stil.text.opacity(0.88)).tint(stil.akzent).fixedSize(horizontal: false, vertical: true) }
+                if live { Text(ChatParser.inline(t)).font(schrift.text(stil)).foregroundColor(stil.text.opacity(0.88)).tint(stil.akzent).fixedSize(horizontal: false, vertical: true) }
                 else { wahl(t, .body, farbe: stil.text.opacity(0.88)) }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -416,7 +444,7 @@ struct AntwortInhalt: View {
 
     /// Fertige Antworten: Text direkt gedrückt halten → Wörter markieren, Griffe ziehen, kopieren (wie in Claude)
     private func wahl(_ t: String, _ stilArt: UIFont.TextStyle, fett: Bool = false, zeilen: CGFloat = 0, farbe: Color? = nil) -> some View {
-        WahlText(text: ChatParser.inline(t), art: stilArt, fett: fett, zeilenAbstand: zeilen, farbe: UIColor(farbe ?? stil.text), akzent: UIColor(stil.akzent),
+        return WahlText(text: ChatParser.inline(t), art: stilArt, punkte: schrift.punkte(stil), fett: fett, zeilenAbstand: zeilen, farbe: UIColor(farbe ?? stil.text), akzent: UIColor(stil.akzent),
                  ganz: { ChatParser.klartext(text) }, link: { aktionen.web($0) }, kopiert: { aktionen.melden("Kopiert") })
     }
 }
@@ -426,6 +454,7 @@ struct AntwortInhalt: View {
 struct WahlText: UIViewRepresentable {
     let text: AttributedString
     let art: UIFont.TextStyle
+    let punkte: CGFloat?
     var fett = false
     var zeilenAbstand: CGFloat = 0
     let farbe: UIColor
@@ -444,7 +473,6 @@ struct WahlText: UIViewRepresentable {
         t.backgroundColor = .clear
         t.textContainerInset = .zero
         t.textContainer.lineFragmentPadding = 0
-        t.adjustsFontForContentSizeCategory = true
         t.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         t.setContentHuggingPriority(.defaultHigh, for: .vertical)
         t.delegate = context.coordinator
@@ -455,7 +483,8 @@ struct WahlText: UIViewRepresentable {
         context.coordinator.ganz = ganz
         context.coordinator.link = link
         context.coordinator.kopiert = kopiert
-        let neu = Self.bauen(text, art: art, fett: fett, zeilen: zeilenAbstand, farbe: farbe)
+        t.adjustsFontForContentSizeCategory = punkte == nil
+        let neu = Self.bauen(text, art: art, punkte: punkte, fett: fett, zeilen: zeilenAbstand, farbe: farbe)
         if t.attributedText != neu { t.attributedText = neu }
         t.linkTextAttributes = [.foregroundColor: akzent]
         t.tintColor = akzent
@@ -468,9 +497,16 @@ struct WahlText: UIViewRepresentable {
         return CGSize(width: b, height: ceil(g.height))
     }
 
-    static func schrift(_ art: UIFont.TextStyle, fett: Bool, kursiv: Bool = false, code: Bool = false) -> UIFont {
-        let basis = UIFont.preferredFont(forTextStyle: art)
-        if code { return UIFontMetrics(forTextStyle: art).scaledFont(for: .monospacedSystemFont(ofSize: basis.pointSize * 0.92, weight: fett ? .semibold : .regular)) }
+    static func schrift(_ art: UIFont.TextStyle, punkte: CGFloat?, fett: Bool, kursiv: Bool = false, code: Bool = false) -> UIFont {
+        let basis: UIFont
+        if let punkte {
+            let p = art == .title3 ? punkte * 1.18 : punkte
+            if code { return .monospacedSystemFont(ofSize: p * 0.92, weight: fett ? .semibold : .regular) }
+            basis = .systemFont(ofSize: p, weight: art == .headline ? .semibold : .regular)
+        } else {
+            basis = UIFont.preferredFont(forTextStyle: art)
+            if code { return UIFontMetrics(forTextStyle: art).scaledFont(for: .monospacedSystemFont(ofSize: basis.pointSize * 0.92, weight: fett ? .semibold : .regular)) }
+        }
         var z = basis.fontDescriptor.symbolicTraits
         if fett { z.insert(.traitBold) }
         if kursiv { z.insert(.traitItalic) }
@@ -478,7 +514,7 @@ struct WahlText: UIViewRepresentable {
         return UIFont(descriptor: d, size: 0)
     }
 
-    static func bauen(_ a: AttributedString, art: UIFont.TextStyle, fett: Bool, zeilen: CGFloat, farbe: UIColor) -> NSAttributedString {
+    static func bauen(_ a: AttributedString, art: UIFont.TextStyle, punkte: CGFloat?, fett: Bool, zeilen: CGFloat, farbe: UIColor) -> NSAttributedString {
         let absatz = NSMutableParagraphStyle()
         absatz.lineSpacing = zeilen
         let m = NSMutableAttributedString()
@@ -486,7 +522,7 @@ struct WahlText: UIViewRepresentable {
             let stueck = String(a[lauf.range].characters)
             let i = lauf.inlinePresentationIntent ?? []
             var attr: [NSAttributedString.Key: Any] = [
-                .font: schrift(art, fett: fett || i.contains(.stronglyEmphasized), kursiv: i.contains(.emphasized), code: i.contains(.code)),
+                .font: schrift(art, punkte: punkte, fett: fett || i.contains(.stronglyEmphasized), kursiv: i.contains(.emphasized), code: i.contains(.code)),
                 .foregroundColor: farbe,
                 .paragraphStyle: absatz,
             ]

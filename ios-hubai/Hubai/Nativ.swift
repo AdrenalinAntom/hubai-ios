@@ -961,6 +961,7 @@ private struct FotoEntwurf: Identifiable {
 
 @MainActor
 struct ChatAnsicht: View {
+    private var schrift = ChatSchrift()
     @StateObject var m: ChatModell
     let stil: ChatStil
     let umgebung: ChatUmgebung
@@ -1553,11 +1554,11 @@ struct ChatAnsicht: View {
             if !text.isEmpty || n.sprache {
                 VStack(alignment: .leading, spacing: 3) {
                     if n.sprache { Label("Sprachnachricht", systemImage: "mic.fill").font(.caption2.weight(.semibold)).foregroundColor(.white.opacity(0.85)) }
-                    if !text.isEmpty { Text(ChatParser.inline(text)).font(.body).foregroundColor(.white).tint(.white) }
+                    if !text.isEmpty { Text(ChatParser.inline(text)).font(schrift.text(stil)).foregroundColor(.white).tint(.white) }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
-                .background(umgebung.neu ? AnyShape(ChatBlasenForm(kleineEcke: .bottomRight)).fill(akzent) : AnyShape(RoundedRectangle(cornerRadius: 20, style: .continuous)).fill(akzent))
+                .background(umgebung.neu ? AnyShape(ChatBlasenForm(kleineEcke: .bottomRight, eckig: stil.eckig)).fill(akzent) : AnyShape(RoundedRectangle(cornerRadius: 20, style: .continuous)).fill(akzent))
                 .contextMenu {
                     Button { UIPasteboard.general.string = text; m.melden("Kopiert") } label: { Label("Kopieren", systemImage: "doc.on.doc") }
                     Button {
@@ -2904,17 +2905,18 @@ private final class KugelKreis: NSObject, UIViewControllerAnimatedTransitioning 
 
 // MARK: - Chatblasen im neuen Aussehen (0a7be0f582, 3B.1/3B.5, VI7/VI40)
 
-/// Weich runde Blase (Radius 20), nur die Ecke auf der Sprecherseite unten ist klein (6). Reine Form, keine Messung.
+/// Chatblase (Radius 20 oder 8), nur die Ecke auf der Sprecherseite unten ist klein (6). Reine Form, keine Messung.
 struct ChatBlasenForm: Shape {
     var kleineEcke: UIRectCorner
+    var eckig: Bool
     /// Radien höchstens halbe kleinere Abmessung (sehr kurze Nachricht, z. B. 32×39 pt): Ecken überschneiden sich nie.
-    static func radien(_ breite: CGFloat, _ hoehe: CGFloat) -> (gross: CGFloat, klein: CGFloat) {
-        let g = max(0, min(20, min(breite, hoehe) / 2))
+    static func radien(_ breite: CGFloat, _ hoehe: CGFloat, eckig: Bool) -> (gross: CGFloat, klein: CGFloat) {
+        let g = max(0, min(eckig ? 8 : 20, min(breite, hoehe) / 2))
         let k = min(6, g)
         return (g, k)
     }
     func path(in rect: CGRect) -> Path {
-        let (gross, klein) = Self.radien(rect.width, rect.height)
+        let (gross, klein) = Self.radien(rect.width, rect.height, eckig: eckig)
         let tl = gross, tr = gross
         let bl = kleineEcke.contains(.bottomLeft) ? klein : gross
         let br = kleineEcke.contains(.bottomRight) ? klein : gross
@@ -2936,12 +2938,13 @@ struct ChatBlasenForm: Shape {
 extension View {
     /// Antwort links in dezenter Fläche des gewählten Stils (fl2 mit feinem Rand), rechts Luft wie bei iOS.
     func antwortBlase(_ stil: ChatStil) -> some View {
-        self
+        let form = ChatBlasenForm(kleineEcke: .bottomLeft, eckig: stil.eckig)
+        return self
             .environment(\.antwortUmbruch, true)
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(ChatBlasenForm(kleineEcke: .bottomLeft).fill(stil.fl2))
-            .overlay(ChatBlasenForm(kleineEcke: .bottomLeft).stroke(stil.rand, lineWidth: 0.5))
+            .background(form.fill(stil.fl2))
+            .overlay(form.stroke(stil.rand, lineWidth: 0.5))
             .padding(.trailing, 24)
     }
 }

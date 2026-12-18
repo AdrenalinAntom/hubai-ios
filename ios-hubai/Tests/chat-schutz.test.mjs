@@ -315,7 +315,7 @@ test('Chatblasen neu: Form, Seiten, keine leere Blase, alte Ansicht unverändert
   assert.match(form, /kleineEcke\.contains\(\.bottomLeft\) \? klein : gross/);
   assert.match(form, /kleineEcke\.contains\(\.bottomRight\) \? klein : gross/);
   assert.match(form, /let form = ChatBlasenForm\(kleineEcke: \.bottomLeft, eckig: stil\.eckig\)/);
-  assert.match(form, /\.background\(form\.fill\(stil\.fl2\)\)\s+\.overlay\(form\.stroke\(stil\.rand, lineWidth: 0\.5\)\)/);
+  assert.match(form, /\.background\(form\.fill\(stil\.fl\)\)\s+\.overlay\(form\.stroke\(stil\.rand, lineWidth: 0\.5\)\)/);
   assert.match(form, /stroke\(stil\.rand/);
   assert.doesNotMatch(form, /GeometryReader|Timer|onAppear|PreferenceKey/, 'keine Messung/Timer');
   assert.match(swift, /AntwortInhalt\(text: m\.entwurf, stil: stil, aktionen: aktionen, live: true\)\.antwortBlase\(stil\)/, 'Live-Antwort gleiche Blase, kein Sprung');
@@ -324,7 +324,7 @@ test('Chatblasen neu: Form, Seiten, keine leere Blase, alte Ansicht unverändert
 test('Chatblasen: genau eine Fläche für alle Teile, Live-Leerraum, kleine Blasen', () => {
   // 1) alle Teile (vorn, Technik-Aufklappen, rest) in EINEM Container
   const kern = swift.slice(swift.indexOf('private func antwortKern'), swift.indexOf('/// Unter jeder Antwort'));
-  assert.match(kern, /-> some View \{\s+VStack\(alignment: \.leading, spacing: 10\) \{\s+if umgebung\.neu, let t = ChatText\.technikTeile\(text\)/);
+  assert.match(kern, /-> some View \{\s+VStack\(alignment: \.trailing, spacing: 3\) \{\s+VStack\(alignment: \.leading, spacing: 10\) \{\s+if umgebung\.neu, let t = ChatText\.technikTeile\(text\)/);
   assert.doesNotMatch(kern, /@ViewBuilder/, 'ein Container statt loser Teile');
   assert.ok(kern.indexOf('TechnikEinklapper') > kern.indexOf('VStack(alignment: .leading'));
   assert.equal((swift.match(/\.antwortBlase\(stil\)/g) || []).length, 2, 'fertig + live, je einmal um den ganzen Kern');

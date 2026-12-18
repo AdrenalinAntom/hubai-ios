@@ -63,9 +63,14 @@ test('Swift-Vertrag: Darstellung nur im neuen Aussehen, keine Platzhalter', () =
   assert.match(swift, /let marken = umgebung\.neu \? ChatZeit\.marken\(m\.nachrichten\) : \[:\]/);
   assert.equal(swift.match(/ChatZeit\.marken\(/g).length, 1, 'einmal je Darstellung, nicht je Zeile (nicht quadratisch)');
   const du = swift.slice(swift.indexOf('private func duBlase'), swift.indexOf('private func zeitText'));
-  assert.match(du, /if umgebung\.neu, !text\.isEmpty \|\| n\.sprache \|\| !bilder\.isEmpty \|\| !andere\.isEmpty \{ zeitText\(n\) \}/);
+  assert.match(du, /if !text\.isEmpty \|\| n\.sprache \{[\s\S]+if umgebung\.neu \{ zeitText\(n, eigene: true\) \}[\s\S]+\.contextMenu/);
+  assert.match(du, /if umgebung\.neu, text\.isEmpty, !n\.sprache, !bilder\.isEmpty \|\| !andere\.isEmpty \{ zeitText\(n\) \}/);
+  assert.equal(du.match(/zeitText\(/g).length,2);
   const an = swift.slice(swift.indexOf('private func hubaiAntwort'), swift.indexOf('/// Alle Teile'));
-  assert.match(an, /if umgebung\.neu, !text\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\.isEmpty \|\| !extra\.isEmpty \{ zeitText\(n\) \}/);
+  assert.match(an, /if umgebung\.neu, text\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\.isEmpty, !extra\.isEmpty \{ zeitText\(n\) \}/);
+  const kern = swift.slice(swift.indexOf('private func antwortKern'), swift.indexOf('/// Unter jeder Antwort'));
+  assert.match(kern, /TechnikEinklapper[\s\S]*if umgebung\.neu \{ zeitText\(n\) \}/);
+  assert.equal((an+kern).match(/zeitText\(/g).length,2);
   const z = swift.slice(swift.indexOf('private func zeitText'), swift.indexOf('private func hubaiAntwort'));
   assert.match(z, /ChatZeit\.zeigtZeit\(n\), let z = ChatZeit\.uhrzeit\(n\.zeit\)/);
   assert.match(z, /\.font\(\.caption2\)/);

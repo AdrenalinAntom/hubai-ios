@@ -1063,11 +1063,14 @@ struct ChatAnsicht: View {
         self.start = start
     }
     private var akzent: Color { stil.akzent }
+    @ScaledMetric(relativeTo: .caption) private var kopfMinimum: CGFloat = 135
+    @Environment(\.dynamicTypeSize) private var schriftstufe
     @State private var eingabe = ""
     @State private var auswahl: [PhotosPickerItem] = []
     @State private var fotosAuf = false
     @State private var dateienAuf = false
     @State private var kameraAuf = false
+    @State private var platzFuerKamera = false
     @State private var anhaenge: [String] = []
     @State private var fotos: [FotoEntwurf] = []
     @State private var verlassen = false
@@ -1355,7 +1358,8 @@ struct ChatAnsicht: View {
                     chats
                 }
                 // Erst symmetrisch, dann die freie Breite rechts nutzen.
-                // Nur die letzte Variante darf die Beschriftung umbrechen.
+                // Lange Namen nutzen danach die verbleibende Breite mit zwei Textzeilen.
+                // Große Schrift behält die Ausweichzeile über die ganze Breite.
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
                         links
@@ -1365,6 +1369,11 @@ struct ChatAnsicht: View {
                     HStack(spacing: 8) {
                         links
                         menue.fixedSize(horizontal: true, vertical: false).frame(maxWidth: .infinity)
+                        neu
+                    }
+                    HStack(spacing: 8) {
+                        links
+                        menue.frame(minWidth: kopfMinimum, idealWidth: kopfMinimum, maxWidth: .infinity)
                         neu
                     }
                     VStack(spacing: 4) {
@@ -1387,7 +1396,7 @@ struct ChatAnsicht: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.top, 12)
+        .padding(.top, umgebung.neu ? 5 : 12)
         .padding(.bottom, 6)
         .background(stil.bg)
     }
@@ -1730,21 +1739,24 @@ struct ChatAnsicht: View {
             }
             ForEach(andere, id: \.self) { p in DateiKarte(pfad: p, stil: stil, aktionen: aktionen).frame(maxWidth: 260) }
             if !text.isEmpty || n.sprache {
-                VStack(alignment: .leading, spacing: 3) {
-                    if n.sprache { Label("Sprachnachricht", systemImage: "mic.fill").font(.caption2.weight(.semibold)).foregroundColor(.white.opacity(0.85)) }
-                    if !text.isEmpty {
-                        // Codezaun, eingerückte Zeile oder Inline-Code: auch Links im Original zeigen.
-                        let codeMuster = #"(?m)^ {0,3}(?:```|~~~)|^(?: {4}| {0,3}\t)[ \t]*\S|`[^`]+`"#
-                        if umgebung.neu && text.range(of: codeMuster, options: .regularExpression) != nil {
-                            Text(verbatim: text)
-                                .font(schrift.text(stil).monospaced())
-                                .foregroundColor(.white)
-                                .lineLimit(nil)
-                                .fixedSize(horizontal: false, vertical: true)
-                        } else {
-                            Text(ChatParser.inline(text)).font(schrift.text(stil)).foregroundColor(.white).tint(.white)
+                VStack(alignment: .trailing, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        if n.sprache { Label("Sprachnachricht", systemImage: "mic.fill").font(.caption2.weight(.semibold)).foregroundColor(.white.opacity(0.85)) }
+                        if !text.isEmpty {
+                            // Codezaun, eingerückte Zeile oder Inline-Code: auch Links im Original zeigen.
+                            let codeMuster = #"(?m)^ {0,3}(?:```|~~~)|^(?: {4}| {0,3}\t)[ \t]*\S|`[^`]+`"#
+                            if umgebung.neu && text.range(of: codeMuster, options: .regularExpression) != nil {
+                                Text(verbatim: text)
+                                    .font(schrift.text(stil).monospaced())
+                                    .foregroundColor(.white)
+                                    .lineLimit(nil)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            } else {
+                                Text(ChatParser.inline(text)).font(schrift.text(stil)).foregroundColor(.white).tint(.white)
+                            }
                         }
                     }
+                    if umgebung.neu { zeitText(n, eigene: true) }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
@@ -1758,16 +1770,16 @@ struct ChatAnsicht: View {
                     Button { auswahlText = AuswahlTextEintrag(text: text) } label: { Label("Text auswählen", systemImage: "selection.pin.in.out") }
                 }
             }
-            if umgebung.neu, !text.isEmpty || n.sprache || !bilder.isEmpty || !andere.isEmpty { zeitText(n) }
+            if umgebung.neu, text.isEmpty, !n.sprache, !bilder.isEmpty || !andere.isEmpty { zeitText(n) }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 48)
     }
 
-    /// Dezente Uhrzeit (lokale Zeitzone) unter der Nachricht; ohne belegte Zeit nichts.
-    @ViewBuilder private func zeitText(_ n: ChatNachricht) -> some View {
+    /// Uhrzeit in der Blase, bei reinen Medien daneben. Keine Schätzung.
+    @ViewBuilder private func zeitText(_ n: ChatNachricht, eigene: Bool = false) -> some View {
         if ChatZeit.zeigtZeit(n), let z = ChatZeit.uhrzeit(n.zeit) {
-            Text(z).font(.caption2).foregroundColor(stil.leise)
+            Text(z).font(.caption2).monospacedDigit().foregroundColor(eigene ? Color.white : stil.leise)
                 .accessibilityLabel("Gesendet um \(z)")
         }
     }
@@ -1776,7 +1788,7 @@ struct ChatAnsicht: View {
         let (text, extra) = ChatText.antwortMedien(n.text, neu: umgebung.neu)
         let letzte = i == m.nachrichten.count - 1
         let chat = m.id
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: umgebung.neu ? 4 : 10) {
             if !umgebung.neu && !n.schritte.isEmpty { FertigSchritte(schritte: n.schritte, dauer: n.dauer, akzent: akzent) }
             if umgebung.neu {
                 let schrittFehler = n.schritte.contains(where: { $0.fehler })
@@ -1798,7 +1810,7 @@ struct ChatAnsicht: View {
                 antwortKern(text, n, i)
             }
             if !extra.isEmpty { BilderAnsicht(pfade: extra, stil: stil, aktionen: aktionen) }
-            if umgebung.neu, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !extra.isEmpty { zeitText(n) }
+            if umgebung.neu, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !extra.isEmpty { zeitText(n) }
             if n.gestoppt { Text("Gestoppt").font(.caption).foregroundColor(stil.leise) }
             if vorleser.aktiv == n.id { VorleseLeiste(stil: stil).transition(.opacity) }
             if umgebung.neu { aktionsZeileNeu(n, letzte: letzte) } else { aktionsZeile(n, letzte: letzte) }
@@ -1808,14 +1820,17 @@ struct ChatAnsicht: View {
 
     /// Alle Teile (auch „Technisch“) in EINEM Container, damit die Blase genau eine Fläche ist.
     private func antwortKern(_ text: String, _ n: ChatNachricht, _ i: Int) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if umgebung.neu, let t = ChatText.technikTeile(text) {
-                if !t.vorn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { AntwortInhalt(text: t.vorn, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id) }
-                TechnikEinklapper(stil: stil) { AntwortInhalt(text: t.technik, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id + "-technik") }
-                if !t.rest.isEmpty { AntwortInhalt(text: t.rest, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id) }
-            } else {
-                AntwortInhalt(text: text, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id)
+        VStack(alignment: .trailing, spacing: 3) {
+            VStack(alignment: .leading, spacing: 10) {
+                if umgebung.neu, let t = ChatText.technikTeile(text) {
+                    if !t.vorn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { AntwortInhalt(text: t.vorn, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id) }
+                    TechnikEinklapper(stil: stil) { AntwortInhalt(text: t.technik, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id + "-technik") }
+                    if !t.rest.isEmpty { AntwortInhalt(text: t.rest, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id) }
+                } else {
+                    AntwortInhalt(text: text, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id)
+                }
             }
+            if umgebung.neu { zeitText(n) }
         }
     }
 
@@ -2138,10 +2153,23 @@ struct ChatAnsicht: View {
                     // Die Tippflächen nutzen den Innenrand, ohne das Textfeld zu verkleinern.
                     HStack(alignment: .center, spacing: 0) {
                         anhangMenue
-                        TextField("Nachricht an Hubai", text: $eingabe, axis: .vertical)
+                        TextField("Frag Hubai", text: $eingabe, axis: .vertical)
                             .lineLimit(1...6).multilineTextAlignment(.leading)
                             .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
                             .focused($fokus).foregroundColor(stil.text)
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(RoundedRectangle(cornerRadius: 22).fill(stil.fl))
+                            .overlay(RoundedRectangle(cornerRadius: 22).stroke(stil.rand, lineWidth: 0.5))
+                        if kameraDirekt {
+                            Button {
+                                guard kameraDirekt else { return }
+                                kameraAuf = true
+                            } label: {
+                                Image(systemName: "camera").font(.body).foregroundColor(stil.text)
+                                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                            }
+                            .accessibilityLabel("Foto aufnehmen")
+                        }
                         eingabeAktionen
                     }
                     .padding(.horizontal, -6)
@@ -2164,14 +2192,28 @@ struct ChatAnsicht: View {
             .padding(.horizontal, umgebung.neu ? 7 : 12)
             .padding(.top, umgebung.neu ? 5 : 10)
             .padding(.bottom, umgebung.neu ? 5 : 8)
-            .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(stil.fl))
-            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
+            .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(umgebung.neu ? Color.clear : stil.fl))
+            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(umgebung.neu ? Color.clear : stil.rand, lineWidth: 0.5))
             .padding(.horizontal, 10)
         }
         .padding(.top, 6)
         .padding(.bottom, 6)
         .background(stil.bg.opacity(0.96).ignoresSafeArea(edges: .bottom))
+        .onGeometryChange(for: Bool.self) { $0.size.width >= 350 } action: { platzFuerKamera = $0 }
         .onChange(of: angebot) { _ in vorschlagsBlatt = nil }
+    }
+
+    // Auch vor Aufnahmebeginn und zwischen Stopp und Rückmeldung schützen.
+    private var kameraFrei: Bool {
+        !mikroBeruehrt && !druck.aktiv && !mic.hoert && !mic.prueft && !mic.sendenNachStopp
+    }
+
+    // Beim Schreiben und bei großer Schrift bleibt die Kamera unter Plus.
+    private var kameraDirekt: Bool {
+        umgebung.neu && platzFuerKamera && schriftstufe <= .large && kameraFrei &&
+            !fokus && !wechselGesperrt && !wechselt &&
+            !m.laeuft && !m.laedtHoch && !sprachmodus && !fotosAuf && !dateienAuf &&
+            UIImagePickerController.isSourceTypeAvailable(.camera)
     }
 
     private var anhangMenue: some View {
@@ -2193,7 +2235,11 @@ struct ChatAnsicht: View {
                 } label: { Label("Bilder einfügen", systemImage: "doc.on.clipboard") }
             }
             if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                Button { kameraAuf = true } label: { Label("Kamera", systemImage: "camera") }
+                Button {
+                    guard !umgebung.neu || kameraFrei else { return }
+                    kameraAuf = true
+                } label: { Label("Kamera", systemImage: "camera") }
+                .disabled(umgebung.neu && !kameraFrei)
             }
             Button { dateienAuf = true } label: { Label("Dateien", systemImage: "folder") }
         } label: {
@@ -2201,7 +2247,7 @@ struct ChatAnsicht: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundColor(stil.leise)
                 .frame(width: 34, height: 34)
-                .background(Circle().fill(stil.fl2))
+                .background(Circle().fill(umgebung.neu ? stil.fl : stil.fl2))
                 .eingabeTippflaeche(umgebung.neu)
         }
         .accessibilityLabel("Foto oder Datei anhängen")
@@ -2239,8 +2285,8 @@ struct ChatAnsicht: View {
             .transition(.scale.combined(with: .opacity))
         } else if leer {
             Button { fokus = false; sprachmodus = true } label: {
-                Image(systemName: "waveform").font(.system(size: 15, weight: .bold)).foregroundColor(stil.hell ? .white : .black)
-                    .frame(width: 34, height: 34).background(Circle().fill(stil.text))
+                Image(systemName: "waveform").font(.system(size: 15, weight: .bold)).foregroundColor(umgebung.neu ? .white : (stil.hell ? .white : .black))
+                    .frame(width: 34, height: 34).background(Circle().fill(umgebung.neu ? akzent : stil.text))
                     .eingabeTippflaeche(umgebung.neu)
             }
             .accessibilityLabel("Live-Gespräch starten")
@@ -3225,14 +3271,14 @@ extension View {
             }
     }
 
-    /// Antwort links in dezenter Fläche des gewählten Stils (fl2 mit feinem Rand), rechts Luft wie bei iOS.
+    /// Gleiche Fläche wie in der Eingabe und im Projektchat.
     func antwortBlase(_ stil: ChatStil) -> some View {
         let form = ChatBlasenForm(kleineEcke: .bottomLeft, eckig: stil.eckig)
         return self
             .environment(\.antwortUmbruch, true)
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(form.fill(stil.fl2))
+            .background(form.fill(stil.fl))
             .overlay(form.stroke(stil.rand, lineWidth: 0.5))
             .padding(.trailing, 24)
     }

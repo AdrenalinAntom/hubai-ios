@@ -38,7 +38,9 @@ test('Chatname nur einmal im neuen Kopf, ursprüngliche Schreibweise und Projekt
 test('Zentriert, kompakt, eigene Zeile – jeweils dieselben Tasten', () => {
   const layout = kopf.slice(kopf.indexOf('ViewThatFits(in: .horizontal)'), kopf.indexOf('HStack(spacing: 10)')).replace(/\s+/g, ' ');
   const mitte = 'HStack(spacing: 8) { links menue.fixedSize(horizontal: true, vertical: false).frame(maxWidth: .infinity) neu';
-  assert.ok(layout.includes(mitte + '.frame(width: 96, alignment: .trailing) } ' + mitte + ' } VStack(spacing: 4) { HStack(spacing: 8) { links Spacer(minLength: 0) neu } menue }'));
+  const flexibel = 'HStack(spacing: 8) { links menue.frame(minWidth: kopfMinimum, idealWidth: kopfMinimum, maxWidth: .infinity) neu }';
+  assert.match(swift, /@ScaledMetric\(relativeTo: \.caption\) private var kopfMinimum: CGFloat = 135/);
+  assert.ok(layout.includes(mitte + '.frame(width: 96, alignment: .trailing) } ' + mitte + ' } ' + flexibel + ' VStack(spacing: 4) { HStack(spacing: 8) { links Spacer(minLength: 0) neu } menue }'));
   assert.match(kopf, /let links = HStack\(spacing: 8\).*?"Zurück".*?chats\s*\}/s);
   assert.match(kopf, /\.padding\(\.horizontal, 14\)/);
   assert.match(auswahl, /HStack\(spacing: 4\).*?padding\(\.horizontal, 8\)/s);
@@ -47,7 +49,7 @@ test('Zentriert, kompakt, eigene Zeile – jeweils dieselben Tasten', () => {
 // Synthetische Textbreiten in pt, keine Messung von SwiftUI oder SF Symbols.
 test('Platz für kurze und lange Namen bei normaler und großer Schrift', () => {
   const faelle = new Set();
-  for (const breite of [320, 375, 390, 430]) for (const faktor of [1, 1.5, 2, 3]) {
+  for (const breite of [320, 375, 390, 393, 430]) for (const faktor of [1, 1.5, 2, 3]) {
     for (const name of ['Hubai', 'Ein sehr langes Projekt mit vielen verschiedenen Aufgaben']) for (const ki of namen) {
       const innen = breite - 2 * 14;
       const links = 44 * 2 + 8;
@@ -55,13 +57,18 @@ test('Platz für kurze und lange Namen bei normaler und großer Schrift', () => 
       const zusatz = 2 * 8 + 4 + 12 * faktor;
       const mittig = innen - 2 * (links + 8);
       const kompakt = innen - links - 44 - 2 * 8;
-      const platz = text + zusatz <= mittig ? mittig : text + zusatz <= kompakt ? kompakt : innen;
-      faelle.add(platz === mittig ? 'mittig' : platz === kompakt ? 'kompakt' : 'unten');
+      const flexibel = text + zusatz > kompakt && 135 * faktor <= kompakt;
+      const platz = text + zusatz <= mittig ? mittig : text + zusatz <= kompakt || flexibel ? kompakt : innen;
+      faelle.add(flexibel ? 'flexibel' : platz === mittig ? 'mittig' : platz === kompakt ? 'kompakt' : 'unten');
+      if (breite === 393 && name !== 'Hubai') {
+        assert.equal(flexibel, faktor <= 1.5);
+        assert.equal(platz, faktor <= 1.5 ? 209 : innen);
+      }
       assert.ok(platz - zusatz >= ki.length * 7 * faktor);
       if (breite === 320 && faktor === 1 && name === 'Hubai' && ki === 'Automatisch') {
         assert.equal(platz - zusatz, 104);
       }
     }
   }
-  assert.equal(faelle.size, 3);
+  assert.equal(faelle.size, 4);
 });

@@ -1105,11 +1105,6 @@ struct ChatAnsicht: View {
         ZStack(alignment: .topLeading) {
             VStack(spacing: 0) {
                 kopf
-                if umgebung.neu && !m.istNeu && !m.titel.isEmpty {
-                    Text(m.titel).font(.largeTitle.bold()).lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 16).accessibilityAddTraits(.isHeader)
-                }
                 if m.istNeu && m.nachrichten.isEmpty && !m.laeuft {
                     if umgebung.neu {
                         reiterLeiste
@@ -1299,6 +1294,7 @@ struct ChatAnsicht: View {
     }
 
     private var kopf: some View {
+        let chatID = m.id
         let chats = rundKnopf(umgebung.neu ? "bubble.left.and.bubble.right" : "line.3.horizontal", "Alle Chats") { fokus = false; withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = true } }
             .disabled(wechselGesperrt)
         let neu = rundKnopf("square.and.pencil", "Neuer Chat") { Vorleser.shared.stopp(); withAnimation(.easeOut(duration: 0.2)) { m.wechseln("neu") }; fokus = true }
@@ -1312,6 +1308,12 @@ struct ChatAnsicht: View {
             }
             if !m.istNeu {
                 Section {
+                    if umgebung.neu {
+                        Button {
+                            guard chatID == m.id, !m.istNeu else { return }
+                            auswahlText = AuswahlTextEintrag(text: kopfDetails)
+                        } label: { Label("Chatname und Projekt anzeigen", systemImage: "info.circle") }
+                    }
                     Button { neuerName = m.titel; umbenennenAuf = true } label: { Label("Umbenennen", systemImage: "pencil") }
                     Button { Task { await m.anheften() } } label: { Label(m.angeheftet ? "Nicht mehr anheften" : "Anheften", systemImage: m.angeheftet ? "pin.slash" : "pin") }
                     Button { umgebung.teilenText(m.alsText) } label: { Label("Chat teilen", systemImage: "square.and.arrow.up") }
@@ -1390,12 +1392,30 @@ struct ChatAnsicht: View {
         .background(stil.bg)
     }
 
+    private var kopfName: String {
+        if !m.istNeu && !m.titel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return m.titel }
+        return m.projekt?.name ?? "Hubai"
+    }
+
+    private var kopfDetails: String {
+        if let projekt = m.projekt?.name, projekt != kopfName {
+            return "\(kopfName)\nProjekt: \(projekt)"
+        }
+        return kopfName
+    }
+
     private var kopfAuswahl: some View {
-        let name = m.projekt?.name ?? "Hubai"
+        let name = kopfName
         return HStack(spacing: 4) {
             VStack(spacing: 0) {
                 Text(name).font(.subheadline.weight(.semibold)).lineLimit(2)
-                Text(kiName).font(.caption).lineLimit(nil)
+                HStack(spacing: 4) {
+                    if let projekt = m.projekt?.name, projekt != name {
+                        Text(projekt).font(.caption).lineLimit(1)
+                        Text("·").font(.caption)
+                    }
+                    Text(kiName).font(.caption).lineLimit(nil).layoutPriority(1)
+                }
             }
             .multilineTextAlignment(.center)
             Image(systemName: "chevron.down").font(.caption2.bold()).accessibilityHidden(true)
@@ -1408,7 +1428,8 @@ struct ChatAnsicht: View {
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(stil.rand, lineWidth: 0.5))
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(m.istNeu ? Text("\(name), KI auswählen") : Text("\(name), KI auswählen und Chatmenü öffnen"))
+        .accessibilityLabel(m.istNeu ? Text("\(name), KI auswählen") : Text("\(kopfDetails), KI auswählen und Chatmenü öffnen"))
+        .accessibilityAddTraits(.isHeader)
         .accessibilityValue(Text(kiName))
     }
 

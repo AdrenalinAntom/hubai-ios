@@ -11,14 +11,28 @@ test('Neuer Kopf zeigt die aktuelle Auswahl und spricht den vollen Namen', () =>
   assert.deepEqual(namen, ['Automatisch', 'Claude', 'ChatGPT', 'Gemini']);
   assert.match(kopf, /first \{ \$0\.0 == m\.ki \}/);
   assert.match(kopf, /if umgebung\.neu \{\s*kopfAuswahl\s*\} else \{\s*HStack\(spacing: 7\)/);
-  assert.match(auswahl, /let name = m\.projekt\?\.name \?\? "Hubai"/);
+  assert.match(auswahl, /let name = kopfName/);
+  assert.match(kopf, /return m\.projekt\?\.name \?\? "Hubai"/);
   assert.match(auswahl, /Text\(name\).*subheadline.*lineLimit\(2\)/);
   assert.match(auswahl, /Text\(kiName\).*font\(\.caption\).*lineLimit\(nil\)/);
-  assert.match(auswahl, /accessibilityLabel.*\\\(name\).*KI auswählen.*Chatmenü/);
+  assert.match(auswahl, /accessibilityLabel.*\\\(name\).*KI auswählen.*\\\(kopfDetails\).*Chatmenü/);
   assert.ok(auswahl.includes('.accessibilityValue(Text(kiName))'));
   assert.doesNotMatch(auswahl, /minimumScaleFactor|dynamicTypeSize|truncationMode/);
   assert.match(auswahl, /frame\(minHeight: 44\)\s*\.fixedSize\(horizontal: false, vertical: true\)/);
   assert.equal(kopf.match(/frame\(width: 44, height: 44\)/g)?.length, 2);
+});
+
+test('Chatname nur einmal im neuen Kopf, ursprüngliche Schreibweise und Projekt bleiben zugänglich', () => {
+  const inhalt = swift.slice(swift.indexOf('private var chatInhalt:'), swift.indexOf('// MARK: Kopf (H2)'));
+  assert.doesNotMatch(inhalt, /Text\(m\.titel\)|largeTitle/);
+  assert.match(kopf, /if !m\.istNeu && !m\.titel\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\.isEmpty \{ return m\.titel \}/);
+  assert.ok(kopf.includes('return "\\(kopfName)\\nProjekt: \\(projekt)"'));
+  assert.match(auswahl, /projekt != name[\s\S]*Text\(projekt\)[\s\S]*Text\(kiName\).*layoutPriority\(1\)/);
+  assert.match(auswahl, /accessibilityAddTraits\(\.isHeader\)/);
+  const details = kopf.slice(kopf.indexOf('if !m.istNeu {'), kopf.indexOf('Button { neuerName'));
+  assert.match(details, /if umgebung\.neu \{\s*Button \{\s*guard chatID == m\.id, !m\.istNeu else \{ return \}\s*auswahlText = AuswahlTextEintrag\(text: kopfDetails\)/);
+  assert.doesNotMatch(details, /senden|wechseln|eingabe|fokus|umbenennen/);
+  assert.ok(kopf.includes('m.projekt?.name ?? (umgebung.neu || m.istNeu || m.titel.isEmpty ? "Hubai" : m.titel)'));
 });
 
 test('Zentriert, kompakt, eigene Zeile – jeweils dieselben Tasten', () => {

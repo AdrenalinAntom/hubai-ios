@@ -79,7 +79,19 @@ enum Uebergabe {
                 document.body?.classList.contains('gesperrt')) return 'sperrbild';
             if (!offen()) { melden(); return false; }
             switch (art) {
-            case 'rueckkehr': case 'chat': return true;
+            case 'rueckkehr': return true;
+            case 'chat':
+                if (wert === 'live') {
+                    // Über Formularen und Entwürfen nur das Gespräch öffnen.
+                    // Nie einen Seitenwechsel oder die Aufgabe einer Eingabe erzwingen.
+                    const hat = selector => document.querySelector(selector);
+                    if (hat('.nimmtauf,.aufnahme3:not([hidden])')) return false;
+                    const uebersicht = hat('#inhalt #hbSeg, #inhalt .b8k, #inhalt #pjRolle');
+                    const behalten = hat('dialog[open],.blatt2,.kioffen,[contenteditable=true],#cAnh:not([hidden]),#cAnh[aria-busy=true],.lokal3:not(:empty),#cs[data-busy],#cs:disabled,.kwackeln,#inhalt form') ||
+                        Array.from(document.querySelectorAll('#inhalt textarea, #inhalt input')).some(f => f.value);
+                    if (uebersicht && !behalten && typeof window.hubaiFab === 'function') window.hubaiFab();
+                }
+                return true;
             case 'leiste': window.hubaiLeiste(wert); break;
             case 'lang': window.hubaiLeisteLang(); break;
             case 'fab': window.hubaiFab(wert || undefined); break;

@@ -1086,7 +1086,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
               presentedViewController == nil, linkLaeuft == nil else { return }
         chatWechsel = true
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        uebergabe("chat") { [weak self] ok in
+        uebergabe("chat", "live") { [weak self] ok in
             guard let self else { return }
             self.chatWechsel = false
             guard ok, self.leiste.neu, self.leisteAn, self.nimmtWeitereZieleAn,

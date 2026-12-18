@@ -603,6 +603,9 @@ struct SprachModus: View {
     let stil: ChatStil
     let schliessen: () -> Void
     var ausKugel = false
+    var puls: ((Bool) -> Void)? = nil
+    @Environment(\.accessibilityReduceMotion) private var wenigerBewegung
+    @Environment(\.scenePhase) private var phase
     @StateObject private var s = SprachSteuerung()
     // Live über hubai (Antonius 13.12.), sonst der bisherige Weg (Erkennen → Hubai-Chat → Vorlesen)
     @StateObject private var live = LiveSteuerung()
@@ -635,7 +638,60 @@ struct SprachModus: View {
         }
     }
 
-    var body: some View {
+    private var pulsAktiv: Bool {
+        ausKugel && phase == .active && !wenigerBewegung && mitLive &&
+            live.bereit && live.mikroLiefert && !live.stumm && live.meldung == nil
+    }
+
+    // Nur der Aufruf über die Startleiste lässt die bisherige Seite sichtbar.
+    // Fehler und der alternative Sprachmodus behalten ihre vollständige Ansicht.
+    private var gespraechskarte: some View {
+        GeometryReader { platz in
+            ZStack(alignment: .bottom) {
+                Color.black.opacity(0.18).ignoresSafeArea()
+                VStack(spacing: 10) {
+                    if !duText.isEmpty || !hubaiText.isEmpty || !live.auftraege.isEmpty {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 6) {
+                                if !duText.isEmpty { Text(duText).foregroundStyle(.secondary) }
+                                if !hubaiText.isEmpty { Text(hubaiText).fontWeight(.medium) }
+                                if !live.auftraege.isEmpty {
+                                    Text("Hubai arbeitet im Hintergrund").font(.caption)
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(maxHeight: min(174, platz.size.height * 0.24))
+                    }
+                    HStack(spacing: 8) {
+                        Button { live.stummSchalten() } label: {
+                            Image(systemName: live.stumm ? "mic.slash.fill" : "mic.fill")
+                                .frame(width: 44, height: 44).background(.thinMaterial, in: Circle())
+                        }
+                        .disabled(!live.bereit)
+                        .accessibilityLabel(live.stumm ? "Mikrofon einschalten" : "Stummschalten")
+                        Button { live.kugelTippen() } label: {
+                            VStack(spacing: 3) {
+                                Text("Hubai Live").font(.subheadline.bold())
+                                Text(zustandText).font(.caption).multilineTextAlignment(.center)
+                            }.frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                        }
+                        .accessibilityHint("Beim Sprechen zum Unterbrechen tippen")
+                        Button { beenden() } label: {
+                            Image(systemName: "xmark").font(.body.bold()).foregroundStyle(.white)
+                                .frame(width: 44, height: 44).background(Color.red, in: Circle())
+                        }.accessibilityLabel("Gespräch beenden")
+                    }.layoutPriority(1)
+                }
+                .buttonStyle(.plain)
+                .padding(14)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(.white.opacity(0.2)))
+                .padding(.horizontal, 14)
+                .padding(.bottom, platz.size.height > 260 ? 84 : 8)
+            }
+        }
+    }
+
+    private var vollbild: some View {
         ZStack {
             RadialGradient(colors: [Color(red: 0.08, green: 0.1, blue: 0.18), Color(red: 0.02, green: 0.03, blue: 0.05)], center: UnitPoint(x: 0.5, y: 0.38), startRadius: 10, endRadius: 520).ignoresSafeArea()
             VStack(spacing: 0) {
@@ -687,17 +743,26 @@ struct SprachModus: View {
             }
         }
         .preferredColorScheme(.dark)
+    }
+
+    var body: some View {
+        ZStack {
+            if ausKugel && mitLive && live.meldung == nil { gespraechskarte }
+            else { vollbild }
+        }
+        .onChange(of: pulsAktiv) { aktiv in puls?(aktiv) }
         .onAppear {
             Weckwort.shared.pause()
             Vorleser.shared.stopp()
             mitLive = true
             live.start()
         }
-        .onDisappear { live.ende(); s.ende(); Weckwort.shared.weiter() }
+        .onDisappear { puls?(false); live.ende(); s.ende(); Weckwort.shared.weiter() }
     }
 
     /// Nach einem Live-Gespräch steht die Mitschrift als Chat „Live-Gespräch …“ da: den zeigen
     private func beenden() {
+        puls?(false)
         let id = mitLive ? live.chatID : nil
         live.ende(); s.ende()
         if !ausKugel, let id = id { m.wechseln(id, titel: "Live-Gespräch") }

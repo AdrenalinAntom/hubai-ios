@@ -139,8 +139,18 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
     private var klassischesMenue: UIMenu?
     private lazy var halten = UILongPressGestureRecognizer(target: self, action: #selector(kugelHalten(_:)))
 
-    func kugelMitte(in ziel: UIView) -> CGPoint {
-        fab.convert(CGPoint(x: fab.bounds.midX, y: fab.bounds.midY), to: ziel)
+    func livePuls(_ aktiv: Bool) {
+        let name = "hubai.livePuls"
+        fab.layer.removeAnimation(forKey: name)
+        guard aktiv, neu, !UIAccessibility.isReduceMotionEnabled else { return }
+        let puls = CABasicAnimation(keyPath: "transform.scale")
+        puls.fromValue = 1.0
+        puls.toValue = 1.085
+        puls.duration = 0.85
+        puls.autoreverses = true
+        puls.repeatCount = .infinity
+        puls.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        fab.layer.add(puls, forKey: name)
     }
 
     @objc private func kugelHalten(_ g: UILongPressGestureRecognizer) {
@@ -1080,7 +1090,7 @@ struct ChatAnsicht: View {
     @State private var ausSprache = false
     @ObservedObject private var mic: ChatMikro
     @ObservedObject private var vorleser = Vorleser.shared
-    // Sprechen-Knopf: halten = beim Loslassen senden, kurz tippen = freihändig (nochmal tippen = Text ins Feld)
+    // Im neuen Chat beendet nur ein eigener Tipp auf Stopp oder den Pfeil das Diktat.
     @GestureState private var mikroBeruehrt = false
     @State private var druck = MikroDruck()
     @State private var druckStart = Date()
@@ -1467,9 +1477,10 @@ struct ChatAnsicht: View {
                     Task { _ = await m.senden(frage) }
                 } label: {
                     Text(frage).font(.subheadline.weight(.medium)).foregroundColor(stil.text)
-                        .lineLimit(2).frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-                        .padding(.horizontal, 12)
-                        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(stil.fl))
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: 44)
+                        .background(stil.fl, in: Capsule())
+                        .overlay(Capsule().stroke(stil.rand, lineWidth: 0.5))
                 }
                 .buttonStyle(.plain)
                 .disabled(wechselGesperrt)
@@ -1548,7 +1559,7 @@ struct ChatAnsicht: View {
                             .lineLimit(1).minimumScaleFactor(0.75)
                     }
                     .frame(minWidth: 0, maxWidth: .infinity, minHeight: 50)
-                    .background(RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .background(RoundedRectangle(cornerRadius: 17, style: .continuous)
                         .fill(aktiv ? stil.fl : Color.clear))
                     .contentShape(Rectangle())
                 }
@@ -1559,7 +1570,8 @@ struct ChatAnsicht: View {
         }
         .disabled(wechselt || m.sendet || hochladend > 0 || mic.hoert || mic.prueft)
         .padding(4)
-        .background(RoundedRectangle(cornerRadius: 17, style: .continuous).fill(stil.fl2))
+        .background(RoundedRectangle(cornerRadius: 21, style: .continuous).fill(stil.fl2))
+        .overlay(RoundedRectangle(cornerRadius: 21, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
         .padding(.horizontal, 14)
         .confirmationDialog("Entwurf verwerfen?", isPresented: Binding(
             get: { wechselZiel != nil }, set: { if !$0 { wechselZiel = nil } }
@@ -1619,6 +1631,7 @@ struct ChatAnsicht: View {
                     VStack(spacing: 0) {
                         LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 8)
                         Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 16)
                     }
                 } else { Color.black }
             }
@@ -2312,9 +2325,8 @@ struct ChatAnsicht: View {
     // Mikrofon (Antonius 03.12.: „keine Sprachnachricht mehr, wenn ich schon im Chat bin“)
     private var aufnahmeHinweis: String {
         if mic.prueft { return "Hubai hört genau hin …" }
-        if !mic.halten { return "Ich höre zu … Pfeil schickt ab, Stopp schreibt ins Feld" }
-        if !umgebung.neu { return "Loslassen zum Senden" }
-        return leer ? "Loslassen zum Senden · ← Verwerfen" : "Loslassen zum Einfügen · ← Verwerfen"
+        if umgebung.neu || !mic.halten { return "Pfeil sendet · Stopp zum Bearbeiten" }
+        return "Loslassen zum Senden"
     }
 
     private var verwerfenKnopf: some View {
@@ -2370,8 +2382,8 @@ struct ChatAnsicht: View {
                     return
                 }
                 if druckStartetMic {
-                    if mic.hoert && Date().timeIntervalSince(druckStart) > 0.45 {
-                        mic.sendenNachStopp = !umgebung.neu || (eingabe.isEmpty && anhaenge.isEmpty && fotos.isEmpty && hochladend == 0)
+                    if !umgebung.neu && mic.hoert && Date().timeIntervalSince(druckStart) > 0.45 {
+                        mic.sendenNachStopp = true
                         mic.stop()
                     }
                     else { mic.halten = false }
@@ -3150,85 +3162,22 @@ struct FertigSchritte: View {
     }
 }
 
-// Die Leiste bleibt unter dem Gespräch sichtbar, bis der Kreis sie abdeckt.
-final class KugelGespräch: UIHostingController<SprachModus>, UIViewControllerTransitioningDelegate {
-    private weak var leiste: HubaiLeiste?
-
+// Der geschützte Bildschirm bleibt sichtbar. Die echte Taste pulsiert
+// auch dann an der richtigen Stelle, wenn die Leiste umsortiert wurde.
+final class KugelGespräch: UIHostingController<SprachModus> {
     init(leiste: HubaiLeiste, stil: ChatStil, schliessen: @escaping () -> Void) {
         let chat = ChatModell(id: "neu", titel: "Live-Gespräch")
         chat.neuesAussehen = true
-        self.leiste = leiste
-        super.init(rootView: SprachModus(m: chat, stil: stil, schliessen: schliessen, ausKugel: true))
-        modalPresentationStyle = .custom
-        transitioningDelegate = self
-        view.backgroundColor = .black
+        super.init(rootView: SprachModus(m: chat, stil: stil, schliessen: schliessen, ausKugel: true,
+                                         puls: { [weak leiste] aktiv in leiste?.livePuls(aktiv) }))
+        modalPresentationStyle = .overFullScreen
+        modalTransitionStyle = .crossDissolve
+        view.backgroundColor = .clear
+        view.isOpaque = false
+        view.accessibilityViewIsModal = true
     }
 
     @MainActor required dynamic init?(coder: NSCoder) { fatalError() }
-
-    func animationController(forPresented presented: UIViewController, presenting: UIViewController,
-                             source: UIViewController) -> UIViewControllerAnimatedTransitioning? {
-        KugelKreis(leiste, oeffnen: true)
-    }
-
-    func animationController(forDismissed dismissed: UIViewController) -> UIViewControllerAnimatedTransitioning? {
-        KugelKreis(leiste, oeffnen: false)
-    }
-}
-
-private final class KugelKreis: NSObject, UIViewControllerAnimatedTransitioning {
-    private weak var leiste: HubaiLeiste?
-    private let oeffnen: Bool
-
-    init(_ leiste: HubaiLeiste?, oeffnen: Bool) {
-        self.leiste = leiste
-        self.oeffnen = oeffnen
-        super.init()
-    }
-
-    func transitionDuration(using context: UIViewControllerContextTransitioning?) -> TimeInterval {
-        UIAccessibility.isReduceMotionEnabled ? 0 : (oeffnen ? 0.32 : 0.24)
-    }
-
-    func animateTransition(using context: UIViewControllerContextTransitioning) {
-        let key: UITransitionContextViewControllerKey = oeffnen ? .to : .from
-        guard let controller = context.viewController(forKey: key) else {
-            context.completeTransition(false)
-            return
-        }
-        let flaeche = controller.view!
-        if oeffnen {
-            flaeche.frame = context.finalFrame(for: controller)
-            context.containerView.addSubview(flaeche)
-            flaeche.layoutIfNeeded()
-        }
-        let dauer = transitionDuration(using: context)
-        guard dauer > 0, let leiste, !leiste.isHidden, leiste.window != nil else {
-            context.completeTransition(!context.transitionWasCancelled)
-            return
-        }
-        let p = leiste.kugelMitte(in: flaeche)
-        let b = flaeche.bounds
-        let r = hypot(max(abs(p.x - b.minX), abs(p.x - b.maxX)), max(abs(p.y - b.minY), abs(p.y - b.maxY))) + 1
-        func kreis(_ radius: CGFloat) -> CGPath {
-            UIBezierPath(ovalIn: CGRect(x: p.x - radius, y: p.y - radius, width: radius * 2, height: radius * 2)).cgPath
-        }
-        let maske = CAShapeLayer()
-        let animation = CABasicAnimation(keyPath: "path")
-        animation.fromValue = kreis(oeffnen ? 24 : r)
-        maske.path = kreis(oeffnen ? r : 24)
-        animation.toValue = maske.path
-        animation.duration = dauer
-        animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        CATransaction.begin()
-        CATransaction.setCompletionBlock {
-            context.completeTransition(!context.transitionWasCancelled)
-            flaeche.layer.mask = nil
-        }
-        flaeche.layer.mask = maske
-        maske.add(animation, forKey: "kugel")
-        CATransaction.commit()
-    }
 }
 
 // MARK: - Chatblasen im neuen Aussehen (0a7be0f582, 3B.1/3B.5, VI7/VI40)

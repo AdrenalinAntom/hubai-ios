@@ -89,14 +89,17 @@ final class TeilenModell: ObservableObject {
         return h
     }
 
-    private func textErgaenzen(_ teil: String) {
-        guard !teil.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text != teil else { return }
-        if !text.isEmpty { text += "\n" }
-        text += teil
-    }
+    private var auswahl = TeilenInhalt()
 
     private func inhaltPruefen() {
         guard offen == 0, lesefehler == nil else { return }
+        guard let inhalt = auswahl.vollstaendig() else {
+            lesefehler = "Ein Teil fehlt. Bitte erneut teilen."
+            return
+        }
+        text = inhalt.text
+        let zeit = Self.stempel()
+        bilder = inhalt.bilder.enumerated().map { i, jpg in (jpg, "Geteilt \(zeit)-\(i + 1).jpg") }
         if link == nil, let u = Self.ersterLink(text), TeilenPruefung.webLink(u) { link = u }
         if !TeilenPruefung.hatInhalt(link: link, text: text, bilder: bilder.count) {
             lesefehler = "Bitte einen Link, Text oder ein Bild teilen."
@@ -105,7 +108,8 @@ final class TeilenModell: ObservableObject {
 
     func einlesen(_ items: [NSExtensionItem]) {
         for item in items {
-            if let t = item.attributedContentText?.string { textErgaenzen(t) }
+            var begleittext = item.attributedContentText?.string
+            auswahl.begleittext(begleittext)
             for p in item.attachments ?? [] {
                 if TeilenPruefung.nurMetadaten(p.registeredTypeIdentifiers, name: p.suggestedName) { continue }
                 if p.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) ||
@@ -134,6 +138,11 @@ final class TeilenModell: ObservableObject {
                         }
                     }
                 } else if p.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                    guard let platz = auswahl.bildPlatz() else {
+                        offen -= 1
+                        lesefehler = "Bitte höchstens zehn Bilder auf einmal teilen."
+                        continue
+                    }
                     p.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { d, fehler in
                         let b = d.flatMap { UIImage(data: $0) }
                         let daten = b?.jpegData(compressionQuality: 0.85)
@@ -143,15 +152,14 @@ final class TeilenModell: ObservableObject {
                                 self.lesefehler = "Ein Bild fehlt. Bitte die Bilder erneut teilen."
                                 return
                             }
-                            guard self.bilder.count < 10 else {
-                                self.lesefehler = "Bitte höchstens zehn Bilder auf einmal teilen."
-                                return
-                            }
-                            self.bilder.append((jpg, "Geteilt \(Self.stempel())-\(self.bilder.count + 1).jpg"))
-                            if self.vorschau == nil { self.vorschau = b }
+                            self.auswahl.bild(jpg, an: platz)
+                            if platz == 0 { self.vorschau = b }
                         }
                     }
                 } else if p.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
+                    let platz = auswahl.textPlatz()
+                    let vergleich = begleittext
+                    begleittext = nil
                     p.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { d, fehler in
                         let t = (d as? String) ?? (d as? Data).flatMap { String(data: $0, encoding: .utf8) } ?? ""
                         Task { @MainActor in
@@ -160,7 +168,7 @@ final class TeilenModell: ObservableObject {
                                 self.lesefehler = "Der Text fehlt. Bitte erneut teilen."
                                 return
                             }
-                            self.textErgaenzen(t)
+                            self.auswahl.text(t, an: platz, auchAlsBegleittext: vergleich)
                         }
                     }
                 } else {
@@ -255,27 +263,17 @@ final class TeilenModell: ObservableObject {
         do {
             await verbinden()
             let projekt = ziel.hasPrefix("projekt:")
-            let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
             var neu = false
-            if (projekt && !bilder.isEmpty) || t.count > 4000 {
+            if (projekt && !bilder.isEmpty) || text.count > 4000 {
                 let info = try await anfrage("einstellungen")
                 neu = (info["einstellungen"] as? [String: Any])?["neues_aussehen"] as? Bool == true
             }
-            var teile: [String] = ["[Geteilt aus \(quelle)]"]
-            if let l = link { teile.append(l.absoluteString) }
-            if !t.isEmpty, t != link?.absoluteString {
-                guard neu || t.count <= 4000 else {
-                    fehler = "Bitte den geteilten Text auf höchstens 4.000 Zeichen kürzen."
-                    return
-                }
-                teile.append(t)
+            guard neu || text.count <= 4000 || TeilenInhalt.nurLink(text, link) else {
+                fehler = "Bitte den geteilten Text auf höchstens 4.000 Zeichen kürzen."
+                return
             }
-            var auftrag: [String] = []
-            if let s = schnell, let x = Self.schnellTexte.first(where: { $0.0 == s }) { auftrag.append(x.1) }
-            let n = notiz.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !n.isEmpty { auftrag.append(n) }
-            if auftrag.isEmpty { auftrag.append("Schau dir das an und sag kurz, was es ist.") }
-            let nachricht = teile.joined(separator: "\n") + "\n\n" + auftrag.joined(separator: " ")
+            let kurzauftrag = Self.schnellTexte.first { $0.0 == schnell }?.1
+            let nachricht = TeilenInhalt.nachricht(quelle: quelle, link: link, text: text, schnell: kurzauftrag, notiz: notiz)
             let zielName = ziele.first(where: { $0.id == ziel })?.titel ?? "Neuer Chat"
             guard nachricht.utf16.count <= 20_000 else {
                 fehler = "Bitte die Nachricht kürzen. Mit Link und Auftrag sind höchstens 20.000 Zeichen möglich."
@@ -422,7 +420,7 @@ struct TeilenAnsicht: View {
     private var karte: some View {
         HStack(alignment: .top, spacing: 12) {
             Group {
-                if let b = m.vorschau { Image(uiImage: b).resizable().scaledToFill() }
+                if let b = m.vorschau { Image(uiImage: b).resizable().scaledToFit() }
                 else { LinearGradient(colors: [Color(red: 0.23, green: 0.11, blue: 0.36), Color(red: 0.76, green: 0.34, blue: 0.23)], startPoint: .topLeading, endPoint: .bottomTrailing)
                     .overlay(Image(systemName: m.link == nil ? "text.alignleft" : "link").foregroundColor(.white.opacity(0.8))) }
             }

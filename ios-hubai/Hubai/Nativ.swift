@@ -1090,6 +1090,7 @@ struct ChatAnsicht: View {
     @State private var vollbild: VollbildAuswahl?
     @State private var sprachmodus = false
     @State private var auswahlText: AuswahlTextEintrag?
+    @State private var schrittAuswahl: SchrittAuswahl?
     @State private var amEnde = true
     @State private var letzteAnzahl = 0
     @State private var umbenennenAuf = false
@@ -1218,6 +1219,9 @@ struct ChatAnsicht: View {
         }
         .fullScreenCover(isPresented: $sprachmodus) { SprachModus(m: m, stil: stil, schliessen: { sprachmodus = false }) }
         .sheet(item: $auswahlText) { e in TextAuswahl(text: e.text, schliessen: { auswahlText = nil }) }
+        .sheet(item: $schrittAuswahl) { auswahl in
+            ArbeitsschritteBlatt(modell: m, auswahl: auswahl)
+        }
         .alert("Chat umbenennen", isPresented: $umbenennenAuf) {
             TextField("Name", text: $neuerName)
             Button("Sichern") { let t = neuerName; Task { await m.umbenennen(t) } }
@@ -1630,6 +1634,7 @@ struct ChatAnsicht: View {
                 }
             }
             .onChange(of: m.id) { neueId in
+                schrittAuswahl = nil
                 letzteAnzahl = m.nachrichten.count   // beim Wechsel leer (0) → Ladung gilt als erste
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { if m.id == neueId { leser.scrollTo("ende", anchor: .bottom) } }
             }
@@ -1749,9 +1754,21 @@ struct ChatAnsicht: View {
     private func hubaiAntwort(_ n: ChatNachricht, _ i: Int) -> some View {
         let (text, extra) = ChatText.antwortMedien(n.text, neu: umgebung.neu)
         let letzte = i == m.nachrichten.count - 1
+        let chat = m.id
         return VStack(alignment: .leading, spacing: 10) {
-            if !n.schritte.isEmpty { FertigSchritte(schritte: n.schritte, dauer: n.dauer, akzent: akzent) }
+            if !umgebung.neu && !n.schritte.isEmpty { FertigSchritte(schritte: n.schritte, dauer: n.dauer, akzent: akzent) }
             if umgebung.neu {
+                let schrittFehler = n.schritte.contains(where: { $0.fehler })
+                if schrittFehler || (!n.schritte.isEmpty && extra.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                    Button { schritteZeigen(chat, n) } label: {
+                        Label(schrittFehler ? "Fehler in Arbeitsschritten" : "Arbeitsschritte",
+                              systemImage: schrittFehler ? "exclamationmark.triangle" : "list.bullet")
+                            .font(.subheadline).multilineTextAlignment(.leading)
+                            .frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Öffnet den Verlauf dieser Antwort")
+                }
                 // Neues Aussehen: Antworttext in eigener, dezenter Fläche; reine Medien/Leertext bekommen keine leere Blase
                 if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     antwortKern(text, n, i).antwortBlase(stil)
@@ -1862,6 +1879,17 @@ struct ChatAnsicht: View {
         .accessibilityLabel(name)
     }
 
+    // Ein bereits geöffnetes Menü kann einen Chatwechsel überleben.
+    // Lesen braucht kein leeres Eingabefeld und verändert keinen Entwurf.
+    private func schritteZeigen(_ chat: String, _ n: ChatNachricht) {
+        guard chat == m.id, !wechselt, wechselZiel == nil, !verlassen, !seitenleiste,
+              !n.schritte.isEmpty, m.nachrichten.contains(n) else {
+            m.melden("Bitte öffne die Antwort erneut.")
+            return
+        }
+        schrittAuswahl = SchrittAuswahl(chat: chat, antwort: n)
+    }
+
     /// Neues Aussehen (VI7/VI40): Kopieren, sichtbares „Vorlesen“ in Akzentfarbe, „Mehr“ mit allem Übrigen.
     /// Kein seitliches Scrollen: bei wenig Platz (320 pt, große Schrift) bricht „Vorlesen“ in eine eigene Zeile um.
     private func aktionsZeileNeu(_ n: ChatNachricht, letzte: Bool) -> some View {
@@ -1885,6 +1913,11 @@ struct ChatAnsicht: View {
         .accessibilityLabel(liest ? "Vorlesen stoppen" : "Vorlesen")
         .accessibilityValue(liest ? "läuft" : "")
         let mehr = Menu {
+            if !n.schritte.isEmpty {
+                Button { schritteZeigen(chat, n) } label: {
+                    Label("Arbeitsschritte", systemImage: "list.bullet")
+                }
+            }
             Button { umgebung.teilenText(ChatParser.klartext(n.text)) } label: { Label("Teilen", systemImage: "square.and.arrow.up") }
             if letzte && !m.laeuft { Button { Task { await m.nochmal() } } label: { Label("Nochmal", systemImage: "arrow.clockwise") } }
             Button { bewerten(n.id, 1) } label: { Label("Gut", systemImage: b == 1 ? "hand.thumbsup.fill" : "hand.thumbsup") }
@@ -2951,6 +2984,63 @@ struct LiveSchritte: View {
             // kurz ein Haken, dann der neue Schritt
             withAnimation(.easeOut(duration: 0.15)) { haken = true }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { withAnimation(.easeIn(duration: 0.2)) { haken = false } }
+        }
+    }
+}
+
+private struct SchrittAuswahl: Identifiable {
+    let id = UUID()
+    let chat: String
+    let antwort: ChatNachricht
+}
+
+@MainActor
+private struct ArbeitsschritteBlatt: View {
+    @ObservedObject var modell: ChatModell
+    let auswahl: SchrittAuswahl
+    @Environment(\.dismiss) private var schliessen
+
+    private var zusammenfassung: String {
+        let n = auswahl.antwort
+        var text = n.schritte.count == 1 ? "1 Schritt" : "\(n.schritte.count) Schritte"
+        if let dauer = n.dauer, dauer > 0 { text += " · \(dauer) s" }
+        if n.gestoppt { text += " · Gestoppt" }
+        return text
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Spacer()
+                Button { schliessen() } label: {
+                    Text("Schließen").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+            }
+            .padding(.horizontal)
+            if modell.id == auswahl.chat && modell.nachrichten.contains(auswahl.antwort) {
+                List {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Arbeitsschritte").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                        Text(zusammenfassung).font(.subheadline).foregroundColor(.secondary)
+                    }
+                    ForEach(auswahl.antwort.schritte) { schritt in
+                        VStack(alignment: .leading, spacing: 4) {
+                            if let zeit = ChatZeit.uhrzeit(ChatZeit.gueltig(schritt.zeit)) {
+                                Text(zeit).font(.caption).foregroundColor(.secondary)
+                            }
+                            if schritt.fehler {
+                                Label("Fehler", systemImage: "exclamationmark.triangle").font(.subheadline.bold())
+                            }
+                            Text(verbatim: schritt.text).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+                .listStyle(.plain)
+            } else {
+                Text("Die Antwort ist nicht mehr verfügbar.").padding()
+                Spacer()
+            }
         }
     }
 }

@@ -1049,12 +1049,15 @@ private enum HubaiReiter: String, CaseIterable {
     }
 }
 
-private struct FotoEntwurf: Identifiable {
-    let id = UUID()
-    let quelle: PhotosPickerItem?
+// Ein fester Platz pro Auswahl, unabhängig von der Dauer des Hochladens.
+private struct AnhangEntwurf: Identifiable {
+    var id = UUID()
+    var quelle: PhotosPickerItem?
+    var datei: URL?
+    var pfad: String?
     var daten: Data?
     var bild: UIImage?
-    var fehler = false
+    var fehler: String?
 }
 
 @MainActor
@@ -1081,8 +1084,9 @@ struct ChatAnsicht: View {
     @State private var dateienAuf = false
     @State private var kameraAuf = false
     @State private var platzFuerKamera = false
-    @State private var anhaenge: [String] = []
-    @State private var fotos: [FotoEntwurf] = []
+    @State private var anhangEntwuerfe: [AnhangEntwurf] = []
+    private var anhaenge: [String] { anhangEntwuerfe.compactMap(\.pfad) }
+    private var offeneAnhaenge: Bool { anhangEntwuerfe.contains { $0.pfad == nil } }
     @State private var verlassen = false
     @State private var versand = false
     @State private var entwurfFehler: String?
@@ -1170,21 +1174,20 @@ struct ChatAnsicht: View {
             let liste = neu
             auswahl = []
             if umgebung.neu {
-                let neu = liste.map { FotoEntwurf(quelle: $0) }
-                fotos.append(contentsOf: neu)
-                Task { for foto in neu { await fotoLaden(foto) } }
+                auswahlAnhaengen(liste.map { AnhangEntwurf(quelle: $0) })
             } else {
                 Task { for item in liste { await fotoHochladen(item) } }
             }
         }
         .onChange(of: mic.text) { t in if !umgebung.neu && mic.hoert { eingabe = [micVorher, t].filter { !$0.isEmpty }.joined(separator: " ") } }
-        .photosPicker(isPresented: $fotosAuf, selection: $auswahl, maxSelectionCount: 10, matching: .any(of: [.images, .videos]))
+        .photosPicker(isPresented: $fotosAuf, selection: $auswahl, maxSelectionCount: 10,
+                      selectionBehavior: umgebung.neu ? .ordered : .default, matching: .any(of: [.images, .videos]))
         .fileImporter(isPresented: $dateienAuf, allowedContentTypes: [.item], allowsMultipleSelection: true) { erg in
             guard case .success(let urls) = erg else { return }
-            if umgebung.neu { hochladend += 1; m.laedtHoch = true }
-            Task {
-                for u in urls { await dateiHochladen(u) }
-                if umgebung.neu { hochladend -= 1; m.laedtHoch = hochladend > 0 }
+            if umgebung.neu {
+                auswahlAnhaengen(urls.map { AnhangEntwurf(datei: $0) })
+            } else {
+                Task { for u in urls { await dateiHochladen(u) } }
             }
         }
         .fullScreenCover(isPresented: $kameraAuf) {
@@ -1291,7 +1294,7 @@ struct ChatAnsicht: View {
             guard !wechselGesperrt else { m.melden("Bitte zuerst den Entwurf abschließen."); return }
             var z = z; if z["b"] as? String == "hubai" { z["id"] = mid }; umgebung.gehe(z) }
         a.senden = { t in Task { _ = await m.senden(t) } }
-        a.fragen = { p in if !anhaenge.contains(p) { anhaenge.append(p) }; fokus = true }
+        a.fragen = { p in if !anhaenge.contains(p) { anhangEntwuerfe.append(AnhangEntwurf(pfad: p)) }; fokus = true }
         a.vollbild = { l, i in vollbild = VollbildAuswahl(pfade: l, start: i) }
         a.melden = { t in m.melden(t) }
         return a
@@ -2011,9 +2014,9 @@ struct ChatAnsicht: View {
 
     // MARK: Eingabe (H2/H5)
     private var entwurfAktiv: Bool {
-        !eingabe.isEmpty || !anhaenge.isEmpty || !fotos.isEmpty || hochladend > 0 || mic.hoert || mic.prueft
+        !eingabe.isEmpty || !anhangEntwuerfe.isEmpty || hochladend > 0 || mic.hoert || mic.prueft
     }
-    private var leer: Bool { fotos.isEmpty && eingabe.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && anhaenge.isEmpty }
+    private var leer: Bool { anhangEntwuerfe.isEmpty && eingabe.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var vorschlaege: [String] {
         guard !m.laeuft, let l = m.nachrichten.last, l.wer == "claude" else { return [] }
         return ChatParser.vorschlaege(l.text)
@@ -2147,7 +2150,11 @@ struct ChatAnsicht: View {
                 if let fehler = entwurfFehler, umgebung.neu {
                     Text(fehler).font(.footnote).foregroundColor(.red)
                 }
-                if !anhaenge.isEmpty || !fotos.isEmpty || hochladend > 0 { anhangStreifen }
+                if umgebung.neu, let fehler = anhangEntwuerfe.first(where: { $0.fehler != nil })?.fehler {
+                    Text("\(fehler) Zum Wiederholen antippen oder entfernen.")
+                        .font(.footnote).foregroundColor(.red)
+                }
+                if !anhangEntwuerfe.isEmpty || (!umgebung.neu && hochladend > 0) { anhangStreifen }
                 if mic.hoert {
                     HStack(spacing: 6) {
                         Image(systemName: "waveform").foregroundColor(.red).scaleEffect(1 + CGFloat(mic.pegel) * 0.4).animation(.easeOut(duration: 0.1), value: mic.pegel)
@@ -2293,7 +2300,7 @@ struct ChatAnsicht: View {
                 .frame(width: 34, height: 34)
                 .eingabeTippflaeche(umgebung.neu)
             }
-            .disabled(umgebung.neu && (!fotos.isEmpty || hochladend > 0 || mic.sendenNachStopp))
+            .disabled(umgebung.neu && (offeneAnhaenge || hochladend > 0 || mic.sendenNachStopp))
             .accessibilityLabel("Aufnahme senden")
             .transition(.scale.combined(with: .opacity))
         } else if leer {
@@ -2309,7 +2316,7 @@ struct ChatAnsicht: View {
     }
 
     private var sendenKnopf: some View {
-        let aus = !fotos.isEmpty || hochladend > 0 || m.sendet || m.laeuft || versand
+        let aus = offeneAnhaenge || hochladend > 0 || m.sendet || m.laeuft || versand
         return Button { abschicken(sprache: ausSprache) } label: {
             Image(systemName: "arrow.up")
                 .font(.system(size: 16, weight: .bold))
@@ -2430,11 +2437,12 @@ struct ChatAnsicht: View {
         guard !(t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && mit.isEmpty), hochladend == 0 else { return }
         if let grund = m.kiSperrhinweis { m.melden(grund); return }
         if umgebung.neu {
-            guard !versand, !m.sendet, !m.laeuft, fotos.isEmpty, !mic.hoert else { return }
+            guard !versand, !m.sendet, !m.laeuft, !offeneAnhaenge, !mic.hoert else { return }
             guard mit.count <= 10, t.utf16.count <= 20000 else {
                 entwurfFehler = "Bitte höchstens 10 Anhänge und 20.000 Zeichen pro Nachricht senden."
                 return
             }
+            let gesendet = Set(anhangEntwuerfe.map(\.id))
             versand = true
             entwurfFehler = nil
             Task {
@@ -2444,17 +2452,17 @@ struct ChatAnsicht: View {
                     return
                 }
                 if eingabe == t { eingabe = ""; ausSprache = false }
-                anhaenge.removeAll { mit.contains($0) }
+                anhangEntwuerfe.removeAll { gesendet.contains($0.id) }
             }
             return
         }
         eingabe = ""
-        anhaenge = []
+        anhangEntwuerfe = []
         ausSprache = false
         Task {
             if !(await m.senden(t, anhaenge: mit, sprache: sprache)) {
                 if eingabe.isEmpty { eingabe = t }
-                if anhaenge.isEmpty { anhaenge = mit }
+                if anhangEntwuerfe.isEmpty { anhangEntwuerfe = mit.map { AnhangEntwurf(pfad: $0) } }
             }
         }
     }
@@ -2465,72 +2473,11 @@ struct ChatAnsicht: View {
             let abstand: CGFloat = 8
             let hoehe: CGFloat = 48
             let spalten = Array(repeating: GridItem(.flexible(), spacing: abstand), count: 2)
-            // Der Zähler umfasst auch den gesamten Dateiimport.
-            let anzahl = fotos.count + anhaenge.count + (hochladend > 0 ? 1 : 0)
+            let anzahl = anhangEntwuerfe.count
             ScrollView(.vertical) {
                 LazyVGrid(columns: spalten, spacing: abstand) {
-                    ForEach(fotos) { foto in
-                        let nummer = (fotos.firstIndex { $0.id == foto.id } ?? 0) + 1
-                        let name = "Foto \(nummer)"
-                        let aktion = foto.fehler ? "erneut hochladen" :
-                            (foto.bild == nil ? "wird geladen" : "wird hochgeladen, vergrößern")
-                        anhangPaar(name, aktion, hoehe, abstand, oeffnen: {
-                            guard let i = fotos.firstIndex(where: { $0.id == foto.id }),
-                                  fotos[i].fehler == foto.fehler else { return }
-                            if foto.fehler {
-                                fotos[i].fehler = false
-                                entwurfFehler = nil
-                                Task { await fotoLaden(foto) }
-                            } else if fotos[i].bild != nil {
-                                fokus = false
-                                lokaleSeite = fotos.prefix(i).compactMap { $0.bild }.count
-                                lokaleBilder = fotos.compactMap { $0.bild }
-                            }
-                        }, entfernen: {
-                            fotos.removeAll { $0.id == foto.id }
-                            if !fotos.contains(where: { $0.fehler }) { entwurfFehler = nil }
-                        }) {
-                            ZStack {
-                                stil.fl2
-                                if let bild = foto.bild { Image(uiImage: bild).resizable().scaledToFill() }
-                                if foto.fehler {
-                                    Image(systemName: "arrow.clockwise.circle.fill").font(.system(size: 28))
-                                        .foregroundStyle(.white, .red)
-                                } else {
-                                    ProgressView().padding(5).background(.thinMaterial, in: Circle())
-                                }
-                            }
-                        }
-                    }
-                    ForEach(anhaenge, id: \.self) { p in
-                        let name = (p as NSString).lastPathComponent
-                        anhangPaar(name, "öffnen", hoehe, abstand, oeffnen: {
-                            guard anhaenge.contains(p) else { return }
-                            let bilder = anhaenge.filter(ChatParser.istBild)
-                            if let i = bilder.firstIndex(of: p) {
-                                vollbild = VollbildAuswahl(pfade: bilder, start: i)
-                            } else { umgebung.oeffnen(HubaiAPI.dateiURL(p)) }
-                        }, entfernen: {
-                            anhaenge.removeAll { $0 == p }
-                        }) {
-                            if ChatParser.istBild(p) {
-                                vorschau(p)
-                            } else {
-                                let sf = DateiHelfer.symbol(p)
-                                ViewThatFits(in: .vertical) {
-                                    VStack(spacing: 2) {
-                                        Image(systemName: sf.0).foregroundColor(sf.1)
-                                        Text(name).font(.caption2).lineLimit(1).truncationMode(.middle)
-                                    }
-                                    Image(systemName: sf.0).font(.system(size: 24)).foregroundColor(sf.1)
-                                }
-                                .frame(maxWidth: .infinity, maxHeight: .infinity).background(stil.fl2)
-                            }
-                        }
-                    }
-                    if hochladend > 0 {
-                        ProgressView().frame(width: 64, height: hoehe)
-                            .accessibilityLabel("Dateien werden hochgeladen")
+                    ForEach(anhangEntwuerfe) { teil in
+                        anhangKachel(teil, hoehe, abstand)
                     }
                 }
             }
@@ -2539,6 +2486,70 @@ struct ChatAnsicht: View {
             .scrollDisabled(anzahl <= spalten.count)
         } else {
             alterAnhangStreifen
+        }
+    }
+
+    @ViewBuilder private func anhangKachel(_ teil: AnhangEntwurf, _ hoehe: CGFloat, _ abstand: CGFloat) -> some View {
+        if let p = teil.pfad {
+            let name = (p as NSString).lastPathComponent
+            anhangPaar(name, "öffnen", hoehe, abstand, oeffnen: {
+                guard anhangEntwuerfe.contains(where: { $0.id == teil.id && $0.pfad == p }) else { return }
+                let bilder = anhaenge.filter(ChatParser.istBild)
+                if let i = bilder.firstIndex(of: p) {
+                    vollbild = VollbildAuswahl(pfade: bilder, start: i)
+                } else { umgebung.oeffnen(HubaiAPI.dateiURL(p)) }
+            }, entfernen: {
+                anhangEntwuerfe.removeAll { $0.id == teil.id }
+            }) {
+                if ChatParser.istBild(p) {
+                    HubaiBild(pfad: p, kompakteVorschau: true)
+                } else {
+                    let sf = DateiHelfer.symbol(p)
+                    ViewThatFits(in: .vertical) {
+                        VStack(spacing: 2) {
+                            Image(systemName: sf.0).foregroundColor(sf.1)
+                            Text(name).font(.caption2).lineLimit(1).truncationMode(.middle)
+                        }
+                        Image(systemName: sf.0).font(.system(size: 24)).foregroundColor(sf.1)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(stil.fl2)
+                }
+            }
+        } else {
+            let nummer = (anhangEntwuerfe.firstIndex { $0.id == teil.id } ?? 0) + 1
+            let name = teil.datei?.lastPathComponent ?? "Medium \(nummer)"
+            let aktion = teil.fehler != nil ? "erneut hochladen" :
+                (teil.bild == nil ? "wird geladen" : "wird hochgeladen, vergrößern")
+            anhangPaar(name, aktion, hoehe, abstand, oeffnen: {
+                guard let i = anhangEntwuerfe.firstIndex(where: { $0.id == teil.id && $0.pfad == nil }),
+                      anhangEntwuerfe[i].fehler == teil.fehler else { return }
+                if teil.fehler != nil {
+                    anhangEntwuerfe[i].fehler = nil
+                    anhaengeLaden([teil])
+                } else if anhangEntwuerfe[i].bild != nil {
+                    fokus = false
+                    lokaleSeite = anhangEntwuerfe.prefix(i).compactMap { $0.bild }.count
+                    lokaleBilder = anhangEntwuerfe.compactMap { $0.bild }
+                }
+            }, entfernen: {
+                anhangEntwuerfe.removeAll { $0.id == teil.id }
+            }) {
+                ZStack {
+                    stil.fl2
+                    if let bild = teil.bild { Image(uiImage: bild).resizable().scaledToFit() }
+                    VStack(spacing: 1) {
+                        if teil.fehler != nil {
+                            Image(systemName: "arrow.clockwise.circle.fill").font(.system(size: 28))
+                                .foregroundStyle(.white, .red)
+                        } else {
+                            ProgressView().padding(5).background(.thinMaterial, in: Circle())
+                        }
+                        if teil.datei != nil {
+                            Text(name).font(.caption2).lineLimit(1).truncationMode(.middle)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -2566,38 +2577,6 @@ struct ChatAnsicht: View {
     private var alterAnhangStreifen: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(fotos) { foto in
-                    ZStack(alignment: .topTrailing) {
-                        Button {
-                            guard let i = fotos.firstIndex(where: { $0.id == foto.id }) else { return }
-                            if !fotos[i].fehler {
-                                guard fotos[i].bild != nil else { return }
-                                fokus = false
-                                lokaleSeite = fotos.prefix(i).compactMap { $0.bild }.count
-                                lokaleBilder = fotos.compactMap { $0.bild }
-                                return
-                            }
-                            fotos[i].fehler = false
-                            entwurfFehler = nil
-                            Task { await fotoLaden(foto) }
-                        } label: {
-                            ZStack {
-                                stil.fl2
-                                if let bild = foto.bild { Image(uiImage: bild).resizable().scaledToFill() }
-                                if foto.fehler { Image(systemName: "arrow.clockwise.circle.fill").font(.title).foregroundColor(.red) }
-                                else { ProgressView().padding(5).background(.thinMaterial, in: Circle()) }
-                            }
-                            .frame(width: 64, height: 64).clipShape(RoundedRectangle(cornerRadius: 12))
-                        }
-                        .accessibilityLabel(foto.fehler ? "Erneut hochladen" : (foto.bild == nil ? "Wird geladen" : "Foto vergrößern"))
-                        Button {
-                            fotos.removeAll { $0.id == foto.id }
-                            if !fotos.contains(where: { $0.fehler }) { entwurfFehler = nil }
-                        } label: {
-                            Image(systemName: "xmark.circle.fill").padding(5).foregroundColor(.white).background(.black.opacity(0.5), in: Circle())
-                        }.accessibilityLabel("Anhang entfernen")
-                    }
-                }
                 ForEach(anhaenge, id: \.self) { p in
                     ZStack(alignment: .topTrailing) {
                         vorschau(p).frame(width: 64, height: 64).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -2608,7 +2587,7 @@ struct ChatAnsicht: View {
                                     vollbild = VollbildAuswahl(pfade: bilder, start: i)
                                 } else { umgebung.oeffnen(HubaiAPI.dateiURL(p)) }
                             }
-                        Button { anhaenge.removeAll { $0 == p } } label: {
+                        Button { anhangEntwuerfe.removeAll { $0.pfad == p } } label: {
                             Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundColor(.white)
                                 .frame(width: 20, height: 20).background(Circle().fill(Color.black.opacity(0.6)))
                         }
@@ -2641,39 +2620,68 @@ struct ChatAnsicht: View {
     static func stempel() -> String { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH-mm-ss"; return f.string(from: Date()) }
 
     private func bildAnhaengen(_ bild: UIImage) {
-        let foto = FotoEntwurf(quelle: nil, bild: bild)
-        fotos.append(foto)
-        Task { await fotoLaden(foto) }
+        auswahlAnhaengen([AnhangEntwurf(bild: bild)])
     }
 
-    private func fotoLaden(_ foto: FotoEntwurf) async {
-        guard fotos.contains(where: { $0.id == foto.id }) else { return }
-        do {
-            let video = foto.quelle?.supportedContentTypes.contains { $0.conforms(to: .movie) } ?? false
-            var roh = foto.daten
-            if roh == nil { roh = try await foto.quelle?.loadTransferable(type: Data.self) }
-            let original = roh
-            let (daten, klein) = try await Task.detached(priority: .userInitiated) { () throws -> (Data, UIImage?) in
-                let bild = video ? nil : (foto.bild ?? original.flatMap { UIImage(data: $0) })
-                guard let daten = foto.daten ?? (video ? original : bild?.jpegData(compressionQuality: 0.85)),
-                      !daten.isEmpty else { throw URLError(.cannotDecodeContentData) }
-                return (daten, bild?.preparingThumbnail(of: CGSize(width: 720, height: 720)) ?? bild)
-            }.value
-            guard let i = fotos.firstIndex(where: { $0.id == foto.id }) else { return }
-            fotos[i].daten = daten
-            fotos[i].bild = klein
-            let kennung = String(foto.id.uuidString.prefix(8))
-            let name = (video ? "Video " : "Foto ") + Self.stempel() + "-" + kennung + (video ? ".mov" : ".jpg")
-            let pfad = try await HubaiAPI.hochladen(daten, name: name)
-            guard !pfad.isEmpty else { throw URLError(.badServerResponse) }
-            guard fotos.contains(where: { $0.id == foto.id }) else { return }
-            fotos.removeAll { $0.id == foto.id }
-            if !anhaenge.contains(pfad) { anhaenge.append(pfad) }
-        } catch {
-            guard let i = fotos.firstIndex(where: { $0.id == foto.id }) else { return }
-            fotos[i].fehler = true
-            entwurfFehler = "Anhang konnte nicht geladen werden. Zum Wiederholen antippen."
+    private func auswahlAnhaengen(_ neu: [AnhangEntwurf]) {
+        anhangEntwuerfe.append(contentsOf: neu)
+        anhaengeLaden(neu)
+    }
+
+    private func anhaengeLaden(_ teile: [AnhangEntwurf]) {
+        let dateiImport = teile.contains { $0.datei != nil }
+        if dateiImport { hochladend += 1; m.laedtHoch = true }
+        Task {
+            defer {
+                if dateiImport { hochladend -= 1; m.laedtHoch = hochladend > 0 }
+            }
+            for teil in teile {
+                guard anhangEntwuerfe.contains(where: { $0.id == teil.id && $0.pfad == nil }) else { continue }
+                do {
+                    let pfad: String
+                    if let u = teil.datei {
+                        let zugriff = u.startAccessingSecurityScopedResource()
+                        defer { if zugriff { u.stopAccessingSecurityScopedResource() } }
+                        let daten = try await Task.detached { try Data(contentsOf: u) }.value
+                        guard anhangEntwuerfe.contains(where: { $0.id == teil.id }) else { continue }
+                        pfad = try await HubaiAPI.hochladen(daten, name: u.lastPathComponent)
+                    } else {
+                        pfad = try await fotoLaden(teil)
+                    }
+                    guard !pfad.isEmpty else { throw URLError(.badServerResponse) }
+                    guard let i = anhangEntwuerfe.firstIndex(where: { $0.id == teil.id && $0.pfad == nil }) else { continue }
+                    guard !anhaenge.contains(pfad) else {
+                        anhangEntwuerfe[i].fehler = "Dieser Anhang ist schon im Entwurf."
+                        continue
+                    }
+                    anhangEntwuerfe[i] = AnhangEntwurf(id: teil.id, pfad: pfad)
+                    if teil.datei != nil { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+                } catch {
+                    guard let i = anhangEntwuerfe.firstIndex(where: { $0.id == teil.id && $0.pfad == nil }) else { continue }
+                    anhangEntwuerfe[i].fehler = teil.datei.map { "\($0.lastPathComponent) – \(error.localizedDescription)" }
+                        ?? "Anhang konnte nicht geladen werden."
+                }
+            }
         }
+    }
+
+    private func fotoLaden(_ teil: AnhangEntwurf) async throws -> String {
+        let video = teil.quelle?.supportedContentTypes.contains { $0.conforms(to: .movie) } ?? false
+        var roh = teil.daten
+        if roh == nil { roh = try await teil.quelle?.loadTransferable(type: Data.self) }
+        let original = roh
+        let (daten, klein) = try await Task.detached(priority: .userInitiated) { () throws -> (Data, UIImage?) in
+            let bild = video ? nil : (teil.bild ?? original.flatMap { UIImage(data: $0) })
+            guard let daten = teil.daten ?? (video ? original : bild?.jpegData(compressionQuality: 0.85)),
+                  !daten.isEmpty else { throw URLError(.cannotDecodeContentData) }
+            return (daten, bild?.preparingThumbnail(of: CGSize(width: 720, height: 720)) ?? bild)
+        }.value
+        guard let i = anhangEntwuerfe.firstIndex(where: { $0.id == teil.id && $0.pfad == nil }) else { throw CancellationError() }
+        anhangEntwuerfe[i].daten = daten
+        anhangEntwuerfe[i].bild = klein
+        let kennung = String(teil.id.uuidString.prefix(8))
+        let name = (video ? "Video " : "Foto ") + Self.stempel() + "-" + kennung + (video ? ".mov" : ".jpg")
+        return try await HubaiAPI.hochladen(daten, name: name)
     }
 
     private func fotoHochladen(_ item: PhotosPickerItem) async {
@@ -2709,7 +2717,7 @@ struct ChatAnsicht: View {
         do {
             let pfad = try await HubaiAPI.hochladen(daten, name: name)
             guard !pfad.isEmpty else { throw URLError(.badServerResponse) }
-            if !anhaenge.contains(pfad) { anhaenge.append(pfad) }
+            if !anhaenge.contains(pfad) { anhangEntwuerfe.append(AnhangEntwurf(pfad: pfad)) }
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch {
             if umgebung.neu { entwurfFehler = error.localizedDescription }

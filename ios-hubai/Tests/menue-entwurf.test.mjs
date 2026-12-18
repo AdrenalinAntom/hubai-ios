@@ -19,7 +19,7 @@ test('Herkunft vor dem Menü, Prüfung im Knopf vor Text und Fokus', () => {
   assert.match(frei, /return false \} return true$/);
   assert.doesNotMatch(frei, /(?:\w+ = [^=]|Task|await|asyncAfter|senden\()/);
   assert.match(swift, /var wechselGesperrt: Bool \{\s*umgebung.neu && \(versand \|\| m.sendet \|\| entwurfAktiv\)/);
-  assert.match(swift, /var entwurfAktiv: Bool \{\s*!eingabe.isEmpty \|\| !anhaenge.isEmpty \|\| !fotos.isEmpty \|\| hochladend > 0 \|\| mic.hoert \|\| mic.prueft/);
+  assert.match(swift, /var entwurfAktiv: Bool \{\s*!eingabe.isEmpty \|\| !anhangEntwuerfe.isEmpty \|\| hochladend > 0 \|\| mic.hoert \|\| mic.prueft/);
 });
 
 // Die tatsächlich im Swift-Guard gefundenen Bedingungen auf den Tippzustand anwenden.

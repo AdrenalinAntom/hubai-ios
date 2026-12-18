@@ -10,8 +10,9 @@ test('Neue Ansicht verwendet ausschließlich das senkrechte Raster', () => {
   assert.match(neu, /if umgebung.neu \{/);
   assert.match(neu, /ScrollView\(\.vertical\)\s*\{\s*LazyVGrid\(columns: spalten, spacing: abstand\)/);
   assert.doesNotMatch(neu, /ScrollView\(\.horizontal|onTapGesture|\.offset\(/);
-  assert.match(neu, /let anzahl = fotos.count \+ anhaenge.count \+ \(hochladend > 0 \? 1 : 0\)/);
-  assert.match(neu, /if hochladend > 0 \{\s*ProgressView/);
+  assert.match(neu, /let anzahl = anhangEntwuerfe.count/);
+  assert.match(neu, /ForEach\(anhangEntwuerfe\)/);
+  assert.doesNotMatch(neu, /ForEach\(anhaenge|ForEach\(fotos/);
   assert.match(neu, /GridItem\(\.flexible\(\), spacing: abstand\)/);
   assert.match(neu, /\.scrollDisabled\(anzahl <= spalten.count\)/);
 });
@@ -44,8 +45,7 @@ test('Alle Tasten sind in beiden Achsen erreichbar und getrennt', () => {
           const x = rand + (i % spalten) * (zelle + abstand);
           const y = Math.floor(i / spalten) * (h + abstand);
           const sichtbar = oben + y - Math.min(y, ende - fenster);
-          const paar = auswahl[i] !== 'Fortschritt';
-          const w = paar ? vorschau + abstand + entfernen : vorschau;
+          const w = vorschau + abstand + entfernen;
           assert.ok(w <= zelle && x >= rand && x + zelle <= breite - rand,
             auswahl[i] + ' vollständig sichtbar');
           assert.ok(Math.min(h, vorschau, entfernen) >= 44);
@@ -57,21 +57,81 @@ test('Alle Tasten sind in beiden Achsen erreichbar und getrennt', () => {
 });
 
 test('Gemischte Zustände verwenden aktuelle Identität und getrennte Aktionen', () => {
-  assert.match(neu, /ForEach\(fotos\).*foto in/);
-  assert.match(neu, /fotos.firstIndex.*\.id == foto.id/);
-  assert.match(neu, /lokaleSeite = fotos.prefix\(i\).*\n.*lokaleBilder = fotos.compactMap/);
-  assert.match(neu, /await fotoLaden\(foto\)/);
-  assert.match(neu, /fotos.removeAll.*\.id == foto.id/);
-  assert.match(neu, /ForEach\(anhaenge, id: \\.self\)/);
-  assert.match(neu, /anhaenge.contains\(p\)/);
+  assert.match(neu, /if let p = teil.pfad/);
+  assert.match(neu, /anhangEntwuerfe.firstIndex.*\.id == teil.id.*\.pfad == nil/);
+  assert.match(neu, /lokaleSeite = anhangEntwuerfe.prefix\(i\).*\n.*lokaleBilder = anhangEntwuerfe.compactMap/);
+  assert.match(neu, /anhangEntwuerfe\[i\].fehler == teil.fehler/);
+  assert.match(neu, /anhaengeLaden\(\[teil\]\)/);
+  assert.match(neu, /anhangEntwuerfe.removeAll.*\.id == teil.id/);
+  assert.match(neu, /anhangEntwuerfe.contains.*\.id == teil.id.*\.pfad == p/);
   assert.match(neu, /bilder.firstIndex\(of: p\).*\n.*VollbildAuswahl/);
   assert.match(neu, /umgebung.oeffnen\(HubaiAPI.dateiURL\(p\)\)/);
-  assert.match(neu, /anhaenge.removeAll.*== p/);
+  assert.match(neu, /Image\(uiImage: bild\).resizable\(\).scaledToFit\(\)/);
+  assert.match(neu, /HubaiBild\(pfad: p, kompakteVorschau: true\)/);
   assert.match(neu, /HStack\(spacing: abstand\)\s*\{\s*Button\(action: oeffnen\)/);
   assert.match(neu, /Button\(role: .destructive, action: entfernen\)/);
   assert.equal(neu.match(/\.contentShape\(Rectangle\(\)\)/g)?.length, 2);
   assert.match(neu, /erneut hochladen/);
   assert.match(neu, /lastPathComponent/);
   assert.match(neu, /ViewThatFits\(in: .vertical\)/);
-  assert.match(neu, /foto.fehler \{\s*Image.*arrow.clockwise[\s\S]*?else \{\s*ProgressView/);
+  assert.match(neu, /teil.fehler != nil \{\s*Image.*arrow.clockwise[\s\S]*?else \{\s*ProgressView/);
+});
+
+test('Alle neuen Quellen reservieren ihre Plätze vor dem Upload, Versand nur bei vollständiger Liste', () => {
+  for (const quelle of ['quelle: $0', 'datei: $0', 'bild: bild']) {
+    assert.ok(swift.includes('AnhangEntwurf(' + quelle + ')'));
+  }
+  assert.match(swift, /selectionBehavior: umgebung.neu \? .ordered : .default/);
+  assert.match(swift, /anhangEntwuerfe.append\(contentsOf: neu\)\s*anhaengeLaden\(neu\)/);
+  assert.match(swift, /anhangEntwuerfe.append\(AnhangEntwurf\(pfad: p\)\)/);
+  assert.match(swift, /var anhaenge: \[String\] \{ anhangEntwuerfe.compactMap\(\\\.pfad\) \}/);
+  assert.match(swift, /var offeneAnhaenge: Bool \{ anhangEntwuerfe.contains \{ \$0.pfad == nil \}/);
+  assert.match(swift, /let mit = anhaenge[\s\S]*?guard !versand, !m.sendet, !m.laeuft, !offeneAnhaenge, !mic.hoert else \{ return \}/);
+  assert.match(swift, /let aus = offeneAnhaenge \|\| hochladend > 0/);
+  const laden = swift.slice(swift.indexOf('private func anhaengeLaden'), swift.indexOf('private func fotoHochladen'));
+  assert.match(laden, /defer \{ if zugriff \{ u.stopAccessingSecurityScopedResource\(\) \} \}/);
+  assert.match(laden, /Data\(contentsOf: u\)[\s\S]*?guard .*teil.id[\s\S]*?HubaiAPI.hochladen/);
+  assert.match(laden, /guard !pfad.isEmpty else/);
+  assert.match(laden, /guard let i = .*\.id == teil.id.*\.pfad == nil.*\n\s*guard !anhaenge.contains\(pfad\) else \{[^}]*continue[^}]*\}\s*anhangEntwuerfe\[i\] = AnhangEntwurf\(id: teil.id, pfad: pfad\)/);
+  assert.match(laden, /catch \{\s*guard let i = .*\.id == teil.id.*\.pfad == nil.*\n\s*anhangEntwuerfe\[i\].fehler = teil.datei.map.*lastPathComponent.*error.localizedDescription/);
+  assert.doesNotMatch(laden, /anhangEntwuerfe\.(append|remove)/);
+  assert.match(swift, /anhangEntwuerfe.removeAll \{ gesendet.contains\(\$0.id\) \}/);
+});
+
+// Synthetisches Ablaufmodell zusätzlich zu den Swift-Quellprüfungen.
+test('Zwei Auswahlen, Kamera, Einfügen und Datei behalten ihre Plätze in jeder Rückmeldereihenfolge', () => {
+  function* folgen(liste) {
+    if (!liste.length) yield [];
+    for (const id of liste) for (const rest of folgen(liste.filter(x => x !== id))) yield [id, ...rest];
+  }
+  const ids = ['Foto A', 'Foto B', 'Auswahl 2', 'Kamera', 'Einfügen', 'Datei'];
+  let anzahl = 0;
+  for (const reihe of folgen(ids)) {
+    const liste = ids.map(id => ({id}));
+    const fertig = (id, pfad) => {
+      const teil = liste.find(t => t.id === id && !t.pfad);
+      if (!teil) return;
+      if (!pfad || liste.some(t => t.pfad === pfad)) teil.fehler = true;
+      else Object.assign(teil, {pfad, fehler: false});
+    };
+    const versand = () => liste.some(t => !t.pfad) ? null : liste.map(t => t.pfad);
+    for (const id of reihe) fertig(id, id);
+    assert.deepEqual(versand(), ids);
+    liste.splice(0, liste.length, ...ids.map(id => ({id})));
+    liste.splice(1, 1);
+    const soll = ids.filter(id => id !== 'Foto B');
+    for (const id of reihe) {
+      fertig(id, id === 'Datei' ? '' : id);
+      assert.deepEqual(liste.map(t => t.id), soll);
+      assert.equal(versand(), null);
+    }
+    assert.equal(liste.at(-1).fehler, true);
+    fertig('Datei', 'Kamera');
+    assert.equal(versand(), null);
+    fertig('Datei', 'Datei');
+    fertig('Foto B', 'veraltete Rückmeldung');
+    assert.deepEqual(versand(), soll);
+    anzahl++;
+  }
+  assert.equal(anzahl, 720);
 });

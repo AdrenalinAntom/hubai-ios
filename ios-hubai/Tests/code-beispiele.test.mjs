@@ -38,3 +38,27 @@ test('Darstellung, Klartext, Vorschläge und Medien nutzen dieselben geschützte
   assert.match(nativ,/guard !teil\.code, neu else \{ return teil\.text \}/);
   assert.match(nativ,/teile\[\$0\]\.code \? texte\[\$0\] : ohnePfade/);
 });
+
+// Den Swift-Mustertext auslesen und die Trennung von Code und Prosa mit
+// denselben UTF-16-Grenzen prüfen. Kein Ersatz für die Geräteabnahme.
+test('Klartext behält Befehle mit Pipes, Potenzen und doppelten Unterstrichen',()=>{
+  const kopie=chat.slice(chat.indexOf('private static func prosaKlartext'),chat.indexOf('static func bloecke'));
+  assert.match(kopie,/klartextSpanne\.matches\(in: s,/);
+  assert.match(kopie,/if m\.range\(at: 2\)\.location != NSNotFound/);
+  assert.match(kopie,/aus \+= quelle\.substring\(with: m\.range\(at: 2\)\)/);
+  assert.match(kopie,/pos = NSMaxRange\(m\.range\)/);
+  assert.match(kopie,/aus \+= ohneAuszeichnung\(quelle\.substring\(from: pos\)\)/);
+  const inline=new RegExp(chat.match(/static let inlineCode = try! NSRegularExpression\(pattern: #"(.*?)"#/)[1]+
+    chat.match(/static let klartextSpanne = try! NSRegularExpression\(pattern: inlineCode\.pattern \+ #"(.*?)"#/)[1],'g');
+  const befehl='  cat datei | sort | uniq  ';
+  const code='x__wert = 2 ** 3 ** 4 + liste[i](x)';
+  const text='🟢 **Probe** `'+befehl+'` und ``'+code+'`` | [Ende](https://example.invalid)';
+  const ohne=t=>t.replace(/\*\*|__|`/g,'').replaceAll('|',' ');
+  let aus='',pos=0;
+  for(const m of text.matchAll(inline)){
+    aus+=ohne(text.slice(pos,m.index))+(m[2]??ohne(m[3]));
+    pos=m.index+m[0].length;
+  }
+  assert.equal(aus+ohne(text.slice(pos)),'🟢 Probe '+befehl+' und '+code+'   Ende');
+  assert.notEqual(ohne(text),'🟢 Probe '+befehl+' und '+code+'   Ende');
+});

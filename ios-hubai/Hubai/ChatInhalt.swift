@@ -154,20 +154,42 @@ enum ChatParser {
     static func klartext(_ t: String) -> String {
         let teile = codeTeile(t)
         let aus = teile.map { $0.code ? $0.text : prosaKlartext($0.text) }.joined()
-        return teile.contains(where: { $0.code }) ? aus : aus.trimmingCharacters(in: .whitespacesAndNewlines)
+        return teile.contains(where: { $0.code }) || t.contains("`") ? aus : aus.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    // Code zuerst erkennen: ein Ausdruck wie liste[i](x) ist im Code kein Link.
+    private static let klartextSpanne = try! NSRegularExpression(pattern: inlineCode.pattern + #"|\[([^\]]+)\]\([^)]+\)"#)
 
     private static func prosaKlartext(_ t: String) -> String {
         let ns = t as NSString
         var s = karten.stringByReplacingMatches(in: t, range: NSRange(location: 0, length: ns.length), withTemplate: "")
-        s = s.replacingOccurrences(of: "\\[([^\\]]+)\\]\\([^)]+\\)", with: "$1", options: .regularExpression)
         s = s.replacingOccurrences(of: "(?m)^#{1,6}\\s*", with: "", options: .regularExpression)
         s = s.replacingOccurrences(of: "(?m)^\\s*\\|?\\s*:?-{2,}.*$", with: "", options: .regularExpression)
         s = s.replacingOccurrences(of: "(?m)^>\\s?", with: "", options: .regularExpression)
-        s = s.replacingOccurrences(of: "```[a-zA-Z]*", with: "", options: .regularExpression)
+        s = s.replacingOccurrences(of: "\\n{3,}", with: "\n\n", options: .regularExpression)
+        // Nur den Text außerhalb von Inline-Code von Markdown befreien.
+        // Pipes, Einrückung und Operatoren im Befehl müssen erhalten bleiben.
+        guard s.contains("`") || s.contains("](") else { return ohneAuszeichnung(s) }
+        let quelle = s as NSString
+        var aus = ""
+        var pos = 0
+        for m in klartextSpanne.matches(in: s, range: NSRange(location: 0, length: quelle.length)) {
+            aus += ohneAuszeichnung(quelle.substring(with: NSRange(location: pos, length: m.range.location - pos)))
+            if m.range(at: 2).location != NSNotFound {
+                aus += quelle.substring(with: m.range(at: 2))
+            } else {
+                aus += ohneAuszeichnung(quelle.substring(with: m.range(at: 3)))
+            }
+            pos = NSMaxRange(m.range)
+        }
+        aus += ohneAuszeichnung(quelle.substring(from: pos))
+        return aus
+    }
+
+    private static func ohneAuszeichnung(_ text: String) -> String {
+        var s = text
         for z in ["**", "__", "`"] { s = s.replacingOccurrences(of: z, with: "") }
         s = s.replacingOccurrences(of: "|", with: " ")
-        s = s.replacingOccurrences(of: "\\n{3,}", with: "\n\n", options: .regularExpression)
         return s
     }
 

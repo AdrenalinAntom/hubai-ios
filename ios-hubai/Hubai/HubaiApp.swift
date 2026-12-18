@@ -463,7 +463,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         cfg.applicationNameForUserAgent = "HubaiApp/2"
         // Feste App-Seite (Antonius 27.11.: „lässt sich immer noch easy verschieben … Gefühl, ich nutze einen Browser“):
         // die Seite weiß schon vor dem ersten Zeichnen, dass sie in der App läuft, und baut sich als feste Oberfläche auf
-        cfg.userContentController.addUserScript(WKUserScript(source: "document.documentElement.classList.add('nativ','fest');window.HUBAI_HUELLE=10;", injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        cfg.userContentController.addUserScript(WKUserScript(source: "document.documentElement.classList.add('nativ','fest');window.HUBAI_HUELLE=10;window.HUBAI_MIKRO_ID=true;", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // App-gebundene Domain (Info.plist WKAppBoundDomains): erlaubt den Service Worker, der die Oberfläche auf dem iPhone speichert
         if #available(iOS 14.0, *) { cfg.limitsNavigationsToAppBoundDomains = true }
         cfg.userContentController.addUserScript(WKUserScript(source: Uebergabe.skript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -894,8 +894,18 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         case "standort-stand": antwort(id, Standort.shared.stand())
         case "standort-an": Standort.shared.an(radius: d["radius"] as? Double ?? 150, neuesZuhause: d["hier"] as? Bool ?? false) { erg in self.antwort(id, erg) }
         case "standort-aus": Standort.shared.aus(); antwort(id, Standort.shared.stand())
-        case "mic-start": Sprache.shared.start(controller: self, id: id)
-        case "mic-stop": Sprache.shared.stop(); antwort(id, [:])
+        case "mic-start", "mic-stop":
+            let aufnahme = d["aufnahme"] as? String
+            if d["aufnahme"] != nil && aufnahme.flatMap({ UUID(uuidString: $0) }) == nil {
+                fehler(id, "Ungültige Aufnahme")
+                return
+            }
+            if art == "mic-start" {
+                Sprache.shared.start(controller: self, id: id, aufnahme: aufnahme)
+            } else {
+                Sprache.shared.webStopp(controller: self, aufnahme: aufnahme, verwerfen: d["verwerfen"] as? Bool == true)
+                antwort(id, [:])
+            }
         case "weckwort": Weckwort.shared.an = d["an"] as? Bool ?? true; antwort(id, ["an": Weckwort.shared.an])
         case "stimme":   // Vorlese-Stimme aus den Einstellungen (iphone oder eine Stimme von hubai), dazu: im Sprachmodus dazwischenreden
             Vorleser.wahlMerken(d["wahl"] as? String)
@@ -1354,14 +1364,34 @@ final class Sprache {
     static func nurWoerter(_ t: String) -> String { String(t.lowercased().filter { $0.isLetter || $0.isNumber }) }
     static func woerter(_ t: String) -> [String] { t.lowercased().split(whereSeparator: { !($0.isLetter || $0.isNumber) }).map(String.init) }
 
-    func start(controller: HubaiController, id: String?) {
+    private weak var webBesitzer: HubaiController?
+    private var webAufnahme: String?
+
+    func start(controller: HubaiController, id: String?, aufnahme: String?) {
         weak var c = controller
-        start(melden: { c?.senden($0) }, bereit: { c?.antwort(id, [:]) }, scheitern: { c?.fehler(id, $0) }, pauseBeendet: false)
+        // Auch bereits eingereihte Rückmeldungen behalten die Kennung ihres Starts.
+        start(melden: { meldung in
+            var daten = meldung
+            if let aufnahme { daten["aufnahme"] = aufnahme }
+            c?.senden(daten)
+        }, bereit: { c?.antwort(id, [:]) }, scheitern: { c?.fehler(id, $0) }, pauseBeendet: false)
+        webBesitzer = controller
+        webAufnahme = aufnahme
+    }
+
+    func webStopp(controller: HubaiController, aufnahme: String?, verwerfen: Bool) {
+        guard webBesitzer === controller, webAufnahme == aufnahme else { return }
+        if verwerfen && aufnahme != nil {
+            abbrechen()
+        } else if !nutzerStop {
+            stop()
+        }
     }
     /// Für den nativen Chat: melden bekommt ["art": "mic"|"pegel", …] wie die Seite
     /// echo: Echo-Unterdrückung an (Sprachmodus). mithoeren: Hubai spricht gerade und nennt hier seinen Text; gemeldet wird
     /// dann nur ["art": "unterbrochen"], sobald Antonius dazwischenredet, und ab da läuft die Aufnahme normal weiter.
     func start(melden: @escaping ([String: Any]) -> Void, bereit: @escaping () -> Void = {}, scheitern: @escaping (String) -> Void = { _ in }, pauseBeendet: Bool = false, echo: Bool = false, mithoeren: (() -> String)? = nil) {
+        webTrennen()
         // Läuft noch eine Aufnahme (oder prüft hubai noch), bekommt sie ihren bisherigen Text als Ergebnis
         if anfrage != nil || (schliesst && !fertigGemeldet) {
             let nurMitgehoert = self.mithoeren
@@ -1577,8 +1607,15 @@ final class Sprache {
         neueAufgabe()
         return true
     }
+    private func webTrennen() {
+        // Eine noch offene Startanfrage abschließen, auch während der Berechtigungsabfrage.
+        if webBesitzer != nil { scheitern("Aufnahme beendet") }
+        webBesitzer = nil
+        webAufnahme = nil
+    }
     /// Mikrofon aus, ohne etwas zu melden (Sprachmodus wird geschlossen, während Hubai spricht)
     func abbrechen() {
+        webTrennen()
         lauf += 1
         startNr += 1
         mithoeren = false

@@ -1109,6 +1109,7 @@ struct ChatAnsicht: View {
     @State private var auswahlText: AuswahlTextEintrag?
     @State private var schrittAuswahl: SchrittAuswahl?
     @State private var amEnde = true
+    @State private var fokusFolge = 0
     @State private var letzteAnzahl = 0
     @State private var umbenennenAuf = false
     @State private var neuerName = ""
@@ -1257,6 +1258,7 @@ struct ChatAnsicht: View {
         }
         .interactiveDismissDisabled(umgebung.neu && (entwurfAktiv || versand))
         .onDisappear {
+            fokusFolge &+= 1
             m.stopp()
             if !umgebung.neu || !(fotosAuf || dateienAuf || kameraAuf) { mic.abbrechen() }
         }
@@ -1677,13 +1679,22 @@ struct ChatAnsicht: View {
             .onChange(of: m.entwurf.count / 40) { _ in if amEnde { withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.2)) { leser.scrollTo("ende", anchor: .bottom) } } }
             .onChange(of: m.sendet) { an in if an { withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) } } }
             .onChange(of: fokus) { an in
-                if an {
-                    let id = m.id
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { if m.id == id { withAnimation { leser.scrollTo("ende", anchor: .bottom) } } }
+                // Vor dem Einblenden entscheiden, da die Tastatur den Endmarker verschieben kann.
+                fokusFolge &+= 1
+                let neu = umgebung.neu
+                guard an, VerlaufFolgen.folgt(neu: neu, amEnde: amEnde) else { return }
+                let folge = fokusFolge
+                let id = m.id
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    if m.id == id {
+                        guard !neu || (fokus && fokusFolge == folge) else { return }
+                        withAnimation { leser.scrollTo("ende", anchor: .bottom) }
+                    }
                 }
             }
             .onChange(of: m.id) { neueId in
                 schrittAuswahl = nil
+                fokusFolge &+= 1
                 letzteAnzahl = m.nachrichten.count   // beim Wechsel leer (0) → Ladung gilt als erste
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { if m.id == neueId { leser.scrollTo("ende", anchor: .bottom) } }
             }

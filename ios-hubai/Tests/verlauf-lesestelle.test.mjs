@@ -77,6 +77,55 @@ test('Laufende springt nur über VerlaufFolgen', () => {
   assert.match(laeuft, /if VerlaufFolgen\.folgt\(neu: umgebung\.neu, amEnde: amEnde\)/);
 });
 
+test('Fokus beim Lesen älterer Nachrichten plant keinen Sprung zur neuesten Antwort', () => {
+  const block = aenderung('fokus');
+  assert.match(block, /guard an, VerlaufFolgen\.folgt\(neu: neu, amEnde: amEnde\) else \{ return \}[\s\S]*DispatchQueue\.main\.asyncAfter/);
+  assert.equal((block.match(/scrollTo\(/g) || []).length, 1);
+  assert.doesNotMatch(block.slice(block.indexOf('asyncAfter')), /\bamEnde\b/, 'Tastatur kann den Endmarker schon verschoben haben');
+});
+
+test('Nur der aktuelle Fokus darf nach dem Einblenden der Tastatur nachführen', () => {
+  const block = aenderung('fokus');
+  assert.match(block, /fokusFolge &\+= 1\s+let neu = umgebung\.neu\s+guard an,/);
+  assert.match(block, /let folge = fokusFolge[\s\S]*asyncAfter[\s\S]*if m\.id == id \{\s*guard !neu \|\| \(fokus && fokusFolge == folge\) else \{ return \}\s*withAnimation \{ leser\.scrollTo\("ende"/);
+  assert.match(swift, /\.onDisappear \{\s*fokusFolge &\+= 1\s*m\.stopp\(\)/);
+  assert.match(aenderung('m.id'), /fokusFolge &\+= 1/);
+});
+
+test('Fokuswechsel, Tastaturanimation und verspätete Rückrufe', () => {
+  let id = 'a', folge = 0, fokus = false, amEnde = false;
+  const wechsel = neuerChat => { id = neuerChat; folge++; };
+  const planen = (an, neu = true) => {
+    fokus = an;
+    const stand = ++folge, chat = id;
+    if (!an || !folgt({ neu, amEnde })) return () => false;
+    return () => id === chat && (!neu || (fokus && folge === stand));
+  };
+  const beimLesen = planen(true);
+  amEnde = true;
+  assert.equal(beimLesen(), false);
+  planen(false);
+  const unten = planen(true);
+  amEnde = false;
+  assert.equal(unten(), true, 'Tastatur schiebt die letzte Nachricht aus dem Blick');
+  planen(false);
+  assert.equal(unten(), false);
+  amEnde = true;
+  const erneut = planen(true);
+  assert.equal(unten(), false, 'erneuter Fokus im selben Chat');
+  assert.equal(erneut(), true);
+  wechsel('b');
+  assert.equal(erneut(), false);
+  wechsel('a');
+  assert.equal(erneut(), false);
+  amEnde = false;
+  const alt = planen(true, false);
+  planen(false);
+  assert.equal(alt(), true, 'alte Ansicht behält den bisherigen Sprung');
+  wechsel('b');
+  assert.equal(alt(), false);
+});
+
 test('Chatwechsel und verspätete Aktionen: nur im selben Chat', () => {
   assert.match(verlauf, /\.onAppear \{\s*letzteAnzahl = m\.nachrichten\.count\s*let id = m\.id\s*DispatchQueue\.main\.asyncAfter\(deadline: \.now\(\) \+ 0\.35\) \{ if m\.id == id \{/);
   assert.match(aenderung('fokus'), /let id = m\.id[\s\S]*if m\.id == id \{/);

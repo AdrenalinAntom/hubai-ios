@@ -6,6 +6,33 @@ import { readFileSync } from 'node:fs';
 const swift=readFileSync(new URL('../Hubai/ChatExtras.swift',import.meta.url),'utf8');
 const modell=swift.slice(swift.indexOf('final class ChatListe:'),swift.indexOf('struct ChatSeitenleiste:'));
 const sicht=swift.slice(swift.indexOf('struct ChatSeitenleiste:'),swift.indexOf('extension ChatSeitenleiste'));
+test('Leeren und beide Symbolziele haben eine eigene Tippfläche im neuen Aussehen',()=>{
+  assert.match(sicht,/if neu \{\s*Image\(systemName: name\)[^}]*\.frame\(width: 44, height: 44\)\s*\.contentShape\(Rectangle\(\)\)\s*\} else \{\s*Image\(systemName: name\)/);
+  for(const [ziel,symbol,name] of [
+    ['liste.suchen("")','xmark.circle.fill','Suche löschen'],
+    ['gehe(["b": "aussehen"])','paintbrush','Aussehen'],
+    ['gehe(["b": "hubai"])','square.grid.2x2','Hubai: Chats, Projekte, Live'],
+  ]){
+    const taste='Button { '+ziel+' } label: { seitenSymbol("'+symbol+'") }';
+    const start=sicht.indexOf(taste);
+    assert.ok(start>=0,symbol);
+    assert.ok(sicht.slice(start+taste.length).trimStart().startsWith('.accessibilityLabel("'+name+'")'),name);
+  }
+  assert.match(sicht,/\.focused\(\$suchFokus\)[^\n]*\n\s*\.frame\(minHeight: neu \? 44 : nil\)/);
+  assert.match(sicht,/\.padding\(\.vertical, neu \? 0 : 10\)/);
+});
+
+test('Zur App bleibt bei Platzmangel bedienbar und kurze Listeneinträge haben Mindesthöhe',()=>{
+  assert.match(sicht,/Button \{ gehe\(\["b": "start"\]\) \} label: \{\s*if neu \{\s*ViewThatFits\(in: \.horizontal\)[^]*Label\("Zur App"[^]*\.fixedSize\(\)[^]*Text\("Zur App"\)[^]*\.fixedSize\(\)[^]*Image\(systemName: "house"\)[^]*\.frame\(minWidth: 44, minHeight: 44\)[^]*\.accessibilityLabel\("Zur App"\)[^]*else \{\s*Label\("Zur App"/);
+  assert.match(sicht,/HStack\(spacing: neu \? 6 : 18\)/);
+  assert.match(sicht,/\.layoutPriority\(neu \? 1 : 0\)\s*Spacer\(minLength: neu \? 0 : nil\)/);
+  assert.match(sicht,/\.padding\(\.horizontal, neu \? 12 : 18\)\.padding\(\.vertical, neu \? 4 : 14\)/);
+  const aktion=sicht.slice(sicht.indexOf('private func aktion'),sicht.indexOf('private func projektZeile'));
+  assert.match(aktion,/Text\(t\)[^\n]*\.lineLimit\(neu \? nil : 1\)/);
+  const lauf=swift.slice(swift.indexOf('func laufZeile'),swift.indexOf('// MARK: - Sprachmodus'));
+  for(const block of [aktion,lauf]) assert.match(block,/\.frame\(minHeight: neu \? 44 : nil\)\s*\.contentShape\(Rectangle\(\)\)/);
+});
+
 test('Änderung und Leeren entwerten alte Antworten, identische Eingaben starten keine neue Suche',()=>{
   assert.match(modell,/func suchen\(_ text: String\) \{\s*guard !text\.utf8\.elementsEqual\(suchtext\.utf8\) else \{ return \}\s*suchtext = text\s*sucheAktualisieren\(\)/);
   assert.match(modell,/func sucheAktualisieren\(\) \{[^}]*suchstand = \.wartet[^}]*suchlauf = UUID\(\)/);

@@ -257,6 +257,16 @@ struct ChatSeitenleiste: View {
         return g
     }
 
+    @ViewBuilder private func seitenSymbol(_ name: String) -> some View {
+        if neu {
+            Image(systemName: name).font(.system(size: 18)).foregroundColor(stil.leise)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        } else {
+            Image(systemName: name).foregroundColor(stil.leise)
+        }
+    }
+
     var body: some View {
         let breite = min(330, UIScreen.main.bounds.width * 0.84)
         let suchlauf = liste.suchlauf
@@ -265,12 +275,14 @@ struct ChatSeitenleiste: View {
                 Image(systemName: "magnifyingglass").foregroundColor(stil.leise)
                 TextField("Chats durchsuchen", text: Binding(get: { liste.suchtext }, set: { liste.suchen($0) }))
                     .focused($suchFokus).foregroundColor(stil.text).submitLabel(.search)
+                    .frame(minHeight: neu ? 44 : nil)
                 if !liste.suchtext.isEmpty {
-                    Button { liste.suchen("") } label: { Image(systemName: "xmark.circle.fill").foregroundColor(stil.leise) }
+                    Button { liste.suchen("") } label: { seitenSymbol("xmark.circle.fill") }
                         .accessibilityLabel("Suche löschen")
                 }
             }
-            .padding(.horizontal, 12).padding(.vertical, 10)
+            .padding(.leading, 12).padding(.trailing, neu && !liste.suchtext.isEmpty ? 0 : 12)
+            .padding(.vertical, neu ? 0 : 10)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(stil.fl2))
             .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 8)
 
@@ -311,13 +323,28 @@ struct ChatSeitenleiste: View {
                 .padding(.bottom, 12)
             }
             Divider().overlay(stil.rand)
-            HStack(spacing: 18) {
-                Button { gehe(["b": "start"]) } label: { Label("Zur App", systemImage: "house").font(.subheadline.weight(.medium)).foregroundColor(stil.text) }
-                Spacer()
-                Button { gehe(["b": "aussehen"]) } label: { Image(systemName: "paintbrush").foregroundColor(stil.leise) }.accessibilityLabel("Aussehen")
-                Button { gehe(["b": "hubai"]) } label: { Image(systemName: "square.grid.2x2").foregroundColor(stil.leise) }.accessibilityLabel("Hubai: Chats, Projekte, Live")
+            HStack(spacing: neu ? 6 : 18) {
+                Button { gehe(["b": "start"]) } label: {
+                    if neu {
+                        ViewThatFits(in: .horizontal) {
+                            Label("Zur App", systemImage: "house").fixedSize()
+                            Text("Zur App").fixedSize()
+                            Image(systemName: "house").font(.system(size: 18))
+                        }
+                        .font(.subheadline.weight(.medium)).foregroundColor(stil.text)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                        .accessibilityLabel("Zur App")
+                    } else {
+                        Label("Zur App", systemImage: "house").font(.subheadline.weight(.medium)).foregroundColor(stil.text)
+                    }
+                }
+                .layoutPriority(neu ? 1 : 0)
+                Spacer(minLength: neu ? 0 : nil)
+                Button { gehe(["b": "aussehen"]) } label: { seitenSymbol("paintbrush") }.accessibilityLabel("Aussehen")
+                Button { gehe(["b": "hubai"]) } label: { seitenSymbol("square.grid.2x2") }.accessibilityLabel("Hubai: Chats, Projekte, Live")
             }
-            .padding(.horizontal, 18).padding(.vertical, 14)
+            .padding(.horizontal, neu ? 12 : 18).padding(.vertical, neu ? 4 : 14)
         }
         .frame(width: breite)
         .frame(maxHeight: .infinity)
@@ -362,10 +389,11 @@ struct ChatSeitenleiste: View {
             HStack(spacing: 11) {
                 Image(systemName: s).font(.system(size: 14, weight: .semibold)).foregroundColor(farbe)
                     .frame(width: 30, height: 30).background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(farbe.opacity(0.16)))
-                Text(t).font(.body).foregroundColor(stil.text).lineLimit(1)
+                Text(t).font(.body).foregroundColor(stil.text).lineLimit(neu ? nil : 1)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 16).padding(.vertical, 6)
+            .frame(minHeight: neu ? 44 : nil)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -443,6 +471,7 @@ extension ChatSeitenleiste {
             }
             .padding(.horizontal, 10).padding(.vertical, 9)
             .padding(.horizontal, 8)
+            .frame(minHeight: neu ? 44 : nil)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

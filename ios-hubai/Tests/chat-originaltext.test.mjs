@@ -14,17 +14,49 @@ test('Einzelchat sendet den Originaltext und behandelt nur reine Leerraum-Eingab
 });
 
 const mikro = swift.slice(swift.indexOf('private var micKnopf:'),swift.indexOf('private func abschicken(sprache:'));
-test('Diktat erhält den bisherigen Entwurf in beiden Ansichten, auch bei Teilmeldungen',()=>{
-  assert.match(mikro,/micVorher = eingabe\n/);
-  assert.match(swift,/if !umgebung\.neu && mic\.hoert \{ eingabe = mitDiktat\(t, nach: micVorher\)/);
-  assert.match(mikro,/eingabe = mitDiktat\(text, nach: eingabe\)/);
-  assert.match(mikro,/eingabe = mitDiktat\(text, nach: micVorher\)/);
-  assert.doesNotMatch(mikro,/let diktat = text\.trimming|micVorher = eingabe\.trimming/);
+test('Vorläufige Sprache bleibt in beiden Ansichten außerhalb des Entwurfs',()=>{
+  assert.doesNotMatch(swift,/\.onChange\(of: mic\.text\)|micVorher/);
+  assert.match(swift,/if mic\.hoert && !mic\.text\.isEmpty \{\s*Text\(mic\.text\).*lineLimit\(2\)\.truncationMode\(\.head\)[^\n]*\s*\}\s*if umgebung\.neu/);
+  assert.match(mikro,/if hatText \{\s*eingabe = mitDiktat\(text, nach: eingabe\)/);
+  assert.doesNotMatch(mikro,/let diktat = text\.trimming|eingabe = ""/);
 });
-test('Stopp und Fehler senden keinen Entwurf, der Sendepfeil erfordert erkannten Text',()=>{
+test('Nur der unveränderte Entwurf darf mit einem erfolgreichen Ergebnis direkt gesendet werden',()=>{
+  assert.match(swift,/guard mic\.hoert, !mic\.sendenNachStopp else \{ return \}\s+diktatVergleich = diktatStand\s+mic\.sendenNachStopp = true/);
+  assert.match(mikro,/diktatVergleich = umgebung\.neu \? nil : diktatStand[\s\S]*?mic\.start/);
   assert.match(mikro,/let hatText = !text\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\.isEmpty/);
-  assert.match(mikro,/guard fehler == nil, hatText else \{[\s\S]*?return\s+\}[\s\S]*?if direkt \{ abschicken\(sprache: true\)/);
-  assert.match(mikro,/if mic\.sendenNachStopp, fehler == nil, hatText \{ abschicken\(sprache: true\) \}/);
+  assert.match(mikro,/let direkt = mic\.sendenNachStopp[\s\S]*?diktatVergleich = nil\s+mic\.sendenNachStopp = false/);
+  assert.match(mikro,/guard direkt, fehler == nil, hatText else \{ return \}\s+guard unveraendert else \{[\s\S]*?return\s+\}\s+abschicken\(sprache: true\)/);
+  assert.match(mikro,/let unveraendert = direkt && diktatVergleich\?\.passt\(zu: diktatStand\) == true/);
+  assert.match(mikro,/chat == anderer\.chat && ki == anderer\.ki && anhaenge == anderer\.anhaenge &&\s+text\.utf8\.elementsEqual\(anderer\.text\.utf8\)/);
+  assert.match(swift,/var wechselGesperrt: Bool \{[^}]*\|\| mic\.hoert \|\| mic\.prueft/);
+  assert.match(swift,/anhangEntwuerfe\.map\(\\\.id\)/);
+  assert.match(swift,/hochladend == 0, !offeneAnhaenge, !fotosAuf, !dateienAuf, !kameraAuf/);
+  assert.match(mikro,/m\.melden\(m\.kiSperrhinweis \?\? hinweis\)/);
+  assert.equal((mikro.match(/abschicken\(sprache:/g)||[]).length,1);
+});
+test('Ablaufmodell für Tippen während der Prüfung, Anhänge, Fehler und Abbruch',()=>{
+  const beginn={text:'',bilder:[],chat:'A',ki:'auto'};
+  const beimPfeil={...beginn,text:'    probe()\n',bilder:['a','b']};
+  const getippt={...beimPfeil,text:'    probe()\n\tweiter  '};
+  // Teilmeldungen sind Vorschau. Ausschließlich der gültige Abschluss verändert den Entwurf.
+  const abschluss=({vergleich,jetzt,text='Ende',fehler=false,abbruch=false,versand=true})=>{
+    if(abbruch)return {feld:jetzt.text,sendet:false};
+    const gleich=vergleich!=null && jetzt!=null && vergleich.text===jetzt.text &&
+      vergleich.chat===jetzt.chat && vergleich.ki===jetzt.ki && JSON.stringify(vergleich.bilder)===JSON.stringify(jetzt.bilder);
+    const hatText=!!text.trim();
+    const feld=jetzt.text+(hatText?(/\S$/.test(jetzt.text)?' ':'')+text:'');
+    return {feld,sendet:versand && !fehler && hatText && gleich};
+  };
+  assert.deepEqual(abschluss({vergleich:beimPfeil,jetzt:getippt}),{feld:getippt.text+'Ende',sendet:false});
+  assert.deepEqual(abschluss({vergleich:beginn,jetzt:getippt,text:''}),{feld:getippt.text,sendet:false});
+  assert.deepEqual(abschluss({vergleich:beginn,jetzt:getippt,abbruch:true}),{feld:getippt.text,sendet:false});
+  for(const vergleich of [beginn,beimPfeil]){
+    assert.equal(abschluss({vergleich,jetzt:vergleich}).sendet,true);
+    for(const a of [{text:'  '},{fehler:true},{abbruch:true},{versand:false},{vergleich:null},
+      {jetzt:{...vergleich,chat:'B'}},{jetzt:{...vergleich,ki:'andere'}},{jetzt:{...vergleich,bilder:['b','a']}},{jetzt:getippt}])
+      assert.equal(abschluss({vergleich,jetzt:vergleich,...a}).sendet,false);
+  }
+  assert.equal(abschluss({vergleich:{...beginn,text:'é'},jetzt:{...beginn,text:'e\u0301'}}).sendet,false);
 });
 test('Wortabstand, Satzzeichen und Originalformat wie in der Web-Eingabe',()=>{
   const zeichen=',.;:!?…)';

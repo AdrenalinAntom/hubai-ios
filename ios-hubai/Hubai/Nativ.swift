@@ -1099,7 +1099,7 @@ struct ChatAnsicht: View {
     @State private var druck = MikroDruck()
     @State private var druckStart = Date()
     @State private var druckStartetMic = false
-    @State private var micVorher = ""
+    @State private var diktatVergleich: DiktatStand?
     @FocusState private var fokus: Bool
     @State private var seitenleiste = false
     @State private var lokaleBilder: [UIImage] = []
@@ -1179,7 +1179,7 @@ struct ChatAnsicht: View {
                 Task { for item in liste { await fotoHochladen(item) } }
             }
         }
-        .onChange(of: mic.text) { t in if !umgebung.neu && mic.hoert { eingabe = mitDiktat(t, nach: micVorher) } }
+        .onChange(of: mic.hoert) { aktiv in if !aktiv { diktatVergleich = nil } }
         .photosPicker(isPresented: $fotosAuf, selection: $auswahl, maxSelectionCount: 10,
                       selectionBehavior: umgebung.neu ? .ordered : .default, matching: .any(of: [.images, .videos]))
         .fileImporter(isPresented: $dateienAuf, allowedContentTypes: [.item], allowsMultipleSelection: true) { erg in
@@ -1280,7 +1280,7 @@ struct ChatAnsicht: View {
     }
 
     private var wechselGesperrt: Bool {
-        umgebung.neu && (versand || m.sendet || entwurfAktiv)
+        umgebung.neu && (versand || m.sendet || entwurfAktiv) || mic.hoert || mic.prueft
     }
 
     // MARK: Aktionen für die Karten
@@ -1291,7 +1291,10 @@ struct ChatAnsicht: View {
         a.web = umgebung.web
         let mid = m.id
         a.gehe = { z in
-            guard !wechselGesperrt else { m.melden("Bitte zuerst den Entwurf abschließen."); return }
+            guard !wechselGesperrt else {
+                m.melden(mic.hoert || mic.prueft ? "Bitte zuerst das Diktat abschließen." : "Bitte zuerst den Entwurf abschließen.")
+                return
+            }
             var z = z; if z["b"] as? String == "hubai" { z["id"] = mid }; umgebung.gehe(z) }
         a.senden = { t in Task { _ = await m.senden(t) } }
         a.fragen = { p in if !anhaenge.contains(p) { anhangEntwuerfe.append(AnhangEntwurf(pfad: p)) }; fokus = true }
@@ -2166,10 +2169,11 @@ struct ChatAnsicht: View {
                     }
                     .padding(.horizontal, 4)
                 }
+                // Eine späte Teilmeldung darf keine Tastatureingabe ersetzen.
+                if mic.hoert && !mic.text.isEmpty {
+                    Text(mic.text).font(.footnote).lineLimit(2).truncationMode(.head).foregroundColor(stil.leise)
+                }
                 if umgebung.neu {
-                    if mic.hoert && !mic.text.isEmpty {
-                        Text(mic.text).font(.footnote).lineLimit(2).foregroundColor(stil.leise)
-                    }
                     // Die Tippflächen nutzen den Innenrand, ohne das Textfeld zu verkleinern.
                     HStack(alignment: .center, spacing: 0) {
                         anhangMenue
@@ -2289,6 +2293,8 @@ struct ChatAnsicht: View {
             // Antonius 13.12.: wie Claude, aus der Aufnahme wird rechts ein Pfeil zum direkten Abschicken
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                guard mic.hoert, !mic.sendenNachStopp else { return }
+                diktatVergleich = diktatStand
                 mic.sendenNachStopp = true
                 if !mic.prueft { mic.stop() }
             } label: {
@@ -2300,7 +2306,7 @@ struct ChatAnsicht: View {
                 .frame(width: 34, height: 34)
                 .eingabeTippflaeche(umgebung.neu)
             }
-            .disabled(umgebung.neu && (offeneAnhaenge || hochladend > 0 || mic.sendenNachStopp))
+            .disabled(mic.sendenNachStopp || offeneAnhaenge || hochladend > 0)
             .accessibilityLabel("Aufnahme senden")
             .transition(.scale.combined(with: .opacity))
         } else if leer {
@@ -2377,7 +2383,8 @@ struct ChatAnsicht: View {
                 if mic.hoert { return }
                 guard !m.laeuft else { return }
                 druckStartetMic = true
-                micVorher = eingabe
+                // In der alten Ansicht kann schon das Loslassen den Versand auslösen.
+                diktatVergleich = umgebung.neu ? nil : diktatStand
                 fokus = false
                 Vorleser.shared.stopp()
                 mic.start { text, fehler in micFertig(text, fehler: fehler) }
@@ -2413,32 +2420,47 @@ struct ChatAnsicht: View {
         return entwurf + (trennen ? " " : "") + text
     }
 
+    private struct DiktatStand {
+        let chat: String
+        let ki: String
+        let text: String
+        let anhaenge: [UUID]
+
+        func passt(zu anderer: DiktatStand?) -> Bool {
+            guard let anderer else { return false }
+            return chat == anderer.chat && ki == anderer.ki && anhaenge == anderer.anhaenge &&
+                text.utf8.elementsEqual(anderer.text.utf8)
+        }
+    }
+
+    private var diktatStand: DiktatStand? {
+        guard !versand, !m.sendet, !m.laeuft, !wechselt, !m.laedtHoch, m.kiSperrhinweis == nil,
+              hochladend == 0, !offeneAnhaenge, !fotosAuf, !dateienAuf, !kameraAuf else { return nil }
+        return DiktatStand(chat: m.id, ki: m.ki, text: eingabe, anhaenge: anhangEntwuerfe.map(\.id))
+    }
+
     private func micFertig(_ text: String, fehler: String?) {
         let hatText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let direkt = mic.sendenNachStopp
+        let unveraendert = direkt && diktatVergleich?.passt(zu: diktatStand) == true
+        diktatVergleich = nil
+        mic.sendenNachStopp = false
+        if hatText {
+            eingabe = mitDiktat(text, nach: eingabe)
+            ausSprache = true
+        }
         if umgebung.neu {
-            let direkt = mic.sendenNachStopp
-            mic.sendenNachStopp = false
-            if hatText {
-                eingabe = mitDiktat(text, nach: eingabe)
-                ausSprache = true
-            }
-            guard fehler == nil, hatText else {
-                entwurfFehler = fehler ?? "Ich habe nichts verstanden. Dein Entwurf bleibt erhalten."
-                return
-            }
-            entwurfFehler = nil
-            if direkt { abschicken(sprache: true) }
+            entwurfFehler = fehler ?? (hatText ? nil : "Ich habe nichts verstanden. Dein Entwurf bleibt erhalten.")
+        } else if let fehler {
+            m.fehler = fehler
+        }
+        guard direkt, fehler == nil, hatText else { return }
+        guard unveraendert else {
+            let hinweis = m.laeuft ? "Die Antwort läuft noch. Das Diktat bleibt im Entwurf." : "Diktat eingefügt. Bitte vor dem Senden prüfen."
+            m.melden(m.kiSperrhinweis ?? hinweis)
             return
         }
-        if let f = fehler { m.fehler = f }
-        if hatText {
-            eingabe = mitDiktat(text, nach: micVorher)
-            ausSprache = true
-        } else {
-            eingabe = micVorher
-        }
-        if mic.sendenNachStopp, fehler == nil, hatText { abschicken(sprache: true) }
-        mic.sendenNachStopp = false
+        abschicken(sprache: true)
     }
 
     private func abschicken(sprache: Bool) {

@@ -1857,7 +1857,7 @@ struct ChatAnsicht: View {
     private func aktionsZeile(_ n: ChatNachricht, letzte: Bool) -> some View {
         let b = bewertung[n.id] ?? 0
         let knoepfe = HStack(spacing: 0) {
-            klein("doc.on.doc", "Kopieren") { UIPasteboard.general.string = ChatParser.klartext(n.text); UINotificationFeedbackGenerator().notificationOccurred(.success); m.melden("Kopiert") }
+            klein("doc.on.doc", "Kopieren") { UIPasteboard.general.string = ChatParser.kopiertext(n.text); UINotificationFeedbackGenerator().notificationOccurred(.success); m.melden("Kopiert") }
             klein(vorleser.aktiv == n.id ? "speaker.wave.2.fill" : "speaker.wave.2", "Vorlesen", an: vorleser.aktiv == n.id) {
                 if vorleser.aktiv == n.id { vorleser.stopp() } else { vorleser.lesen(n.text, id: n.id) }
             }
@@ -1866,7 +1866,7 @@ struct ChatAnsicht: View {
             klein(b == 1 ? "hand.thumbsup.fill" : "hand.thumbsup", "Gut", an: b == 1) { bewerten(n.id, 1) }
             klein(b == -1 ? "hand.thumbsdown.fill" : "hand.thumbsdown", "Nicht gut", an: b == -1) { bewerten(n.id, -1) }
             Menu {
-                Button { auswahlText = AuswahlTextEintrag(text: ChatParser.klartext(n.text)) } label: { Label("Text auswählen", systemImage: "selection.pin.in.out") }
+                Button { auswahlText = AuswahlTextEintrag(text: ChatParser.kopiertext(n.text)) } label: { Label("Text auswählen", systemImage: "selection.pin.in.out") }
                 Button { eingabe = "Zu deiner Antwort: "; fokus = true } label: { Label("Darauf antworten", systemImage: "arrowshape.turn.up.left") }
             } label: {
                 Image(systemName: "ellipsis").font(.system(size: 15, weight: .medium)).foregroundColor(stil.leise).frame(width: 44, height: 44).contentShape(Rectangle())
@@ -1952,7 +1952,7 @@ struct ChatAnsicht: View {
         let b = bewertung[n.id] ?? 0
         let liest = vorleser.aktiv == n.id
         let kopieren = Button {
-            UIPasteboard.general.string = ChatParser.klartext(n.text); UINotificationFeedbackGenerator().notificationOccurred(.success); m.melden("Kopiert")
+            UIPasteboard.general.string = ChatParser.kopiertext(n.text); UINotificationFeedbackGenerator().notificationOccurred(.success); m.melden("Kopiert")
         } label: {
             Image(systemName: "doc.on.doc").font(.system(size: 15, weight: .medium)).foregroundColor(stil.leise)
                 .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
@@ -1979,7 +1979,7 @@ struct ChatAnsicht: View {
                 .accessibilityValue(b == 1 ? "ausgewählt" : "")
             Button { bewerten(n.id, -1) { menueFrei(chat, n) } } label: { Label("Nicht gut", systemImage: b == -1 ? "hand.thumbsdown.fill" : "hand.thumbsdown") }
                 .accessibilityValue(b == -1 ? "ausgewählt" : "")
-            Button { auswahlText = AuswahlTextEintrag(text: ChatParser.klartext(n.text)) } label: { Label("Text auswählen", systemImage: "selection.pin.in.out") }
+            Button { auswahlText = AuswahlTextEintrag(text: ChatParser.kopiertext(n.text)) } label: { Label("Text auswählen", systemImage: "selection.pin.in.out") }
             Button {
                 guard menueFrei(chat, n) else { return }
                 eingabe = "Zu deiner Antwort: "; fokus = true

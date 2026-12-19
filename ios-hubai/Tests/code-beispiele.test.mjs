@@ -5,6 +5,26 @@ import { readFileSync } from 'node:fs';
 const chat = readFileSync(new URL('../Hubai/ChatInhalt.swift', import.meta.url), 'utf8');
 const nativ = readFileSync(new URL('../Hubai/Nativ.swift', import.meta.url), 'utf8');
 
+test('JSON ohne Codezaun beim Kopieren und Auswählen original erhalten',()=>{
+  const json=' \r\n'+JSON.stringify({name:'**Probe**',code:'__wert__ | y',zeile:'    x\n\t🟢'},null,2)+'  \r\n';
+  const liste=JSON.stringify(['__init__','**fett**','A | B','  🟢  '.repeat(210)],null,2)+'\n';
+  const start=chat.indexOf('static func kopiertext(');
+  assert.ok(start>=0);
+  const kopie=chat.slice(start,chat.indexOf('static func klartext(',start));
+  assert.match(kopie,/karten\.firstMatch/);
+  assert.match(kopie,/ChatText\.antwortMedien\(t, neu: true\)\.1\.isEmpty/);
+  assert.match(kopie,/!t\.contains\("\]\("\)/);
+  assert.match(kopie,/JSONSerialization\.jsonObject\(with: Data\(t.utf8\)\)/);
+  assert.match(kopie,/return klartext\(t\)[\s\S]*return t\s*\}/);
+  assert.equal((nativ.match(/UIPasteboard\.general\.string = ChatParser\.kopiertext\(n\.text\)/g)||[]).length,2);
+  assert.equal((nativ.match(/AuswahlTextEintrag\(text: ChatParser\.kopiertext\(n\.text\)\)/g)||[]).length,2);
+  assert.match(chat,/ganz: \{ ChatParser\.kopiertext\(text\) \}/);
+  for(const s of [json,liste]){
+    const alt=s.replace(/\*\*|__/g,'').replaceAll('|',' ').trim();
+    assert.notDeepEqual(JSON.parse(alt),JSON.parse(s));
+  }
+});
+
 // Das gemeinsame Teilschema der Swift-Ausdrücke mit synthetischen Nachrichten testen.
 // SwiftUI und die Ausführung des Swift-Codes müssen getrennt geprüft werden.
 const zaun = new RegExp(nativ.match(/static let technikZaun = try! NSRegularExpression\(pattern: "(.*?)", options/)[1]

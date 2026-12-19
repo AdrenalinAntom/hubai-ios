@@ -217,7 +217,7 @@ test('Neue Antwortanzeige: Original für Kopieren/Vorlesen, Aktionen erhalten, k
   assert.match(zeile, /let zeigeModell = !umgebung\.neu && n\.ki != nil/);
   assert.equal(zeile.match(/if zeigeModell \{/g).length, 3);
   assert.doesNotMatch(zeile, /if let ki = n\.ki/);
-  assert.match(zeile, /UIPasteboard\.general\.string = ChatParser\.klartext\(n\.text\)/);
+  assert.match(zeile, /UIPasteboard\.general\.string = ChatParser\.kopiertext\(n\.text\)/);
   assert.match(zeile, /vorleser\.lesen\(n\.text, id: n\.id\)/);
   assert.match(zeile, /umgebung\.teilenText\(ChatParser\.klartext\(n\.text\)\)/);
   assert.match(swift, /private static let kiNamen[\s\S]*ForEach\(Self\.kiNamen/, 'Modellwahl bleibt erreichbar');
@@ -268,7 +268,7 @@ test('Neue Aktionszeile: alle Aktionen erhalten, Bewertung mit Auswahlzustand, N
   assert.match(menu, /umgebung\.teilenText\(ChatParser\.klartext\(n\.text\)\)/);
   assert.match(menu, /if letzte && !m\.laeuft \{ Button \{ Task \{ await m\.nochmal\(\) \}/);
   assert.match(menu, /bewerten\(n\.id, 1\)[\s\S]*accessibilityValue\(b == 1 \? "ausgewählt"[\s\S]*bewerten\(n\.id, -1\)[\s\S]*accessibilityValue\(b == -1 \? "ausgewählt"/);
-  assert.match(z, /UIPasteboard\.general\.string = ChatParser\.klartext\(n\.text\)/);
+  assert.match(z, /UIPasteboard\.general\.string = ChatParser\.kopiertext\(n\.text\)/);
   assert.match(z, /accessibilityLabel\("Kopieren"\)/);
   assert.match(z, /eingabe = "Zu deiner Antwort: "; fokus = true/);
 });

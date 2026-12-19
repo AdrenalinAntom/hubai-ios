@@ -150,7 +150,18 @@ enum ChatParser {
         return []
     }
 
-    /// Reiner Text zum Kopieren und Vorlesen (ohne Karten und Markdown-Zeichen)
+    /// Bei reinen JSON-Objekten und Listen sind auch Markdown-Zeichen Nutzdaten.
+    /// Nur prüfen und das Original kopieren. Karten, Links und Medien wie bisher behandeln.
+    static func kopiertext(_ t: String) -> String {
+        guard let start = t.first(where: { !$0.isWhitespace }), start == "{" || start == "[",
+              !t.contains("]("), !t.contains("://"),
+              karten.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) == nil,
+              (try? JSONSerialization.jsonObject(with: Data(t.utf8))) != nil,
+              ChatText.antwortMedien(t, neu: true).1.isEmpty else { return klartext(t) }
+        return t
+    }
+
+    /// Reiner Text zum Vorlesen und Teilen (ohne Karten und Markdown-Zeichen)
     static func klartext(_ t: String) -> String {
         let teile = codeTeile(t)
         let aus = teile.map { $0.code ? $0.text : prosaKlartext($0.text) }.joined()
@@ -539,7 +550,7 @@ struct AntwortInhalt: View {
     /// Fertige Antworten: Text direkt gedrückt halten → Wörter markieren, Griffe ziehen, kopieren (wie in Claude)
     private func wahl(_ t: String, _ stilArt: UIFont.TextStyle, fett: Bool = false, zeilen: CGFloat = 0, farbe: Color? = nil) -> some View {
         return WahlText(text: ChatParser.inline(t), art: stilArt, punkte: schrift.punkte(stil), fett: fett, zeilenAbstand: zeilen, farbe: UIColor(farbe ?? stil.text), akzent: UIColor(stil.akzent),
-                 ganz: { ChatParser.klartext(text) }, link: { aktionen.web($0) }, kopiert: { aktionen.melden("Kopiert") })
+                 ganz: { ChatParser.kopiertext(text) }, link: { aktionen.web($0) }, kopiert: { aktionen.melden("Kopiert") })
     }
 }
 

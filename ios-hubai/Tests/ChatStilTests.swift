@@ -4,6 +4,17 @@ import SwiftUI
 @testable import Hubai
 
 final class ChatStilTests: XCTestCase {
+    func testFragenSprung() {
+        let karte = "[[frage: Farbe? | Rot | Blau ]]"
+        XCTAssertEqual(FragenSprung.titel("Einleitung\n\(karte)\n[[frage:Weiter?|Ja|Nein]]"), ["Farbe?", "Weiter?"])
+        for fall in ["Frage?", "Beispiel: \(karte)", "«\(karte)»", "xx\n" + String(repeating: "~", count: 3) + "\n\(karte)\n~~~",
+                     "[[zahlung:1|Ziel|12]]\n\(karte)", "[[frage:Ohne Auswahl]]", "[[frage:|Ja|Nein]]",
+                     "[[frage:Farbe?|Rot|]]", "[[frage:Unfertig", "\(karte) \(karte)",
+                     "Technisch\nEinzelheiten\n\(karte)"] {
+            XCTAssertTrue(FragenSprung.titel(fall).isEmpty, fall)
+        }
+    }
+
     @MainActor
     func testOeffnen() {
         func lesen(_ daten: [String: Any]) -> ChatStil {

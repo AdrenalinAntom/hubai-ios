@@ -458,6 +458,67 @@ struct ChatNachricht: Identifiable, Equatable {
     }
 }
 
+/// Nur eigenständige, sichtbare Fragekarten der letzten Antwort. Die Nummern
+/// müssen lückenlos mit der Darstellung durch AntwortInhalt übereinstimmen.
+enum FragenSprung {
+    static func titel(_ roh: String) -> [String] {
+        guard roh.contains("[[frage:") else { return [] }
+        let (text, _) = ChatText.antwortMedien(roh, neu: true)
+        guard ChatText.technikTeile(text) == nil else { return [] }
+        let zeilen = text.components(separatedBy: .newlines).filter { $0.contains("[[frage:") }
+        var aus: [String] = []
+        for block in ChatParser.bloecke(text) {
+            guard case .frage(let art, let wert, let nr) = block else { continue }
+            guard art == "frage", nr == aus.count, nr < zeilen.count, !wert.contains("[[") else { return [] }
+            let zeile = zeilen[nr].trimmingCharacters(in: .whitespaces)
+            let start = "[[frage:"
+            guard zeile.hasPrefix(start), zeile.hasSuffix("]]"),
+                  zeile.dropFirst(start.count).dropLast(2).trimmingCharacters(in: .whitespaces) == wert else { return [] }
+            let teile = wert.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+            guard teile.count >= 2, !teile.contains(where: { $0.isEmpty }) else { return [] }
+            aus.append(teile[0])
+        }
+        return aus.count == zeilen.count ? aus : []
+    }
+}
+
+private struct FragenLeiste: View {
+    let titel: [String]
+    let stil: ChatStil
+    @ObservedObject var sammler: FragenSammler
+    let springen: (Int) -> Void
+    @State private var zuletzt = -1
+    @Environment(\.dynamicTypeSize) private var schrift
+
+    var body: some View {
+        let offen = titel.indices.filter { sammler.antworten[$0] == nil }
+        if let nr = offen.first(where: { $0 > zuletzt }) ?? offen.first {
+            Button {
+                guard sammler.antworten[nr] == nil else { return }
+                zuletzt = nr
+                springen(nr)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "pin.fill").foregroundColor(stil.akzent)
+                    Text(verbatim: titel[nr]).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    if titel.count > 1 && !schrift.isAccessibilitySize {
+                        Text("\(nr + 1)/\(titel.count)").monospacedDigit().foregroundColor(stil.leise).fixedSize()
+                    }
+                    Image(systemName: "arrow.turn.down.right").foregroundColor(stil.leise)
+                }
+                .font(.subheadline).foregroundColor(stil.text)
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(stil.fl))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("Zur Frage \(nr + 1) von \(titel.count): \(titel[nr])"))
+            .padding(.horizontal, 16)
+        }
+    }
+}
+
 /// Uhrzeit und Tagesmarke im neuen Einzelchat. Nur belegte Zeiten zählen; nichts wird aus ID, Index oder aktueller Uhrzeit abgeleitet.
 enum ChatZeit {
     /// Gültig: endlich und ab Jahr 1973 in Millisekunden (kleinere Werte wären Sekunden/Platzhalter → nicht anzeigen).
@@ -1110,6 +1171,7 @@ struct ChatAnsicht: View {
     @State private var schrittAuswahl: SchrittAuswahl?
     @State private var amEnde = true
     @State private var fokusFolge = 0
+    @State private var sprungFolge = 0
     @State private var letzteAnzahl = 0
     @State private var umbenennenAuf = false
     @State private var neuerName = ""
@@ -1259,6 +1321,7 @@ struct ChatAnsicht: View {
         .interactiveDismissDisabled(umgebung.neu && (entwurfAktiv || versand))
         .onDisappear {
             fokusFolge &+= 1
+            sprungFolge &+= 1
             m.stopp()
             if !umgebung.neu || !(fotosAuf || dateienAuf || kameraAuf) { mic.abbrechen() }
         }
@@ -1604,9 +1667,47 @@ struct ChatAnsicht: View {
         .onTapGesture { fokus = false }
     }
 
+    private var letzteFrage: ChatNachricht? {
+        guard umgebung.neu, m.geladen, !m.sendet, !m.laeuft, m.fehler == nil,
+              let n = m.nachrichten.last, n.wer == "claude", !n.gestoppt else { return nil }
+        return n
+    }
+
+    @ViewBuilder private func fragenLeiste(_ leser: ScrollViewProxy) -> some View {
+        if let n = letzteFrage {
+            let titel = FragenSprung.titel(n.text)
+            if !titel.isEmpty {
+                let chat = m.id
+                let sammler = FragenSammler.fuer(n.id)
+                FragenLeiste(titel: titel, stil: stil, sammler: sammler) { nr in
+                    guard m.id == chat, letzteFrage == n else { return }
+                    fokusFolge &+= 1
+                    sprungFolge &+= 1
+                    let stand = sprungFolge
+                    // Erst die Zeile im LazyVStack laden, dann die einzelne Karte ansteuern.
+                    leser.scrollTo(n.id, anchor: .top)
+                    DispatchQueue.main.async {
+                        guard sprungFolge == stand, m.id == chat, letzteFrage == n,
+                              sammler.antworten[nr] == nil else { return }
+                        leser.scrollTo(FrageZiel(nachricht: n.id, nr: nr), anchor: .top)
+                    }
+                }
+                .id([chat, n.id])
+            }
+        }
+    }
+
     // MARK: Verlauf
     private var verlauf: some View {
         ScrollViewReader { leser in
+            VStack(spacing: 0) {
+                fragenLeiste(leser)
+                verlaufListe(leser)
+            }
+        }
+    }
+
+    private func verlaufListe(_ leser: ScrollViewProxy) -> some View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
                     if !m.geladen && m.nachrichten.isEmpty {
@@ -1662,7 +1763,10 @@ struct ChatAnsicht: View {
             .onAppear {
                 letzteAnzahl = m.nachrichten.count
                 let id = m.id
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { if m.id == id { leser.scrollTo("ende", anchor: .bottom) } }
+                let stand = sprungFolge
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    if m.id == id && sprungFolge == stand { leser.scrollTo("ende", anchor: .bottom) }
+                }
             }
             // Neues Aussehen: nur am Ende (oder bei erster Ladung / eigener Nachricht) mitfahren; weiter oben bleibt die Lesestelle.
             .onChange(of: m.nachrichten.count) { n in
@@ -1695,10 +1799,13 @@ struct ChatAnsicht: View {
             .onChange(of: m.id) { neueId in
                 schrittAuswahl = nil
                 fokusFolge &+= 1
+                sprungFolge &+= 1
+                let stand = sprungFolge
                 letzteAnzahl = m.nachrichten.count   // beim Wechsel leer (0) → Ladung gilt als erste
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { if m.id == neueId { leser.scrollTo("ende", anchor: .bottom) } }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    if m.id == neueId && sprungFolge == stand { leser.scrollTo("ende", anchor: .bottom) }
+                }
             }
-        }
     }
 
     /// Während Hubai arbeitet: Schritte, dann die Antwort Wort für Wort (H5)
@@ -1857,7 +1964,7 @@ struct ChatAnsicht: View {
                     TechnikEinklapper(stil: stil) { AntwortInhalt(text: t.technik, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id + "-technik") }
                     if !t.rest.isEmpty { AntwortInhalt(text: t.rest, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id) }
                 } else {
-                    AntwortInhalt(text: text, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id)
+                    AntwortInhalt(text: text, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id, sprungZiele: umgebung.neu)
                 }
             }
             if umgebung.neu { zeitText(n) }

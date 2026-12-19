@@ -88,7 +88,7 @@ test('Nur der aktuelle Fokus darf nach dem Einblenden der Tastatur nachführen',
   const block = aenderung('fokus');
   assert.match(block, /fokusFolge &\+= 1\s+let neu = umgebung\.neu\s+guard an,/);
   assert.match(block, /let folge = fokusFolge[\s\S]*asyncAfter[\s\S]*if m\.id == id \{\s*guard !neu \|\| \(fokus && fokusFolge == folge\) else \{ return \}\s*withAnimation \{ leser\.scrollTo\("ende"/);
-  assert.match(swift, /\.onDisappear \{\s*fokusFolge &\+= 1\s*m\.stopp\(\)/);
+  assert.match(swift, /\.onDisappear \{\s*fokusFolge &\+= 1\s*sprungFolge &\+= 1\s*m\.stopp\(\)/);
   assert.match(aenderung('m.id'), /fokusFolge &\+= 1/);
 });
 
@@ -127,10 +127,49 @@ test('Fokuswechsel, Tastaturanimation und verspätete Rückrufe', () => {
 });
 
 test('Chatwechsel und verspätete Aktionen: nur im selben Chat', () => {
-  assert.match(verlauf, /\.onAppear \{\s*letzteAnzahl = m\.nachrichten\.count\s*let id = m\.id\s*DispatchQueue\.main\.asyncAfter\(deadline: \.now\(\) \+ 0\.35\) \{ if m\.id == id \{/);
+  assert.match(verlauf, /\.onAppear \{\s*letzteAnzahl = m\.nachrichten\.count\s*let id = m\.id\s*let stand = sprungFolge\s*DispatchQueue\.main\.asyncAfter\(deadline: \.now\(\) \+ 0\.35\) \{\s*if m\.id == id && sprungFolge == stand \{ leser\.scrollTo\("ende"/);
   assert.match(aenderung('fokus'), /let id = m\.id[\s\S]*if m\.id == id \{/);
   const wechsel = aenderung('m.id');
-    assert.match(wechsel, /if m\.id == neueId \{ leser\.scrollTo\("ende"/);
+  assert.match(wechsel, /sprungFolge &\+= 1\s*let stand = sprungFolge[^]*0\.4\) \{\s*if m\.id == neueId && sprungFolge == stand \{ leser\.scrollTo\("ende"/);
+});
+
+test('Fragenleiste navigiert nur zu aktuellen Karten, ohne eine Antwort auszulösen', () => {
+  const inhalt = readFileSync(new URL('../Hubai/ChatInhalt.swift', import.meta.url), 'utf8');
+  const pin = swift.slice(swift.indexOf('private var letzteFrage'), swift.indexOf('// MARK: Verlauf'));
+  assert.match(pin, /umgebung\.neu, m\.geladen, !m\.sendet, !m\.laeuft, m\.fehler == nil/);
+  assert.match(pin, /m\.nachrichten\.last, n\.wer == "claude", !n\.gestoppt/);
+  assert.match(pin, /fokusFolge &\+= 1\s*sprungFolge &\+= 1[^]*scrollTo\(n\.id[^]*DispatchQueue\.main\.async \{[^]*sprungFolge == stand, m\.id == chat, letzteFrage == n,[^]*sammler\.antworten\[nr\] == nil[^]*scrollTo\(FrageZiel\(nachricht: n\.id, nr: nr\)/);
+  assert.doesNotMatch(pin, /senden\(|waehlen\(|antworten\[nr\] = [^=]/);
+  assert.match(inhalt, /sprungZiele && !live && a == "frage"[^]*\.id\(FrageZiel\(nachricht: nachrichtID, nr: n\)\)/);
+  assert.match(swift, /AntwortInhalt\(text: text, .*nachrichtID: n\.id, sprungZiele: umgebung\.neu\)/);
+  assert.match(swift, /ChatParser\.bloecke\(text\)[^]*art == "frage"[^]*teile\.count >= 2/);
+  assert.match(swift, /sammler\.antworten\[\$0\] == nil[^]*\.frame\(maxWidth: \.infinity, minHeight: 44[^]*\.accessibilityLabel/);
+});
+
+test('Nur offene Nummern zyklisch besuchen und bei Wechsel den ausstehenden Sprung verwerfen', () => {
+  let stand = 0, chat = 'a', letzte = -1;
+  const gewaehlt = new Set();
+  function tippen() {
+    const offen = [0, 1, 2].filter(i => !gewaehlt.has(i));
+    const nr = offen.find(i => i > letzte) ?? offen[0];
+    if (nr == null) return null;
+    letzte = nr;
+    const id = chat, folge = ++stand;
+    return () => stand === folge && id === chat && !gewaehlt.has(nr) ? nr : null;
+  }
+  const alt = tippen();
+  assert.equal(tippen()(), 1);
+  assert.equal(alt(), null);
+  gewaehlt.add(2);
+  assert.equal(tippen()(), 0);
+  const auswahl = tippen();
+  gewaehlt.add(1);
+  assert.equal(auswahl(), null);
+  const wechsel = tippen();
+  chat = 'b'; stand++; chat = 'a'; stand++;
+  assert.equal(wechsel(), null);
+  gewaehlt.add(0);
+  assert.equal(tippen(), null);
 });
 
 test('Selbst senden, Schritte und Text am Ende bleiben erhalten', () => {

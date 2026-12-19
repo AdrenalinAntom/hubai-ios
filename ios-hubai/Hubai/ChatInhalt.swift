@@ -478,6 +478,11 @@ struct ChatSchrift: DynamicProperty {
     }
 }
 
+struct FrageZiel: Hashable {
+    let nachricht: String
+    let nr: Int
+}
+
 struct AntwortInhalt: View {
     var schrift = ChatSchrift()
     let text: String
@@ -486,6 +491,7 @@ struct AntwortInhalt: View {
     var antwort: String? = nil     // nächste eigene Nachricht (dann sind Fragen beantwortet)
     var live = false
     var nachrichtID = ""
+    var sprungZiele = false
 
     var body: some View {
         let bl = ChatParser.bloecke(text, live: live)
@@ -543,7 +549,11 @@ struct AntwortInhalt: View {
         case .bilder(let l): BilderAnsicht(pfade: l, stil: stil, aktionen: aktionen)
         case .datei(let p): DateiKarte(pfad: p, stil: stil, aktionen: aktionen)
         case .karte(let a, let w): KartenAnsicht(art: a, wert: w, stil: stil, aktionen: aktionen)
-        case .frage(let a, let w, let n): FrageKarte(art: a, wert: w, nr: n, anzahl: fragen, antwort: antwort, stil: stil, aktionen: aktionen, nachrichtID: nachrichtID)
+        case .frage(let a, let w, let n):
+            let karte = FrageKarte(art: a, wert: w, nr: n, anzahl: fragen, antwort: antwort, stil: stil, aktionen: aktionen, nachrichtID: nachrichtID)
+            if sprungZiele && !live && a == "frage" && !nachrichtID.isEmpty {
+                karte.id(FrageZiel(nachricht: nachrichtID, nr: n))
+            } else { karte }
         }
     }
 

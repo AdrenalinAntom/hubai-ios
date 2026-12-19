@@ -238,6 +238,14 @@ struct ChatSeitenleiste: View {
     @State private var neuerName = ""
     @State private var loeschen: ChatEintrag?
     @FocusState private var suchFokus: Bool
+    @Environment(\.dynamicTypeSize) private var schriftgrad
+    @State private var titelDetails: TitelDetails?
+
+    private struct TitelDetails: Identifiable {
+        let id = UUID()
+        let titel: String
+        let projekt: String?
+    }
 
     private var gruppen: [(String, [ChatEintrag])] {
         let k = Calendar.current
@@ -255,6 +263,45 @@ struct ChatSeitenleiste: View {
         if !woche.isEmpty { g.append(("LETZTE 7 TAGE", woche)) }
         if !frueher.isEmpty { g.append(("FRÜHER", frueher)) }
         return g
+    }
+
+    @ViewBuilder private func listenTitel(_ titel: String, schrift: Font = .body) -> some View {
+        if neu {
+            Text(verbatim: titel).font(schrift).foregroundColor(stil.text)
+                .lineLimit(schriftgrad.isAccessibilitySize ? 3 : 2)
+                .truncationMode(.middle)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text(titel).font(schrift).foregroundColor(stil.text).lineLimit(1)
+        }
+    }
+
+    private func titelAnzeigen(_ titel: String, projekt: String? = nil) -> some View {
+        Button {
+            titelDetails = TitelDetails(titel: titel, projekt: projekt)
+        } label: { Label("Vollständigen Titel anzeigen", systemImage: "info.circle") }
+    }
+
+    private func titelAnsicht(_ eintrag: TitelDetails) -> some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(verbatim: eintrag.titel).font(.body)
+                    if let projekt = eintrag.projekt, !projekt.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Projekt").font(.caption).foregroundColor(.secondary)
+                            Text(verbatim: projekt)
+                        }
+                    }
+                }
+                .lineLimit(nil)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+            }
+            .navigationTitle("Titel")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { titelDetails = nil } } }
+        }
     }
 
     @ViewBuilder private func seitenSymbol(_ name: String) -> some View {
@@ -302,7 +349,7 @@ struct ChatSeitenleiste: View {
                                 ForEach(liste.gruppiert) { gruppe in
                                     if let info = gruppe.projekt { projektZeile(info) }
                                     ForEach(gruppe.laeufe) { l in
-                                        laufZeile(l).padding(.leading, gruppe.projekt == nil ? 0 : 20)
+                                        gruppenLauf(l, projekt: gruppe.projekt)
                                     }
                                 }
                             } else { ForEach(liste.laeufe) { l in laufZeile(l) } }
@@ -352,6 +399,7 @@ struct ChatSeitenleiste: View {
         .overlay(Rectangle().fill(stil.rand).frame(width: 0.5).ignoresSafeArea(), alignment: .trailing)
         .task { await liste.laden() }
         .task(id: suchlauf) { await liste.trefferLaden(suchlauf) }
+        .sheet(item: $titelDetails) { eintrag in titelAnsicht(eintrag) }
         .alert("Chat umbenennen", isPresented: Binding(get: { umbenennen != nil }, set: { if !$0 { umbenennen = nil } })) {
             TextField("Name", text: $neuerName)
             Button("Sichern") { if let c = umbenennen { let t = neuerName; Task { await liste.umbenennen(c, t) } } }
@@ -399,25 +447,34 @@ struct ChatSeitenleiste: View {
         .buttonStyle(.plain)
     }
 
+    private func gruppenLauf(_ l: LaufKurz, projekt: ProjektInfo?) -> some View {
+        let info: ProjektInfo? = l.chat == nil ? nil : (l.projektInfo ?? liste.projekt(liste.chats.first { $0.id == l.chat }?.projekt))
+        return laufZeile(l, info: info)
+            .contextMenu { titelAnzeigen(l.titel, projekt: projekt?.name ?? info?.name) }
+            .padding(.leading, projekt == nil ? 0 : 20)
+    }
+
     private func projektZeile(_ info: ProjektInfo) -> some View {
         Button { gehe(["b": "projekte", "pid": info.id]) } label: {
             HStack(spacing: 10) {
                 ProjektIcon(info: info, groesse: 28)
-                Text(info.name).font(.body.weight(.medium)).foregroundColor(stil.text).lineLimit(1)
+                listenTitel(info.name, schrift: .body.weight(.medium))
                 Spacer(minLength: 0)
             }.padding(.horizontal, 16).padding(.vertical, 8).contentShape(Rectangle())
         }.buttonStyle(.plain)
+        .contextMenu { titelAnzeigen(info.name) }
     }
 
     private func chatZeile(_ c: ChatEintrag) -> some View {
         let laeuft = liste.laeuft.contains(c.id) || (c.id == aktuell && laeuftHier)
+        let info = neu ? (c.projektInfo ?? liste.projekt(c.projekt)) : nil
         return Button { waehlen(c.id, c.titel) } label: {
             HStack(spacing: 10) {
                 if laeuft { Circle().fill(Color.green).frame(width: 7, height: 7).shadow(color: .green, radius: 4) }
                 else { Circle().fill(KiFarbe.farbe(c.ki)).frame(width: 7, height: 7) }
                 VStack(alignment: .leading, spacing: 2) {
-                    if neu, let info = c.projektInfo ?? liste.projekt(c.projekt) { ProjektLabel(info: info) }
-                    Text(c.titel).font(.body).foregroundColor(stil.text).lineLimit(1)
+                    if let info { ProjektLabel(info: info) }
+                    listenTitel(c.titel)
                     if let t = c.treffer, !t.isEmpty { Text(t).font(.caption).foregroundColor(stil.leise).lineLimit(2) }
                     else { Text(laeuft ? "Hubai arbeitet" : unterzeile(c)).font(.caption).foregroundColor(stil.leise).lineLimit(1) }
                 }
@@ -431,6 +488,7 @@ struct ChatSeitenleiste: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
+            if neu { titelAnzeigen(c.titel, projekt: info?.name) }
             Button { neuerName = c.titel; umbenennen = c } label: { Label("Umbenennen", systemImage: "pencil") }
             Button { Task { await liste.anheften(c) } } label: { Label(c.angeheftet ? "Nicht mehr anheften" : "Anheften", systemImage: c.angeheftet ? "pin.slash" : "pin") }
             Button(role: .destructive) { loeschen = c } label: { Label("Löschen", systemImage: "trash") }
@@ -447,7 +505,7 @@ extension ChatSeitenleiste {
     }
 
     /// Ein laufender Lauf: Tipp öffnet den Chat dazu, sonst die Live-Seite
-    func laufZeile(_ l: LaufKurz) -> some View {
+    func laufZeile(_ l: LaufKurz, info: ProjektInfo? = nil) -> some View {
         let unten: String = [KiFarbe.name(l.ki), l.schritt].filter { !$0.isEmpty }.joined(separator: " · ")
         return Button {
             if let c = l.chat { waehlen(c, l.titel) }
@@ -460,10 +518,8 @@ extension ChatSeitenleiste {
             HStack(spacing: 10) {
                 Circle().fill(KiFarbe.farbe(l.ki)).frame(width: 7, height: 7)
                 VStack(alignment: .leading, spacing: 2) {
-                    if neu, l.chat != nil, let info = l.projektInfo ?? liste.projekt(liste.chats.first { $0.id == l.chat }?.projekt) {
-                        ProjektLabel(info: info)
-                    }
-                    Text(l.titel).font(.body).foregroundColor(stil.text).lineLimit(1)
+                    if let info { ProjektLabel(info: info) }
+                    listenTitel(l.titel)
                     if !unten.isEmpty { Text(unten).font(.caption).foregroundColor(stil.leise).lineLimit(1) }
                 }
                 Spacer(minLength: 0)

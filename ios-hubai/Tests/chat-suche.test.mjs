@@ -6,6 +6,32 @@ import { readFileSync } from 'node:fs';
 const swift=readFileSync(new URL('../Hubai/ChatExtras.swift',import.meta.url),'utf8');
 const modell=swift.slice(swift.indexOf('final class ChatListe:'),swift.indexOf('struct ChatSeitenleiste:'));
 const sicht=swift.slice(swift.indexOf('struct ChatSeitenleiste:'),swift.indexOf('extension ChatSeitenleiste'));
+test('Chat-, Projekt- und Lauftitel haben dieselbe kompakte Vorschau, bisherige Ansicht eine Zeile',()=>{
+  const seite=swift.slice(swift.indexOf('struct ChatSeitenleiste:'),swift.indexOf('// MARK: - Sprachmodus'));
+  const titel=sicht.slice(sicht.indexOf('private func listenTitel'),sicht.indexOf('private func titelAnzeigen'));
+  assert.match(titel,/if neu \{[^]*Text\(verbatim: titel\)[^]*\.lineLimit\(schriftgrad\.isAccessibilitySize \? 3 : 2\)[^]*\.truncationMode\(\.middle\)[^]*else \{\s*Text\(titel\)[^\n]*\.lineLimit\(1\)/);
+  for(const name of ['info.name','c.titel','l.titel']) {
+    assert.ok(seite.includes('listenTitel('+name),name);
+    assert.ok(seite.includes('titelAnzeigen('+name),name);
+  }
+  assert.match(sicht,/if neu \{ titelAnzeigen\(c\.titel, projekt: info\?\.name\) \}\s*Button \{ neuerName = c\.titel/);
+  assert.match(sicht,/gruppenLauf\(l, projekt: gruppe\.projekt\)/);
+  assert.match(sicht,/laufZeile\(l, info: info\)\s*\.contextMenu \{ titelAnzeigen\(l\.titel, projekt: projekt\?\.name \?\? info\?\.name\)/);
+  assert.match(sicht,/else \{ ForEach\(liste\.laeufe\) \{ l in laufZeile\(l\) \} \}/);
+  assert.match(seite,/waehlen\(c\.id, c\.titel\)/);
+  assert.match(seite,/gehe\(\["b": "projekte", "pid": info\.id\]\)/);
+  assert.match(seite,/if let c = l\.chat \{ waehlen\(c, l\.titel\) \}/);
+});
+
+test('Vollständiger Titel vor der Auswahl ist rein lesend und übernimmt den Originaltext',()=>{
+  const details=sicht.slice(sicht.indexOf('private func titelAnzeigen'),sicht.indexOf('private func seitenSymbol'));
+  assert.match(details,/titelDetails = TitelDetails\(titel: titel, projekt: projekt\)/);
+  assert.match(sicht,/\.sheet\(item: \$titelDetails\) \{ [^}]*titelAnsicht/);
+  assert.match(details,/ScrollView \{[^]*Text\(verbatim: eintrag\.titel\)[^]*Text\(verbatim: projekt\)/);
+  assert.match(details,/Button\("Fertig"\) \{ titelDetails = nil \}/);
+  assert.doesNotMatch(details,/prefix\(|suffix\(|\.lineLimit\(\d|URL\(|\.onTapGesture|gehe\(|waehlen\(|Task \{|liste\.|\.suchen\(|UIPasteboard|\.trimmingCharacters/);
+});
+
 test('Leeren und beide Symbolziele haben eine eigene Tippfläche im neuen Aussehen',()=>{
   assert.match(sicht,/if neu \{\s*Image\(systemName: name\)[^}]*\.frame\(width: 44, height: 44\)\s*\.contentShape\(Rectangle\(\)\)\s*\} else \{\s*Image\(systemName: name\)/);
   for(const [ziel,symbol,name] of [

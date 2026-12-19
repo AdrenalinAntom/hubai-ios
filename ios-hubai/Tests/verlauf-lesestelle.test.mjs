@@ -126,6 +126,40 @@ test('Fokuswechsel, Tastaturanimation und verspätete Rückrufe', () => {
   assert.equal(alt(), false);
 });
 
+test('Manuelles Scrollen stoppt bereits geplante Sprünge, auch wenn der Fokus bleibt', () => {
+  // Synthetische Ereignisse im selben Chat. Die Verzögerungen und die in der
+  // Scrollaktion tatsächlich entwerteten Zähler stammen aus der Swift-Quelle.
+  const beobachter = swift.match(/private struct LeseBewegung: ViewModifier \{[^]*?\n\}/)?.[0] ?? '';
+  const aktion = verlauf.match(/\.modifier\(LeseBewegung\(neu: umgebung\.neu\) \{([^]*?)\}\)/)?.[1] ?? '';
+  const ereignis = beobachter.match(/\.onScrollPhaseChange \{ _, phase in\s*if phase == \.(\w+) \{ begonnen\(\) \}/)?.[1];
+  const zaehler = [...aktion.matchAll(/(\w+) &\+= 1/g)].map(t => t[1]);
+  function ablauf(phasen, neu = true, ios = 18) {
+    const stand = { fokusFolge: 0, sprungFolge: 0 };
+    const offen = [...verlauf.matchAll(/asyncAfter\(deadline: \.now\(\) \+ ([\d.]+)\) \{([^]*?)leser\.scrollTo\("ende"/g)]
+      .map(([, zeit, guard]) => {
+        const key = guard.match(/(fokusFolge|sprungFolge) == (?:folge|stand)/)?.[1];
+        assert.ok(key, 'jeder verzögerte Sprung hat einen Gültigkeitszähler');
+        return { ms: Math.round(Number(zeit) * 1000), key, wert: stand[key] };
+      });
+    for (const phase of phasen) {
+      if (ios >= 18 && neu && phase === ereignis) {
+        for (const key of zaehler) stand[key]++;
+      }
+    }
+    return offen.filter(x => stand[x.key] === x.wert).map(x => x.ms).sort();
+  }
+  const alle = [300, 350, 400];
+  assert.deepEqual(ablauf(['tracking', 'interacting', 'decelerating', 'idle']), [],
+    'Wischen vor Ablauf der Verzögerung darf die Lesestelle nicht zurücksetzen');
+  assert.deepEqual(ablauf(['tracking', 'idle', 'animating', 'idle']), alle, 'Berührung oder Animation allein');
+  assert.deepEqual(ablauf(['interacting'], false), alle, 'alte Ansicht');
+  assert.deepEqual(ablauf(['interacting'], true, 17), alle, 'ältere iOS-Version');
+  assert.deepEqual(ablauf([]), alle, 'frisch geplante Sprünge bleiben möglich');
+  assert.match(beobachter, /if #available\(iOS 18\.0, \*\), neu \{\s*content\.onScrollPhaseChange/);
+  assert.match(beobachter, /else \{ content \}/);
+  assert.doesNotMatch(beobachter + aktion, /Gesture|scrollTo|Timer|amEnde|DispatchQueue/);
+});
+
 test('Chatwechsel und verspätete Aktionen: nur im selben Chat', () => {
   assert.match(verlauf, /\.onAppear \{\s*letzteAnzahl = m\.nachrichten\.count\s*let id = m\.id\s*let stand = sprungFolge\s*DispatchQueue\.main\.asyncAfter\(deadline: \.now\(\) \+ 0\.35\) \{\s*if m\.id == id && sprungFolge == stand \{ leser\.scrollTo\("ende"/);
   assert.match(aenderung('fokus'), /let id = m\.id[\s\S]*if m\.id == id \{/);

@@ -423,6 +423,21 @@ struct PfeilBeschriftung: ViewModifier {
     }
 }
 
+/// Die bestehende Scrollbewegung beobachten. Bloßes Berühren, automatische
+/// Animationen und Größenänderungen durch die Tastatur zählen nicht als Wischen.
+private struct LeseBewegung: ViewModifier {
+    let neu: Bool
+    let begonnen: () -> Void
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 18.0, *), neu {
+            content.onScrollPhaseChange { _, phase in
+                if phase == .interacting { begonnen() }
+            }
+        } else { content }
+    }
+}
+
 /// Entscheidet, ob der Verlauf bei einer Änderung zum Ende springt. Alte Ansicht: immer wie bisher.
 enum VerlaufFolgen {
     /// vorher/jetzt = Nachrichtenzahl vor und nach der Änderung. Erste Ladung = 0 → mehr; eigene = lokal gesendete Nachricht (id "lokal-…") während des Sendens.
@@ -1735,6 +1750,11 @@ struct ChatAnsicht: View {
                 .padding(.top, 8)
                 .padding(.bottom, umgebung.neu ? 10 : 0)
             }
+            .modifier(LeseBewegung(neu: umgebung.neu) {
+                // Nur bereits geplante Sprünge verwerfen. Der Endmarker bleibt maßgeblich.
+                fokusFolge &+= 1
+                sprungFolge &+= 1
+            })
             .mask {
                 if umgebung.neu {
                     VStack(spacing: 0) {

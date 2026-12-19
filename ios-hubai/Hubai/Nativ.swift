@@ -1179,7 +1179,7 @@ struct ChatAnsicht: View {
                 Task { for item in liste { await fotoHochladen(item) } }
             }
         }
-        .onChange(of: mic.text) { t in if !umgebung.neu && mic.hoert { eingabe = [micVorher, t].filter { !$0.isEmpty }.joined(separator: " ") } }
+        .onChange(of: mic.text) { t in if !umgebung.neu && mic.hoert { eingabe = mitDiktat(t, nach: micVorher) } }
         .photosPicker(isPresented: $fotosAuf, selection: $auswahl, maxSelectionCount: 10,
                       selectionBehavior: umgebung.neu ? .ordered : .default, matching: .any(of: [.images, .videos]))
         .fileImporter(isPresented: $dateienAuf, allowedContentTypes: [.item], allowsMultipleSelection: true) { erg in
@@ -2377,7 +2377,7 @@ struct ChatAnsicht: View {
                 if mic.hoert { return }
                 guard !m.laeuft else { return }
                 druckStartetMic = true
-                micVorher = eingabe.trimmingCharacters(in: .whitespacesAndNewlines)
+                micVorher = eingabe
                 fokus = false
                 Vorleser.shared.stopp()
                 mic.start { text, fehler in micFertig(text, fehler: fehler) }
@@ -2406,16 +2406,23 @@ struct ChatAnsicht: View {
         .accessibilityAddTraits(.isButton)
     }
 
+    // Den Entwurf und das gelieferte Diktat unverändert verbinden.
+    private func mitDiktat(_ text: String, nach entwurf: String) -> String {
+        guard let letztes = entwurf.last, let erstes = text.first else { return entwurf + text }
+        let trennen = !letztes.isWhitespace && !erstes.isWhitespace && !",.;:!?…)".contains(erstes)
+        return entwurf + (trennen ? " " : "") + text
+    }
+
     private func micFertig(_ text: String, fehler: String?) {
+        let hatText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if umgebung.neu {
             let direkt = mic.sendenNachStopp
             mic.sendenNachStopp = false
-            let diktat = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !diktat.isEmpty {
-                eingabe += (eingabe.isEmpty || eingabe.last?.isWhitespace == true ? "" : " ") + diktat
+            if hatText {
+                eingabe = mitDiktat(text, nach: eingabe)
                 ausSprache = true
             }
-            guard fehler == nil, !diktat.isEmpty else {
+            guard fehler == nil, hatText else {
                 entwurfFehler = fehler ?? "Ich habe nichts verstanden. Dein Entwurf bleibt erhalten."
                 return
             }
@@ -2423,11 +2430,14 @@ struct ChatAnsicht: View {
             if direkt { abschicken(sprache: true) }
             return
         }
-        let t = [micVorher, text.trimmingCharacters(in: .whitespacesAndNewlines)].filter { !$0.isEmpty }.joined(separator: " ")
-        if let f = fehler, text.isEmpty { m.fehler = f }
-        eingabe = t
-        if !text.isEmpty { ausSprache = true }
-        if mic.sendenNachStopp && !t.isEmpty { abschicken(sprache: true) }
+        if let f = fehler { m.fehler = f }
+        if hatText {
+            eingabe = mitDiktat(text, nach: micVorher)
+            ausSprache = true
+        } else {
+            eingabe = micVorher
+        }
+        if mic.sendenNachStopp, fehler == nil, hatText { abschicken(sprache: true) }
         mic.sendenNachStopp = false
     }
 

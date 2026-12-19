@@ -139,7 +139,25 @@ final class ChatListe: ObservableObject {
         }
         return ergebnis
     }
-    @Published var treffer: [ChatEintrag]?
+    enum Suchstand {
+        case wartet
+        case fertig([ChatEintrag])
+        case fehler
+    }
+    @Published private(set) var suchtext = ""
+    @Published private(set) var suchlauf = UUID()
+    @Published private(set) var suchstand: Suchstand = .wartet
+
+    private var begriff: String { suchtext.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var treffer: [ChatEintrag]? {
+        let s = begriff
+        guard s.count >= 2 else { return nil }
+        if case .fertig(let liste) = suchstand { return liste }
+        // Bis zur Antwort und bei Ausfall bleiben passende geladene Titel erreichbar.
+        return chats.filter { $0.titel.localizedCaseInsensitiveContains(s) }
+    }
+
     @Published var laeufe: [LaufKurz] = []
 
     static func eintraege(_ j: [String: Any]) -> [ChatEintrag] {
@@ -149,7 +167,8 @@ final class ChatListe: ObservableObject {
         }
     }
 
-    func laden() async {
+    func laden(nachAenderung: Bool = false) async {
+        if nachAenderung && begriff.count >= 2 { sucheAktualisieren() }
         if let j = try? await HubaiAPI.post("chats", [:]) {
             chats = Self.eintraege(j)
             laeuft = Set(j["laeuft"] as? [String] ?? [])
@@ -173,19 +192,36 @@ final class ChatListe: ObservableObject {
         }
     }
 
-    func suchen(_ q: String) async {
-        let s = q.trimmingCharacters(in: .whitespaces)
-        guard s.count >= 2 else { treffer = nil; return }
-        treffer = chats.filter { $0.titel.localizedCaseInsensitiveContains(s) }
-        if let j = try? await HubaiAPI.post("chats", ["suche": s]) {
-            let l = Self.eintraege(j)
-            if !l.isEmpty { treffer = l }
-        }
+    // Die Eingabe entwertet den alten Abruf synchron, auch bei A → B → A.
+    func suchen(_ text: String) {
+        guard !text.utf8.elementsEqual(suchtext.utf8) else { return }
+        suchtext = text
+        sucheAktualisieren()
     }
 
-    func anheften(_ c: ChatEintrag) async { _ = try? await HubaiAPI.post("chat-anheften", ["id": c.id, "an": !c.angeheftet]); await laden() }
-    func umbenennen(_ c: ChatEintrag, _ t: String) async { _ = try? await HubaiAPI.post("chat-umbenennen", ["id": c.id, "titel": t]); await laden() }
-    func loeschen(_ c: ChatEintrag) async { _ = try? await HubaiAPI.post("chat-loeschen", ["id": c.id]); await laden() }
+    func sucheAktualisieren() {
+        suchstand = .wartet
+        suchlauf = UUID()
+    }
+
+    func trefferLaden(_ id: UUID) async {
+        let s = begriff
+        guard s.count >= 2, id == suchlauf else { return }
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        guard !Task.isCancelled, id == suchlauf else { return }
+        let antwort = try? await HubaiAPI.post("chats", ["suche": s])
+        guard !Task.isCancelled, id == suchlauf else { return }
+        guard let j = antwort, let zeilen = j["gespraeche"] as? [[String: Any]],
+              zeilen.allSatisfy({ $0["id"] is String }) else {
+            suchstand = .fehler
+            return
+        }
+        suchstand = .fertig(Self.eintraege(j))
+    }
+
+    func anheften(_ c: ChatEintrag) async { _ = try? await HubaiAPI.post("chat-anheften", ["id": c.id, "an": !c.angeheftet]); await laden(nachAenderung: true) }
+    func umbenennen(_ c: ChatEintrag, _ t: String) async { _ = try? await HubaiAPI.post("chat-umbenennen", ["id": c.id, "titel": t]); await laden(nachAenderung: true) }
+    func loeschen(_ c: ChatEintrag) async { _ = try? await HubaiAPI.post("chat-loeschen", ["id": c.id]); await laden(nachAenderung: true) }
 }
 
 struct ChatSeitenleiste: View {
@@ -198,7 +234,6 @@ struct ChatSeitenleiste: View {
     let gehe: ([String: Any]) -> Void
     let schliessen: () -> Void
     @StateObject private var liste = ChatListe()
-    @State private var suche = ""
     @State private var umbenennen: ChatEintrag?
     @State private var neuerName = ""
     @State private var loeschen: ChatEintrag?
@@ -224,11 +259,16 @@ struct ChatSeitenleiste: View {
 
     var body: some View {
         let breite = min(330, UIScreen.main.bounds.width * 0.84)
+        let suchlauf = liste.suchlauf
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundColor(stil.leise)
-                TextField("Chats durchsuchen", text: $suche).focused($suchFokus).foregroundColor(stil.text).submitLabel(.search)
-                if !suche.isEmpty { Button { suche = "" } label: { Image(systemName: "xmark.circle.fill").foregroundColor(stil.leise) } }
+                TextField("Chats durchsuchen", text: Binding(get: { liste.suchtext }, set: { liste.suchen($0) }))
+                    .focused($suchFokus).foregroundColor(stil.text).submitLabel(.search)
+                if !liste.suchtext.isEmpty {
+                    Button { liste.suchen("") } label: { Image(systemName: "xmark.circle.fill").foregroundColor(stil.leise) }
+                        .accessibilityLabel("Suche löschen")
+                }
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(stil.fl2))
@@ -238,7 +278,7 @@ struct ChatSeitenleiste: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if let t = liste.treffer {
                         abschnitt("TREFFER")
-                        if t.isEmpty { Text("Nichts gefunden").font(.subheadline).foregroundColor(stil.leise).padding(16) }
+                        suchhinweis(leer: t.isEmpty)
                         ForEach(t) { c in chatZeile(c) }
                     } else {
                         aktion("square.and.pencil", "Neuer Chat", Color(red: 0.3, green: 0.55, blue: 1)) { waehlen("neu", "") }
@@ -284,7 +324,7 @@ struct ChatSeitenleiste: View {
         .background(stil.bg.ignoresSafeArea())
         .overlay(Rectangle().fill(stil.rand).frame(width: 0.5).ignoresSafeArea(), alignment: .trailing)
         .task { await liste.laden() }
-        .onChange(of: suche) { q in Task { await liste.suchen(q) } }
+        .task(id: suchlauf) { await liste.trefferLaden(suchlauf) }
         .alert("Chat umbenennen", isPresented: Binding(get: { umbenennen != nil }, set: { if !$0 { umbenennen = nil } })) {
             TextField("Name", text: $neuerName)
             Button("Sichern") { if let c = umbenennen { let t = neuerName; Task { await liste.umbenennen(c, t) } } }
@@ -292,6 +332,24 @@ struct ChatSeitenleiste: View {
         }
         .confirmationDialog("Chat löschen?", isPresented: Binding(get: { loeschen != nil }, set: { if !$0 { loeschen = nil } }), titleVisibility: .visible) {
             Button("Löschen", role: .destructive) { if let c = loeschen { Task { await liste.loeschen(c); if c.id == aktuell { waehlen("neu", "") } } } }
+        }
+    }
+
+    @ViewBuilder private func suchhinweis(leer: Bool) -> some View {
+        switch liste.suchstand {
+        case .wartet:
+            Text("Suche läuft …").font(.subheadline).foregroundColor(stil.leise).padding(.horizontal, 18)
+        case .fehler:
+            VStack(alignment: .leading, spacing: 4) {
+                Text(leer ? "Suche gerade nicht verfügbar." : "Nur geladene Titel durchsucht.")
+                    .foregroundColor(stil.leise).fixedSize(horizontal: false, vertical: true)
+                Button { liste.sucheAktualisieren() } label: {
+                    Text("Erneut versuchen").frame(minHeight: 44).contentShape(Rectangle())
+                }
+            }
+            .font(.subheadline).padding(.horizontal, 18)
+        case .fertig:
+            if leer { Text("Nichts gefunden").font(.subheadline).foregroundColor(stil.leise).padding(.horizontal, 18) }
         }
     }
 

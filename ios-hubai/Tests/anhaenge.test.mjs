@@ -166,3 +166,72 @@ test('Zwei Auswahlen, Kamera, Einfügen und Datei behalten ihre Plätze in jeder
   }
   assert.equal(anzahl, 720);
 });
+
+const app = readFileSync(new URL('../Hubai/HubaiApp.swift', import.meta.url), 'utf8');
+const datei = app.slice(app.indexOf('// MARK: Teilen + Vorschau'), app.indexOf('private func kugelGespräch'));
+const vorschau = app.slice(app.indexOf('private func vorschau(_ url: URL)'), app.indexOf('/// Ohne die Browser-Leiste'));
+
+test('Jede QuickLook-Ansicht liest ausschließlich ihre eigene Datei', () => {
+  assert.doesNotMatch(app, /var vorschauDatei:/);
+  assert.match(datei, /final class VorschauQuelle: NSObject, QLPreviewControllerDataSource/);
+  assert.match(datei, /let datei: NSURL/);
+  assert.match(datei, /NSMapTable<QLPreviewController, VorschauQuelle>\.weakToStrongObjects/);
+  assert.match(vorschau, /setObject\(quelle, forKey: ql\)\s*ql\.dataSource = quelle/);
+});
+
+test('Vorschau und Teilen verwenden dieselbe Sperre gegen verspätete Rückmeldungen', () => {
+  assert.match(vorschau, /holen\(url, name: nil, id: nil\)/);
+  assert.match(datei, /holen\(url, name: name, id: id\)/);
+  assert.match(datei, /dateiDownload\?\.cancel\(\)/);
+  assert.match(app, /func pausieren\(\) \{\s*dateiAbbrechen\(\)/);
+  assert.match(app, /func ansichtenSperren\(\) \{\s*dateiAbbrechen\(\)/);
+  assert.match(datei, /guard nimmtWeitereZieleAn, geladen, !chatWechsel/);
+  assert.match(datei, /seite: seite, zugang: zugangStand, lauf: chatSchutz\.lauf/);
+  assert.match(datei, /sperre: chatSchutz\.sperre/);
+  assert.match(datei, /web\.url/);
+  assert.match(datei, /chat\?\.modell\.dateiStand/);
+  assert.match(swift, /var dateiStand: Int\? \{ gesperrt \? nil : generation \}/);
+  assert.match(datei, /DispatchQueue\.main\.async[\s\S]*self\.dateiAuftrag == nr[\s\S]*self\.dateiStand == stand[\s\S]*self\.oberster === oben[\s\S]*!oben\.isBeingDismissed[\s\S]*zeigen\(datei, oben\)/);
+  assert.match(datei, /self\.fehler\(id, "abgebrochen"\)/);
+  assert.match(datei, /if aktuell \{\s*self\.dateiAuftrag = nil\s*self\.dateiDownload = nil/);
+  assert.match(datei, /guard err == nil, let tmp, let http = antwort as\? HTTPURLResponse, http\.statusCode == 200/);
+  assert.match(datei, /oben\.viewIfLoaded\?\.window != nil else \{[\s\S]*removeItem\(at: datei\)/);
+  assert.match(datei, /url\.scheme == "https", istZentrale\(url\)/);
+  assert.match(swift, /func wechseln\(_ neu: String[\s\S]*?generation \+= 1/);
+});
+
+// Ablaufmodell der beiden Rückwege. Ein abgebrochener Download kann bereits
+// in der Hauptwarteschlange liegen. Beide Reihenfolgen müssen sicher sein.
+test('Modell: ein späterer Auftrag gewinnt auch bei verspätetem Abbruch', () => {
+  for (const a of ['teilen', 'öffnen']) for (const b of ['teilen', 'öffnen']) {
+    for (const ab of [true, false]) for (const wechsel of ['bleiben', 'sperren', 'pause', 'chat', 'blatt', 'seite']) {
+      let aktuell, stand = 1, oben = 1;
+      const sichtbar = [], beendet = [];
+      function auftrag(name, art) {
+        const nr = aktuell = Symbol(), vorher = stand, quelle = oben;
+        return () => {
+          const passt = nr === aktuell;
+          if (passt) aktuell = undefined;
+          if (passt && vorher === stand && quelle === oben) sichtbar.push([name, art]);
+          else beendet.push(name);
+        };
+      }
+      const erste = auftrag('A', a), zweite = auftrag('B', b);
+      if (wechsel === 'blatt') oben++;
+      if (wechsel === 'sperren' || wechsel === 'pause') aktuell = undefined;
+      if (wechsel === 'chat' || wechsel === 'seite') stand++;
+      for (const fertig of ab ? [erste, zweite] : [zweite, erste]) fertig();
+      assert.deepEqual(sichtbar, wechsel === 'bleiben' ? [['B', b]] : []);
+      assert.deepEqual(beendet.sort(), wechsel === 'bleiben' ? ['A'] : ['A', 'B']);
+    }
+  }
+});
+
+test('Dateinamen mit wörtlichem Prozentzeichen bleiben erhalten', () => {
+  assert.match(datei, /name \?\? url\.lastPathComponent/);
+  assert.doesNotMatch(vorschau + datei, /removingPercentEncoding/);
+  for (const name of ['Plan %20.txt', '100% #1.pdf', 'a%2Fb.txt', 'Öffnen & Prüfen 📎.pdf']) {
+    const url = new URL('https://example.invalid/z/datei/Eingang/' + encodeURIComponent(name));
+    assert.equal(decodeURIComponent(url.pathname.split('/').at(-1)), name);
+  }
+});

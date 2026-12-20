@@ -665,6 +665,8 @@ final class ChatModell: ObservableObject {
     private var abfrage: Task<Void, Never>?
     private var gesperrt = false
     private var generation = 0
+    // Ein Wechsel A → B → A ist für einen ausstehenden Download ebenfalls ein Wechsel.
+    var dateiStand: Int? { gesperrt ? nil : generation }
     private var abruf = 0
 
     init(id: String, titel: String) { self.id = id; self.titel = titel; if id == "neu" { geladen = true } }

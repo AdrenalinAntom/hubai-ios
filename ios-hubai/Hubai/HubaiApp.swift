@@ -159,7 +159,7 @@ private final class BlattEnde: UIView {
     }
 }
 
-final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, QLPreviewControllerDataSource, UIScrollViewDelegate {
+final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UIScrollViewDelegate {
     // Die App bleibt hochkant; nur der Mediathek-Player/-Browser darf sich drehen (Info.plist erlaubt quer)
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .portrait }
     private var web: WKWebView!
@@ -196,6 +196,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
     private var chatSchutz = ChatSchutz()
 
     private func ansichtenSperren() {
+        dateiAbbrechen()
         // Auch Quick Look, Teilen und weitere Blätter über dem Chat schützen.
         var oben = presentedViewController
         while let vc = oben {
@@ -250,6 +251,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
     }
 
     func pausieren() {
+        dateiAbbrechen()
         zugangErneut?.removeFromSuperview()
         rueckkehrPruefen = nil
         chatSchutz.pausieren()
@@ -707,6 +709,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
 
     // MARK: Navigation
     func webView(_ w: WKWebView, didStartProvisionalNavigation n: WKNavigation!) {
+        dateiAbbrechen()
         navigation = n
     }
 
@@ -1053,26 +1056,88 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
     }
 
     // MARK: Teilen + Vorschau
-    private var vorschauDatei: URL?
-    private func holen(_ url: URL, name: String?, fertig: @escaping (URL?, String?) -> Void) {
-        URLSession.shared.downloadTask(with: url) { tmp, antwort, err in
-            guard let tmp = tmp, (antwort as? HTTPURLResponse)?.statusCode ?? 0 < 400 else { return fertig(nil, err?.localizedDescription ?? "Laden ging nicht") }
-            let dateiname = (name ?? url.lastPathComponent).replacingOccurrences(of: "/", with: "-")
+    // Quick Look hält die Datenquelle nur schwach. Jedes Blatt behält seine eigene Zuordnung.
+    private final class VorschauQuelle: NSObject, QLPreviewControllerDataSource {
+        let datei: NSURL
+        init(_ url: URL) { datei = url as NSURL; super.init() }
+        func numberOfPreviewItems(in c: QLPreviewController) -> Int { 1 }
+        func previewController(_ c: QLPreviewController, previewItemAt i: Int) -> QLPreviewItem { datei }
+    }
+    private let vorschauQuellen = NSMapTable<QLPreviewController, VorschauQuelle>.weakToStrongObjects()
+
+    private struct DateiStand: Equatable {
+        let seite, zugang, lauf, sperre: UUID
+        let adresse: URL?
+        let chat: Int?
+    }
+    private var dateiStand: DateiStand? {
+        guard nimmtWeitereZieleAn, geladen, !chatWechsel else { return nil }
+        let chat = presentedViewController as? ChatController
+        if let chat, chat.modell.dateiStand == nil { return nil }
+        return DateiStand(seite: seite, zugang: zugangStand, lauf: chatSchutz.lauf,
+                          sperre: chatSchutz.sperre, adresse: chat == nil ? web.url : nil,
+                          chat: chat?.modell.dateiStand)
+    }
+    private var dateiAuftrag: UUID?
+    private var dateiDownload: URLSessionDownloadTask?
+    private func dateiAbbrechen() {
+        dateiAuftrag = nil
+        dateiDownload?.cancel()
+        dateiDownload = nil
+    }
+
+    private func holen(_ url: URL, name: String?, id: String?, zeigen: @escaping (URL, UIViewController) -> Void) {
+        let oben = oberster
+        guard let stand = dateiStand, url.scheme == "https", istZentrale(url),
+              !oben.isBeingDismissed, oben.presentedViewController == nil,
+              id == nil || oben === self else { return fehler(id, "abgebrochen") }
+        dateiAbbrechen()
+        let nr = UUID()
+        dateiAuftrag = nr
+        let fertig: (URL?, String?) -> Void = { [weak oben] datei, fehler in
+            DispatchQueue.main.async {
+                let aktuell = self.dateiAuftrag == nr
+                if aktuell {
+                    self.dateiAuftrag = nil
+                    self.dateiDownload = nil
+                }
+                // cancel() kann eine bereits eingereihte Antwort nicht mehr aufhalten.
+                guard aktuell, self.dateiStand == stand, let oben, self.oberster === oben,
+                      !oben.isBeingDismissed, oben.presentedViewController == nil,
+                      oben.viewIfLoaded?.window != nil else {
+                    // Nur die eigene, noch nicht gezeigte temporäre Kopie verwerfen.
+                    if let datei { try? FileManager.default.removeItem(at: datei) }
+                    return self.fehler(id, "abgebrochen")
+                }
+                guard let datei else {
+                    if let id { self.fehler(id, fehler ?? "Laden ging nicht") }
+                    else { self.senden(["art": "meldung", "text": fehler ?? "Laden ging nicht"]) }
+                    return
+                }
+                zeigen(datei, oben)
+            }
+        }
+        // lastPathComponent ist bereits dekodiert. Ein wörtliches „%20“ bleibt erhalten.
+        let dateiname = (name ?? url.lastPathComponent).replacingOccurrences(of: "/", with: "-")
+        dateiDownload = URLSession.shared.downloadTask(with: url) { tmp, antwort, err in
+            guard err == nil, let tmp, let http = antwort as? HTTPURLResponse, http.statusCode == 200,
+                  !dateiname.isEmpty, dateiname != ".", dateiname != ".." else {
+                return fertig(nil, err?.localizedDescription ?? "Laden ging nicht")
+            }
             let ordner = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
             try? FileManager.default.createDirectory(at: ordner, withIntermediateDirectories: true)
             let ziel = ordner.appendingPathComponent(dateiname)
             do { try FileManager.default.moveItem(at: tmp, to: ziel); fertig(ziel, nil) } catch { fertig(nil, error.localizedDescription) }
-        }.resume()
+        }
+        dateiDownload?.resume()
     }
     private func teilen(_ url: URL, name: String?, id: String?) {
-        holen(url, name: name) { datei, err in
-            DispatchQueue.main.async {
-                guard let datei = datei else { return self.fehler(id, err ?? "Laden ging nicht") }
-                self.teilenZeigen([datei]) { ok in if ok { self.antwort(id, [:]) } else { self.fehler(id, "abgebrochen") } }
-            }
+        holen(url, name: name, id: id) { datei, _ in
+            self.teilenZeigen([datei]) { ok in if ok { self.antwort(id, [:]) } else { self.fehler(id, "abgebrochen") } }
         }
     }
     private func teilenZeigen(_ dinge: [Any], fertig: ((Bool) -> Void)? = nil) {
+        dateiAbbrechen()
         let vc = UIActivityViewController(activityItems: dinge, applicationActivities: nil)
         let oben = oberster
         vc.popoverPresentationController?.sourceView = oben.view
@@ -1145,20 +1210,14 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         }
     }
     private func vorschau(_ url: URL) {
-        let name = url.lastPathComponent.removingPercentEncoding ?? url.lastPathComponent
-        holen(url, name: name) { datei, err in
-            DispatchQueue.main.async {
-                guard let datei = datei else { return self.senden(["art": "meldung", "text": err ?? "Öffnen ging nicht"]) }
-                self.vorschauDatei = datei
-                let ql = QLPreviewController()
-                ql.dataSource = self
-                // auch über dem nativen Chat öffnen
-                self.oberster.present(ql, animated: true)
-            }
+        holen(url, name: nil, id: nil) { datei, oben in
+            let ql = QLPreviewController()
+            let quelle = VorschauQuelle(datei)
+            self.vorschauQuellen.setObject(quelle, forKey: ql)
+            ql.dataSource = quelle
+            oben.present(ql, animated: true)
         }
     }
-    func numberOfPreviewItems(in c: QLPreviewController) -> Int { vorschauDatei == nil ? 0 : 1 }
-    func previewController(_ c: QLPreviewController, previewItemAt i: Int) -> QLPreviewItem { vorschauDatei! as NSURL }
 }
 
 /// Ohne die Browser-Leiste über der Tastatur (Pfeile hoch/runter und „Fertig“), wie in jeder iPhone-App:

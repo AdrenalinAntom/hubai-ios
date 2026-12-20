@@ -1912,7 +1912,8 @@ struct ChatAnsicht: View {
 
     private var letzteFrage: ChatNachricht? {
         guard umgebung.neu, m.geladen, !m.sendet, !m.laeuft, m.fehler == nil,
-              let n = m.nachrichten.last, n.wer == "claude", !n.gestoppt else { return nil }
+              let n = m.nachrichten.last, n.wer == "claude", !n.gestoppt,
+              !m.istNeu, !m.id.isEmpty, !n.id.isEmpty else { return nil }
         return n
     }
 
@@ -1921,7 +1922,7 @@ struct ChatAnsicht: View {
             let titel = FragenSprung.titel(n.text)
             if !titel.isEmpty {
                 let chat = m.id
-                let sammler = FragenSammler.fuer(n.id)
+                let sammler = FragenSammler.fuer(FragenGruppe(chat: chat, nachricht: n.id))
                 FragenLeiste(titel: titel, stil: stil, sammler: sammler) { nr in
                     guard m.id == chat, letzteFrage == n else { return }
                     fokusFolge &+= 1
@@ -2208,11 +2209,11 @@ struct ChatAnsicht: View {
         VStack(alignment: .trailing, spacing: 3) {
             VStack(alignment: .leading, spacing: 10) {
                 if umgebung.neu, let t = ChatText.technikTeile(text) {
-                    if !t.vorn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { AntwortInhalt(text: t.vorn, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id) }
-                    TechnikEinklapper(stil: stil) { AntwortInhalt(text: t.technik, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id + "-technik") }
-                    if !t.rest.isEmpty { AntwortInhalt(text: t.rest, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id) }
+                    if !t.vorn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { AntwortInhalt(text: t.vorn, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id) }
+                    TechnikEinklapper(stil: stil) { AntwortInhalt(text: t.technik, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id + "-technik") }
+                    if !t.rest.isEmpty { AntwortInhalt(text: t.rest, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id + "-rest") }
                 } else {
-                    AntwortInhalt(text: text, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), nachrichtID: n.id, sprungZiele: umgebung.neu)
+                    AntwortInhalt(text: text, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id, sprungZiele: umgebung.neu)
                 }
             }
             if umgebung.neu { zeitText(n) }

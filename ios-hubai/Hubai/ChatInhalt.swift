@@ -490,14 +490,22 @@ struct AntwortInhalt: View {
     let aktionen: ChatAktionen
     var antwort: String? = nil     // nächste eigene Nachricht (dann sind Fragen beantwortet)
     var live = false
+    var fragenChat = ""
     var nachrichtID = ""
     var sprungZiele = false
+
+    // Ein Entwurf kann noch weitere Fragen enthalten und hat keine stabile Nachricht.
+    private var fragenGruppe: FragenGruppe? {
+        guard !live, !fragenChat.isEmpty, fragenChat != "neu", !nachrichtID.isEmpty else { return nil }
+        return FragenGruppe(chat: fragenChat, nachricht: nachrichtID)
+    }
 
     var body: some View {
         let bl = ChatParser.bloecke(text, live: live)
         let fragen = bl.filter { if case .frage = $0 { return true } else { return false } }.count
         VStack(alignment: .leading, spacing: 10) {
             ForEach(Array(bl.enumerated()), id: \.offset) { _, b in block(b, fragen: fragen) }
+                .id(fragenGruppe)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .environment(\.openURL, OpenURLAction { u in
@@ -550,7 +558,7 @@ struct AntwortInhalt: View {
         case .datei(let p): DateiKarte(pfad: p, stil: stil, aktionen: aktionen)
         case .karte(let a, let w): KartenAnsicht(art: a, wert: w, stil: stil, aktionen: aktionen)
         case .frage(let a, let w, let n):
-            let karte = FrageKarte(art: a, wert: w, nr: n, anzahl: fragen, antwort: antwort, stil: stil, aktionen: aktionen, nachrichtID: nachrichtID)
+            let karte = FrageKarte(art: a, wert: w, nr: n, anzahl: fragen, antwort: antwort, stil: stil, aktionen: aktionen, gruppe: fragenGruppe)
             if sprungZiele && !live && a == "frage" && !nachrichtID.isEmpty {
                 karte.id(FrageZiel(nachricht: nachrichtID, nr: n))
             } else { karte }
@@ -1450,10 +1458,24 @@ struct FlussLayout: Layout {
 
 // MARK: Frage- und Zahlungskarten (Antwort-Knöpfe)
 
+// Positions- und Zeitkennung einer Nachricht können in zwei Chats gleich sein.
+struct FragenGruppe: Hashable {
+    let chat: String
+    let nachricht: String
+}
+
 /// Mehrere Fragen in einer Nachricht: Antworten sammeln und zusammen schicken („Frage → Antwort“ je Zeile)
 final class FragenSammler: ObservableObject {
-    static var alle: [String: FragenSammler] = [:]
-    static func fuer(_ id: String) -> FragenSammler { if let s = alle[id] { return s }; let s = FragenSammler(); alle[id] = s; return s }
+    private static var alle: [FragenGruppe: FragenSammler] = [:]
+
+    static func fuer(_ gruppe: FragenGruppe?) -> FragenSammler {
+        guard let gruppe else { return FragenSammler() }
+        if let vorhanden = alle[gruppe] { return vorhanden }
+        let neu = FragenSammler()
+        alle[gruppe] = neu
+        return neu
+    }
+
     @Published var antworten: [Int: (String, String)] = [:]
 }
 
@@ -1465,14 +1487,15 @@ struct FrageKarte: View {
     let antwort: String?
     let stil: ChatStil
     let aktionen: ChatAktionen
-    let nachrichtID: String
+    private let vorschau: Bool
     @State private var eigen = ""
     @State private var eigenAuf = false
     @ObservedObject private var sammler: FragenSammler
 
-    init(art: String, wert: String, nr: Int, anzahl: Int, antwort: String?, stil: ChatStil, aktionen: ChatAktionen, nachrichtID: String) {
-        self.art = art; self.wert = wert; self.nr = nr; self.anzahl = anzahl; self.antwort = antwort; self.stil = stil; self.aktionen = aktionen; self.nachrichtID = nachrichtID
-        _sammler = ObservedObject(wrappedValue: FragenSammler.fuer(nachrichtID))
+    init(art: String, wert: String, nr: Int, anzahl: Int, antwort: String?, stil: ChatStil, aktionen: ChatAktionen, gruppe: FragenGruppe?) {
+        self.art = art; self.wert = wert; self.nr = nr; self.anzahl = anzahl; self.antwort = antwort; self.stil = stil; self.aktionen = aktionen
+        vorschau = gruppe == nil
+        _sammler = ObservedObject(wrappedValue: FragenSammler.fuer(gruppe))
     }
 
     private var teile: [String] { wert.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
@@ -1493,7 +1516,15 @@ struct FrageKarte: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if anzahl > 1 && !fertig { Text("Frage \(nr + 1) von \(anzahl)").font(.caption2.weight(.semibold)).foregroundColor(stil.leise) }
+            if vorschau {
+                if nr == 0 {
+                    Text("Antworten, sobald Hubai fertig ist")
+                        .font(.caption).foregroundColor(stil.leise)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else if anzahl > 1 && !fertig {
+                Text("Frage \(nr + 1) von \(anzahl)").font(.caption2.weight(.semibold)).foregroundColor(stil.leise)
+            }
             if art == "zahlung" { zahlung } else { frage }
         }
         .padding(14)
@@ -1501,10 +1532,11 @@ struct FrageKarte: View {
         .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(stil.fl))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
         .opacity(fertig && gewaehlt == nil ? 0.6 : 1)
+        .disabled(vorschau)
     }
 
     private func waehlen(_ t: String) {
-        guard !fertig else { return }
+        guard !vorschau, !fertig else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         if anzahl <= 1 { sammler.antworten[nr] = (frageText, t); aktionen.senden(t); return }
         sammler.antworten[nr] = (frageText, t)

@@ -7,7 +7,7 @@ enum Uebergabe {
     (() => {
         let freigabe, zuletzt, letztesBild, letztePause, pausiert = false;
         let rueckweg, inaktiv = false, auftragOffen;
-        const erledigt = new Set(), ausstehend = new Map();
+        const erledigt = new Map(), ausstehend = new Map();
         function offen() {
             if (inaktiv || pausiert || document.visibilityState !== 'visible' || !document.body ||
                 document.body.classList.contains('gesperrt') ||
@@ -98,12 +98,18 @@ enum Uebergabe {
             case 'link':
                 if (!auftrag || typeof wert !== 'string' || !wert.trim() ||
                     wert.length > 2048 || /[\x00-\x1f\x7f]/.test(wert)) return 'verworfen';
-                if (erledigt.has(auftrag)) return true;
+                if (erledigt.has(auftrag)) return erledigt.get(auftrag);
                 // Das Zeitlimit gibt die Warteschlange frei. Eine bereits
                 // laufende Aktion darf es nicht ein zweites Mal auslösen.
                 if (ausstehend.has(auftrag)) return 'wartet';
                 try {
                     const antwort = window.hubaiNativ({art:'oeffnen', link:wert});
+                    // Die Seite hat einen offenen Entwurf geschützt und den Nutzer informiert.
+                    // Ein späterer Wechsel braucht einen neuen Tipp mit eigener Kennung.
+                    if (antwort === 'verworfen') {
+                        erledigt.set(auftrag, 'verworfen');
+                        return 'verworfen';
+                    }
                     if (antwort === false) return 'spaeter';
                     if (antwort && typeof antwort.then === 'function') {
                         const versuch = {};
@@ -111,15 +117,16 @@ enum Uebergabe {
                         return Promise.resolve(antwort).then(ergebnis => {
                             if (ausstehend.get(auftrag) === versuch) ausstehend.delete(auftrag);
                             if (ergebnis === false) return 'spaeter';
-                            erledigt.add(auftrag);
-                            return true;
+                            const status = ergebnis === 'verworfen' ? 'verworfen' : true;
+                            erledigt.set(auftrag, status);
+                            return status;
                         }, () => {
                             if (ausstehend.get(auftrag) === versuch) ausstehend.delete(auftrag);
-                            return erledigt.has(auftrag) ? true : 'spaeter';
+                            return erledigt.get(auftrag) ?? 'spaeter';
                         });
                     }
                 } catch { return 'spaeter'; }
-                erledigt.add(auftrag);
+                erledigt.set(auftrag, true);
                 break;
             default: return false;
             }

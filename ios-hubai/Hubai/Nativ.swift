@@ -1425,7 +1425,7 @@ struct ChatAnsicht: View {
                     diktatTaste(Label(mic.prueft ? "Prüfe Diktat" : "Aufnahme stoppen", systemImage: mic.prueft ? "hourglass" : "stop.circle.fill"))
                         .foregroundColor(.white).background(.red, in: Capsule())
                 }.disabled(mic.prueft)
-            }.padding(.top, 42)
+            }.padding(.top, 48)
         }
     }
 

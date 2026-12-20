@@ -909,6 +909,11 @@ struct BilderAnsicht: View {
                     .frame(width: seite, height: seite)
                     .contentShape(Rectangle())
                     .onTapGesture { UIImpactFeedbackGenerator(style: .light).impactOccurred(); aktionen.vollbild(pfade, i) }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Bild \(i + 1) von \(pfade.count)")
+                    .accessibilityHint("Öffnet das Bild im Vollbild")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { aktionen.vollbild(pfade, i) }
                     .contextMenu { BildMenue(pfad: p, aktionen: aktionen) } preview: {
                         HubaiBild(pfad: p).frame(width: UIScreen.main.bounds.width - 32)
                     }
@@ -943,6 +948,11 @@ struct BilderAnsicht: View {
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
             .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .onTapGesture { UIImpactFeedbackGenerator(style: .light).impactOccurred(); aktionen.vollbild(pfade, i) }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Bild \(i + 1) von \(pfade.count)")
+            .accessibilityHint("Öffnet das Bild im Vollbild")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { aktionen.vollbild(pfade, i) }
             .contextMenu { BildMenue(pfad: p, aktionen: aktionen) } preview: {
                 HubaiBild(pfad: p).frame(width: UIScreen.main.bounds.width - 32)
             }
@@ -1567,8 +1577,17 @@ struct BildVollbild: View {
     let auswahl: VollbildAuswahl
     let aktionen: ChatAktionen
     let schliessen: () -> Void
-    @State private var seite = 0
+    @Environment(\.dynamicTypeSize) private var schrift
+    @State private var seite: Int
     @State private var versatz: CGFloat = 0
+
+    init(auswahl: VollbildAuswahl, aktionen: ChatAktionen, schliessen: @escaping () -> Void) {
+        self.auswahl = auswahl
+        self.aktionen = aktionen
+        self.schliessen = schliessen
+        // Auswahl und Aktionen müssen schon vor dem ersten Zeichnen zusammenpassen.
+        _seite = State(initialValue: auswahl.start)
+    }
 
     var body: some View {
         ZStack {
@@ -1586,45 +1605,80 @@ struct BildVollbild: View {
                     if abs(v.translation.height) > 130 && abs(v.translation.height) > abs(v.translation.width) { schliessen() }
                     else { withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { versatz = 0 } }
                 })
-            VStack {
-                HStack {
-                    rund("xmark") { schliessen() }
-                    Spacer()
-                    if auswahl.pfade.count > 1 { Text("\(seite + 1) von \(auswahl.pfade.count)").font(.subheadline.weight(.semibold)).foregroundColor(.white) }
-                    Spacer()
-                    Menu { BildMenue(pfad: auswahl.pfade[min(seite, auswahl.pfade.count - 1)], aktionen: aktionen) } label: {
-                        Image(systemName: "ellipsis").font(.system(size: 16, weight: .bold)).foregroundColor(.white).frame(width: 36, height: 36).background(Circle().fill(Color.white.opacity(0.16)))
-                    }
-                }
-                .padding(.horizontal, 16)
-                Spacer()
-                let p = auswahl.pfade[min(seite, auswahl.pfade.count - 1)]
-                Text(((p as NSString).lastPathComponent as NSString).deletingPathExtension).font(.caption).foregroundColor(.white.opacity(0.65)).lineLimit(1).padding(.horizontal, 20)
+            if auswahl.pfade.indices.contains(seite) {
+                bedienung
+            } else {
+                schliessenKnopf
+            }
+        }
+        .statusBarHidden(true)
+    }
+
+    private var bedienung: some View {
+        let p = auswahl.pfade[seite]
+        return VStack(spacing: 0) {
+            HStack {
+                schliessenKnopf
+                Spacer(minLength: 0)
                 if auswahl.pfade.count > 1 {
-                    HStack(spacing: 6) { ForEach(0..<auswahl.pfade.count, id: \.self) { i in Circle().fill(i == seite ? Color.white : Color.white.opacity(0.35)).frame(width: 7, height: 7) } }.padding(.top, 8)
+                    Text("\(seite + 1) / \(auswahl.pfade.count)")
+                        .font(.subheadline.weight(.semibold)).monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.55).frame(maxHeight: 36)
+                        .foregroundColor(.white).padding(.horizontal, 12).padding(.vertical, 4)
+                        .background(.black.opacity(0.72), in: Capsule())
+                        .accessibilityLabel("Bild \(seite + 1) von \(auswahl.pfade.count)")
                 }
-                HStack {
+                Spacer(minLength: 0)
+                Menu { BildMenue(pfad: p, aktionen: aktionen) } label: { rund("ellipsis") }
+                    .accessibilityLabel("Bildaktionen")
+            }
+            .padding(.horizontal, 16)
+            Spacer()
+            VStack(spacing: 8) {
+                Text(((p as NSString).lastPathComponent as NSString).deletingPathExtension)
+                    .font(.caption).foregroundColor(.white).lineLimit(1).truncationMode(.middle).padding(.horizontal, 12)
+                if (2...10).contains(auswahl.pfade.count) {
+                    HStack(spacing: 6) {
+                        ForEach(auswahl.pfade.indices, id: \.self) { i in
+                            Circle().fill(i == seite ? Color.white : Color.white.opacity(0.35)).frame(width: 7, height: 7)
+                        }
+                    }.accessibilityHidden(true)
+                }
+                HStack(spacing: 4) {
                     leistenKnopf("square.and.arrow.up", "Teilen") { aktionen.teilen(HubaiAPI.dateiURL(p), (p as NSString).lastPathComponent) }
                     leistenKnopf("square.and.arrow.down", "Sichern") { Task { await DateiHelfer.inFotos(HubaiAPI.dateiURL(p), melden: aktionen.melden) } }
                     leistenKnopf("bubble.left", "Hubai fragen") { schliessen(); aktionen.fragen(p) }
                     leistenKnopf("folder", "Ordner") { schliessen(); aktionen.gehe(["b": "dateien", "ordner": (p as NSString).deletingLastPathComponent]) }
                 }
-                .padding(.top, 14).padding(.bottom, 6)
             }
-            .opacity(abs(versatz) > 20 ? 0 : 1)
-            .animation(.easeOut(duration: 0.15), value: versatz == 0)
+            .padding(.vertical, 8).padding(.horizontal, 4)
+            .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .padding(.horizontal, 8).padding(.bottom, 6)
         }
-        .onAppear { seite = auswahl.start }
-        .statusBarHidden(true)
+        .opacity(abs(versatz) > 20 ? 0 : 1)
+        .animation(.easeOut(duration: 0.15), value: versatz == 0)
     }
 
-    private func rund(_ s: String, _ tippen: @escaping () -> Void) -> some View {
-        Button(action: tippen) { Image(systemName: s).font(.system(size: 15, weight: .bold)).foregroundColor(.white).frame(width: 36, height: 36).background(Circle().fill(Color.white.opacity(0.16))) }
+    private var schliessenKnopf: some View {
+        Button(action: schliessen) { rund("xmark") }
+            .accessibilityLabel("Vollbild schließen")
+    }
+    private func rund(_ s: String) -> some View {
+        Image(systemName: s).font(.system(size: 16, weight: .bold)).foregroundColor(.white)
+            .frame(width: 36, height: 36).background(.black.opacity(0.72), in: Circle())
+            .frame(width: 44, height: 44).contentShape(Rectangle())
     }
     private func leistenKnopf(_ s: String, _ t: String, _ tippen: @escaping () -> Void) -> some View {
         Button(action: tippen) {
-            VStack(spacing: 5) { Image(systemName: s).font(.system(size: 20)); Text(t).font(.caption2) }.foregroundColor(.white).frame(maxWidth: .infinity)
+            VStack(spacing: 5) {
+                Image(systemName: s).font(.system(size: 20))
+                if !schrift.isAccessibilitySize { Text(t).font(.caption2).lineLimit(2) }
+            }
+            .foregroundColor(.white)
+            .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
         }
+        .accessibilityLabel(Text(t))
+        .accessibilityShowsLargeContentViewer { Label(t, systemImage: s) }
     }
 }
 

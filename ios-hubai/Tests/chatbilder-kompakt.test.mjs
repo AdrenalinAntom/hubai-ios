@@ -6,6 +6,42 @@ const swift = readFileSync(new URL('../Hubai/ChatInhalt.swift', import.meta.url)
 const bilder = swift.split('struct BilderAnsicht: View {')[1].split('struct BildMenue:')[0];
 const neu = bilder.split('} else if pfade.count <= 3')[0];
 const vorschau = swift.split('else if kompakteVorschau {')[1]?.split('} else {')[0] ?? '';
+const galerie = swift.split('struct BildVollbild: View {')[1].split('struct ZoomBild:')[0];
+const nativ = readFileSync(new URL('../Hubai/Nativ.swift', import.meta.url), 'utf8');
+
+test('Jede Bildkachel hat eine benannte Vollbildaktion für ihre eigene Position', () => {
+  for (const feld of [neu, bilder.split('private func einzeln')[1]]) {
+    assert.match(feld, /\.accessibilityLabel\("Bild \\\(i \+ 1\) von \\\(pfade\.count\)"\)/);
+    assert.match(feld, /\.accessibilityAddTraits\(\.isButton\)/);
+    assert.match(feld, /\.accessibilityAction \{ aktionen\.vollbild\(pfade, i\) \}/);
+    assert.match(feld, /\.contextMenu \{ BildMenue\(pfad: p/);
+  }
+});
+
+test('Schon der erste Aufbau der Galerie verwendet das angetippte Bild und seine Datei', () => {
+  assert.match(galerie, /_seite = State\(initialValue: auswahl\.start\)/);
+  assert.doesNotMatch(galerie, /var seite = 0|onAppear.*seite =/);
+  assert.match(galerie, /TabView\(selection: \$seite\)[\s\S]*ZoomBild\(url: HubaiAPI.dateiURL\(p\)\).tag\(i\)/);
+  assert.match(galerie, /let p = auswahl\.pfade\[seite\]/);
+  assert.match(galerie, /Menu \{ BildMenue\(pfad: p,/);
+  assert.match(nativ, /galerie\(v\).id\(v.id\)/);
+  assert.match(swift, /s.maximumZoomScale = 5/);
+  assert.match(swift, /d.numberOfTapsRequired = 2/);
+});
+
+test('Galerie hat sechs benannte Tippflächen, Platz für Diktat und große Schrift', () => {
+  assert.ok(galerie.includes('.accessibilityLabel("Vollbild schließen")'));
+  assert.ok(galerie.includes('.accessibilityLabel("Bildaktionen")'));
+  assert.ok(galerie.includes('.accessibilityLabel(Text(t))'));
+  assert.match(galerie, /\.frame\(width: 44, height: 44\)\s*\.contentShape\(Rectangle\(\)\)/);
+  assert.match(galerie, /maxWidth: \.infinity, minHeight: 44\)\s*\.contentShape\(Rectangle\(\)\)/);
+  assert.match(galerie, /if !schrift\.isAccessibilitySize/);
+  for (const name of ['Teilen', 'Sichern', 'Hubai fragen', 'Ordner']) {
+    assert.match(galerie, new RegExp('leistenKnopf\\("[^"]+", "'+name+'"\\)'));
+  }
+  const aufnahme = nativ.split('private var aufnahmeImBild:')[1].split('private var wechselGesperrt')[0];
+  assert.ok(Number(aufnahme.match(/padding\(\.top, (\d+)\)/)?.[1]) >= 44);
+});
 
 test('Nur die neue Darstellung nutzt die kompakten Bilder, unabhängig von Schrift und Blasenform', () => {
   assert.match(swift, /let neu: Bool\s+let eckig: Bool/);

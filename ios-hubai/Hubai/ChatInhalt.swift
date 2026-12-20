@@ -545,7 +545,7 @@ struct AntwortInhalt: View {
             }
             .fixedSize(horizontal: false, vertical: true)
         case .linie: Rectangle().fill(stil.rand).frame(height: 1).padding(.vertical, 4)
-        case .link(let u, let t): LinkKarte(url: u, titel: t, stil: stil, aktionen: aktionen)
+        case .link(let u, let t): LinkKarte(url: u, titel: t, stil: stil, aktionen: aktionen, live: live)
         case .bilder(let l): BilderAnsicht(pfade: l, stil: stil, aktionen: aktionen)
         case .datei(let p): DateiKarte(pfad: p, stil: stil, aktionen: aktionen)
         case .karte(let a, let w): KartenAnsicht(art: a, wert: w, stil: stil, aktionen: aktionen)
@@ -1140,21 +1140,67 @@ struct DateiKarte: View {
 
 final class LinkVorschau {
     static let shared = LinkVorschau()
-    private var fertig: [URL: (String?, UIImage?)] = [:]
+
+    final class Eintrag {
+        let url: URL
+        let titel: String?
+        let bild: UIImage?
+
+        init(url: URL, titel: String?, bild: UIImage?) {
+            self.url = url
+            self.titel = titel
+            self.bild = bild
+        }
+    }
+
+    private let fertig = NSCache<NSURL, Eintrag>()
+    private let pause = NSCache<NSURL, NSDate>()
+
+    private init() {
+        fertig.countLimit = 64
+        pause.countLimit = 64
+        fertig.totalCostLimit = 16 * 1024 * 1024
+    }
+
     @MainActor
-    func holen(_ u: URL) async -> (String?, UIImage?) {
-        if let f = fertig[u] { return f }
+    func holen(_ u: URL) async -> Eintrag? {
+        guard !Task.isCancelled else { return nil }
+        if let f = fertig.object(forKey: u as NSURL) { return f }
+        if let bis = pause.object(forKey: u as NSURL), bis.timeIntervalSinceNow > 0 { return nil }
         let p = LPMetadataProvider()
         p.timeout = 8
-        guard let m = try? await p.startFetchingMetadata(for: u) else { fertig[u] = (nil, nil); return (nil, nil) }
+        let metadaten = try? await withTaskCancellationHandler(operation: {
+            try await p.startFetchingMetadata(for: u)
+        }, onCancel: {
+            Task { @MainActor in p.cancel() }
+        })
+        guard !Task.isCancelled else { return nil }
+        guard let m = metadaten else {
+            // Beim Scrollen nicht sofort erneut anfragen. Später bleibt ein neuer Versuch möglich.
+            pause.setObject(NSDate(timeIntervalSinceNow: 60), forKey: u as NSURL)
+            return nil
+        }
         var bild: UIImage? = nil
         if let ip = m.imageProvider ?? m.iconProvider {
             bild = await withCheckedContinuation { (c: CheckedContinuation<UIImage?, Never>) in
                 ip.loadObject(ofClass: UIImage.self) { o, _ in c.resume(returning: o as? UIImage) }
             }
         }
-        let e = (m.title, bild)
-        fertig[u] = e
+        guard !Task.isCancelled else { return nil }
+        guard m.title != nil || bild != nil else {
+            pause.setObject(NSDate(timeIntervalSinceNow: 60), forKey: u as NSURL)
+            return nil
+        }
+        pause.removeObject(forKey: u as NSURL)
+        let e = Eintrag(url: u, titel: m.title, bild: bild)
+        // Bilder ohne messbaren Speicherbedarf und große Einzelbilder nur in der Karte halten.
+        if let bild {
+            if let cg = bild.cgImage, cg.height > 0, cg.bytesPerRow <= fertig.totalCostLimit / cg.height {
+                fertig.setObject(e, forKey: u as NSURL, cost: cg.bytesPerRow * cg.height)
+            }
+        } else {
+            fertig.setObject(e, forKey: u as NSURL)
+        }
         return e
     }
 }
@@ -1164,23 +1210,28 @@ struct LinkKarte: View {
     let titel: String?
     let stil: ChatStil
     let aktionen: ChatAktionen
-    @State private var meta: (String?, UIImage?) = (nil, nil)
+    let live: Bool
+    @State private var vorschau: LinkVorschau.Eintrag?
 
     var body: some View {
+        // Eine Live-URL kann beim nächsten Textstück noch wachsen. Ein Block kann
+        // seine Position behalten, obwohl sich sein Link bereits geändert hat.
+        let ziel: URL? = live ? nil : url
+        let meta = vorschau?.url == ziel ? vorschau : nil
         let host = url.host?.replacingOccurrences(of: "www.", with: "") ?? url.absoluteString
         Button { aktionen.web(url) } label: {
             VStack(alignment: .leading, spacing: 0) {
-                if let b = meta.1, b.size.width > 200 {
-                    Image(uiImage: b).resizable().scaledToFill().frame(height: 130).frame(maxWidth: .infinity).clipped()
+                if let b = meta?.bild, b.size.width > 200 {
+                    Image(uiImage: b).resizable().scaledToFit().frame(maxHeight: 130).frame(maxWidth: .infinity)
                 }
                 HStack(spacing: 10) {
-                    if let b = meta.1, b.size.width <= 200 {
+                    if let b = meta?.bild, b.size.width <= 200 {
                         Image(uiImage: b).resizable().scaledToFit().frame(width: 28, height: 28).clipShape(RoundedRectangle(cornerRadius: 6))
-                    } else if meta.1 == nil {
+                    } else if meta?.bild == nil {
                         Image(systemName: "globe").font(.title3).foregroundColor(stil.akzent).frame(width: 28, height: 28)
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(meta.0 ?? titel ?? host).font(.subheadline.weight(.semibold)).foregroundColor(stil.text).lineLimit(2).multilineTextAlignment(.leading)
+                        Text(meta?.titel ?? titel ?? host).font(.subheadline.weight(.semibold)).foregroundColor(stil.text).lineLimit(2).multilineTextAlignment(.leading)
                         Text(host).font(.caption).foregroundColor(stil.leise)
                     }
                     Spacer(minLength: 0)
@@ -1197,7 +1248,12 @@ struct LinkKarte: View {
             Button { UIPasteboard.general.url = url; aktionen.melden("Link kopiert") } label: { Label("Link kopieren", systemImage: "link") }
             Button { aktionen.teilen(url, nil) } label: { Label("Teilen …", systemImage: "square.and.arrow.up") }
         }
-        .task { meta = await LinkVorschau.shared.holen(url) }
+        .task(id: ziel) {
+            guard let ziel, !Task.isCancelled else { return }
+            let eintrag = await LinkVorschau.shared.holen(ziel)
+            guard !Task.isCancelled else { return }
+            vorschau = eintrag
+        }
     }
 }
 

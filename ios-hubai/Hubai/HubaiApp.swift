@@ -1383,9 +1383,55 @@ final class SprachAufnahme {
     }
 }
 
+/// Je Erkennungsauftrag. Nach einer Pause liefert die Erkennung teils nur das
+/// neue Zeitfenster, teils wieder den gesamten Text. Nur getrennte Zeiten verbinden.
+private struct DiktatAbschnitt {
+    private var davor = ""
+    private var aktuell = ""
+    private var ende: TimeInterval = 0
+    private var grenze: TimeInterval = 0
+    private var text: String { davor.isEmpty ? aktuell : davor + " " + aktuell }
+
+    mutating func uebernehmen(_ roh: String, ab: TimeInterval, bis: TimeInterval) -> String {
+        let neu = roh.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !neu.isEmpty else { return text }
+        if ende > 0 && ab > ende && bis > ab {
+            davor = text
+            grenze = ende
+        } else if !davor.isEmpty && ab <= grenze {
+            // Ältere Teilfassung oder wieder die ganze Aufnahme. Nie die erste Hälfte doppeln.
+            guard Self.vollstaendig(neu, fuer: text) else { return text }
+            davor = ""
+            grenze = 0
+        } else if neu.split(whereSeparator: { $0.isWhitespace }).count < aktuell.split(whereSeparator: { $0.isWhitespace }).count {
+            return text
+        }
+        aktuell = neu
+        ende = max(ende, bis)
+        return text
+    }
+
+    /// Die zweite Erkennung darf Wörter ergänzen und anders formatieren.
+    /// Bei einer Lücke oder widersprüchlichem Wortlaut bleibt das Diktat erhalten.
+    static func vollstaendig(_ vorschlag: String, fuer original: String) -> Bool {
+        func woerter(_ s: String) -> [Substring] {
+            s.lowercased().split { !$0.isLetter && !$0.isNumber }
+        }
+        var rest = woerter(vorschlag).makeIterator()
+        for gesucht in woerter(original) {
+            var fund = false
+            while let wort = rest.next() {
+                if wort == gesucht { fund = true; break }
+            }
+            guard fund else { return false }
+        }
+        return true
+    }
+}
+
 /// Spracherkennung am iPhone (Deutsch), Zwischenergebnisse und Pegel gehen laufend an die Seite.
 /// Seit 10.12.: Das iPhone erkennt weiter selbst (Vorschau beim Reden, Rückfall ohne Netz). Jeder Abschnitt geht zusätzlich
-/// als Aufnahme an hubai (/z/erkennen, großes Modell wie im Auto); dessen Text ersetzt den vom iPhone, sobald er da ist.
+/// als Aufnahme an hubai (/z/erkennen). Das manuelle Diktat prüft die Vollständigkeit vor dem Ersetzen.
 final class Sprache {
     static let shared = Sprache()
     private let motor = AVAudioEngine()
@@ -1577,6 +1623,7 @@ final class Sprache {
         a.taskHint = .dictation
         anfrage = a
         var abschnittFertig = false
+        var diktat = DiktatAbschnitt()
         let l = lauf
         // Neuer Abschnitt: Beim Mithören beginnt die Aufnahme mit ihm neu, damit die Zeiten der Wörter zur Aufnahme passen
         vorlauf = 0; fremdZuvor = 0
@@ -1586,10 +1633,23 @@ final class Sprache {
                 guard let self = self, self.lauf == l, !abschnittFertig, !self.fertigGemeldet, !self.schliesst else { return }
                 // Hubai spricht: nichts melden, nur prüfen, ob er dazwischenredet (dann geht es gleich normal weiter)
                 if let r = r, !self.mithoeren || self.dazwischen(r.bestTranscription) {
-                    self.teilText = self.vorlauf > 0
-                        ? r.bestTranscription.segments.dropFirst(self.vorlauf).map { $0.substring }.joined(separator: " ")
-                        : r.bestTranscription.formattedString
-                    if let nr = self.stoppNr, nr < self.roh.count { self.roh[nr] = self.teilText }
+                    let transkript = r.bestTranscription
+                    if self.pauseBeendet {
+                        self.teilText = self.vorlauf > 0
+                            ? transkript.segments.dropFirst(self.vorlauf).map { $0.substring }.joined(separator: " ")
+                            : transkript.formattedString
+                    } else {
+                        self.teilText = diktat.uebernehmen(transkript.formattedString,
+                            ab: transkript.segments.first?.timestamp ?? 0,
+                            bis: transkript.segments.last.map { $0.timestamp + $0.duration } ?? 0)
+                    }
+                    if let nr = self.stoppNr, nr < self.roh.count {
+                        self.roh[nr] = self.teilText
+                        // Beim Stoppen kann die Serverantwort vor den letzten Wörtern eintreffen.
+                        if !self.pauseBeendet, let t = self.genau[nr], !DiktatAbschnitt.vollstaendig(t, fuer: self.teilText) {
+                            self.genau[nr] = nil
+                        }
+                    }
                     self.text = self.gesamt()
                     let w = Sprache.nurWoerter(self.teilText)
                     if w != self.wortStand { self.wortStand = w; if !w.isEmpty { self.gesprochen = true; self.letzteSprache = Date() } }
@@ -1737,7 +1797,9 @@ final class Sprache {
             let woerterIphone = roh[nr].split(separator: " ").count
             // Nach einem Unterbrechen kann am Anfang der Aufnahme noch Hubais Stimme liegen: Hört hubai viel mehr als das iPhone, bleibt der iPhone-Text
             let echoVerdacht = unterbrochenNr.contains(nr) && woerterHubai > woerterIphone * 2 + 3
-            if !echoVerdacht && (woerterIphone < 8 || woerterHubai * 5 >= woerterIphone * 2) { genau[nr] = t }
+            let passt = pauseBeendet ? (woerterIphone < 8 || woerterHubai * 5 >= woerterIphone * 2)
+                : DiktatAbschnitt.vollstaendig(t, fuer: roh[nr])
+            if !echoVerdacht && passt { genau[nr] = t }
         }
         guard !fertigGemeldet else { return }
         if schliesst {

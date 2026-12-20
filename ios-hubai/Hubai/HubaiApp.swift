@@ -714,6 +714,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
     }
 
     func webView(_ w: WKWebView, didCommit n: WKNavigation!) {
+        Sprache.shared.webSeiteBeenden(controller: self)
         ansichtenSperren()
         deckel.removeFromSuperview()
         deckel.image = nil
@@ -770,6 +771,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         zeigeOffline(e)
     }
     func webViewWebContentProcessDidTerminate(_ w: WKWebView) {
+        Sprache.shared.webSeiteBeenden(controller: self)
         auffrischenBeenden()
         geladen = false
         frei = false
@@ -904,7 +906,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
                 return
             }
             if art == "mic-start" {
-                Sprache.shared.start(controller: self, id: id, aufnahme: aufnahme)
+                Sprache.shared.start(controller: self, id: id, aufnahme: aufnahme, dokument: seite)
             } else {
                 Sprache.shared.webStopp(controller: self, aufnahme: aufnahme, verwerfen: d["verwerfen"] as? Bool == true)
                 antwort(id, [:])
@@ -1018,9 +1020,12 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         default: fehler(id, "unbekannt: " + art)
         }
     }
-    func senden(_ obj: [String: Any]) {
+    func senden(_ obj: [String: Any], dokument: UUID? = nil) {
         guard let data = try? JSONSerialization.data(withJSONObject: obj), let json = String(data: data, encoding: .utf8) else { return }
-        DispatchQueue.main.async { self.web.evaluateJavaScript("window.hubaiNativ && window.hubaiNativ(" + json + ")") }
+        DispatchQueue.main.async {
+            if let dokument, self.seite != dokument { return }
+            self.web.evaluateJavaScript("window.hubaiNativ && window.hubaiNativ(" + json + ")")
+        }
     }
     func antwort(_ id: String?, _ obj: [String: Any]) {
         quittieren(id, obj, ok: true)
@@ -1426,16 +1431,23 @@ final class Sprache {
     private weak var webBesitzer: HubaiController?
     private var webAufnahme: String?
 
-    func start(controller: HubaiController, id: String?, aufnahme: String?) {
+    func start(controller: HubaiController, id: String?, aufnahme: String?, dokument: UUID) {
         weak var c = controller
         // Auch bereits eingereihte Rückmeldungen behalten die Kennung ihres Starts.
         start(melden: { meldung in
             var daten = meldung
             if let aufnahme { daten["aufnahme"] = aufnahme }
-            c?.senden(daten)
+            c?.senden(daten, dokument: dokument)
         }, bereit: { c?.antwort(id, [:]) }, scheitern: { c?.fehler(id, $0) }, pauseBeendet: false)
         webBesitzer = controller
         webAufnahme = aufnahme
+    }
+
+    // Erst bei endgültigem Dokumentwechsel oder Prozessende. Ein abgelehnter
+    // Seitenwechsel lässt das Diktat der weiterhin sichtbaren Seite in Ruhe.
+    func webSeiteBeenden(controller: HubaiController) {
+        guard webBesitzer === controller else { return }
+        abbrechen()
     }
 
     func webStopp(controller: HubaiController, aufnahme: String?, verwerfen: Bool) {
@@ -1465,10 +1477,13 @@ final class Sprache {
         startNr += 1
         let nr = startNr
         SFSpeechRecognizer.requestAuthorization { st in
-            guard st == .authorized else { return DispatchQueue.main.async { if self.startNr == nr { self.ende(fehler: "Spracherkennung ist in den Einstellungen aus (Einstellungen → Hubai)", id: nil) } } }
-            AVAudioSession.sharedInstance().requestRecordPermission { ok in
-                guard ok else { return DispatchQueue.main.async { if self.startNr == nr { self.ende(fehler: "Mikrofon ist in den Einstellungen aus (Einstellungen → Hubai)", id: nil) } } }
-                DispatchQueue.main.async { if self.startNr == nr { self.los(id: nil) } }
+            DispatchQueue.main.async {
+                guard self.startNr == nr else { return }
+                guard st == .authorized else { return self.ende(fehler: "Spracherkennung ist in den Einstellungen aus (Einstellungen → Hubai)", id: nil) }
+                AVAudioSession.sharedInstance().requestRecordPermission { ok in
+                    guard ok else { return DispatchQueue.main.async { if self.startNr == nr { self.ende(fehler: "Mikrofon ist in den Einstellungen aus (Einstellungen → Hubai)", id: nil) } } }
+                    DispatchQueue.main.async { if self.startNr == nr { self.los(id: nil) } }
+                }
             }
         }
     }
@@ -1718,6 +1733,8 @@ final class Sprache {
     private func fertigMelden() {
         guard !fertigGemeldet else { return }
         fertigGemeldet = true
+        webBesitzer = nil
+        webAufnahme = nil
         text = gesamt()
         melden(["art": "mic", "text": text, "fertig": true, "genau": true])
     }
@@ -1763,6 +1780,8 @@ final class Sprache {
         if weckPausiert { weckPausiert = false; Weckwort.shared.weiter() }
     }
     private func ende(fehler: String, id: String?) {
+        webBesitzer = nil
+        webAufnahme = nil
         scheitern(fehler)
         melden(["art": "mic", "text": "", "fertig": true, "fehler": fehler])
     }

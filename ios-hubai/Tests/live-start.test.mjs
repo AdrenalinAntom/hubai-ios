@@ -54,6 +54,44 @@ test('Nur echte aktive Audiodaten lassen die echte Taste pulsieren', () => {
   assert.match(extras,/if ausKugel && mitLive && live.meldung == nil \{ gespraechskarte \}\s+else \{ vollbild \}/);
 });
 
+test('Live speichert den aktuellen Wortlaut getrennt von der begrenzten Vorschau', () => {
+  const absatz = liveQuelle.split('struct LiveAbsatz {')[1]?.split('\n}')[0] ?? '';
+  assert.match(absatz, /original\.append\(teil\)/);
+  assert.match(absatz, /let ende = original\.suffix\(280\)/);
+  assert.match(absatz, /nurEnde = ende\.startIndex != original\.startIndex/);
+  assert.match(absatz, /vorschau = nurEnde \? "… " \+ String\(ende\) : original/);
+  assert.doesNotMatch(absatz, /\.count|trimmingCharacters|original = .*suffix/);
+  for (const [rolle, feld, neu] of [['du', 'frage', 'neuDu'], ['hubai', 'antwort', 'neuHubai']]) {
+    const block = liveQuelle.split('case "' + rolle + '":')[1].split('case "')[0];
+    assert.ok(block.includes('if ' + neu + ' { ' + feld + ' = LiveAbsatz()'));
+    assert.ok(block.includes(feld + '.anhaengen(teil)'));
+    assert.match(block, /textStand \+= 1/);
+  }
+  assert.match(liveQuelle, /frage = LiveAbsatz\(\)\s+antwort = LiveAbsatz\(\)\s+textStand \+= 1/);
+});
+
+test('Zeitversetzte Transkripte im selben Abschnitt ersetzen sich nicht gegenseitig', () => {
+  const block = art => liveQuelle.split('case "' + art + '":')[1].split('case "')[0];
+  assert.doesNotMatch(block('du'), /neuHubai\s*=/);
+  assert.doesNotMatch(block('hubai'), /neuDu\s*=/);
+  for (const art of ['fertig', 'unterbrochen']) {
+    assert.match(block(art), /neuHubai = true/);
+    assert.match(block(art), /neuDu = true/);
+  }
+});
+
+test('Karte und Vollbild bieten einen festen Lesestand und manuelles Aktualisieren im Gespräch', () => {
+  assert.equal(extras.match(/LiveMitschrift\(live: live/g)?.length, 2);
+  const ansicht = extras.split('struct LiveMitschrift: View {')[1]?.split('\n}')[0] ?? '';
+  assert.match(ansicht, /frage: live\.frage\.original, antwort: live\.antwort\.original/);
+  assert.match(ansicht, /stand\.nummer != live\.textStand/);
+  assert.match(ansicht, /Button\(action: lesen\) \{\s+Label\("Volltext"/);
+  assert.match(ansicht, /Button \{ self\.stand = nil \} label: \{\s+Text\("Zurück zu Live"\)/);
+  assert.match(ansicht, /ScrollView \{[\s\S]+Text\(verbatim: frage\)[\s\S]+Text\(verbatim: antwort\)/);
+  assert.match(ansicht, /stand\?\.nummer/);
+  assert.doesNotMatch(ansicht, /\.lineLimit\([0-9]|\.onChange\(|\.sheet\(|\.ende\(|\.stummSchalten\(|\.start\(/);
+});
+
 test('Kugeltipp unterbricht ausschließlich den Ton der noch offenen Antwort', () => {
   const ton = liveQuelle.split('case "ton":')[1].split('case "unterbrochen":')[0];
   assert.match(ton, /guard bereit, let ton, antwortTon != \.ueberspringen else \{ return \}[\s\S]*antwortTon = \.offen[\s\S]*try ton\.spielen/);

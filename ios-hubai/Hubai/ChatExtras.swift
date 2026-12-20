@@ -741,6 +741,79 @@ final class SprachSteuerung: ObservableObject {
     }
 }
 
+// Beim Lesen bleibt die Stelle erhalten, auch wenn Hubai schon weiterspricht.
+private struct LiveMitschrift: View {
+    @ObservedObject var live: LiveSteuerung
+    let hoehe: CGFloat
+    let kompakt: Bool
+    let neuesAussehen: Bool
+    private struct Lesestand {
+        let frage: String
+        let antwort: String
+        let nummer: Int
+    }
+    @State private var stand: Lesestand?
+
+    private func lesen() {
+        stand = Lesestand(frage: live.frage.original, antwort: live.antwort.original, nummer: live.textStand)
+    }
+
+    var body: some View {
+        let frage = stand?.frage ?? live.frage.vorschau
+        let antwort = stand?.antwort ?? live.antwort.vorschau
+        VStack(spacing: 0) {
+            if let stand {
+                HStack {
+                    Button { self.stand = nil } label: {
+                        Text("Zurück zu Live").frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    Spacer(minLength: 4)
+                    if stand.nummer != live.textStand {
+                        Button(action: lesen) {
+                            Image(systemName: "arrow.clockwise").frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Neue Mitschrift anzeigen")
+                    }
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Color.accentColor)
+            } else if live.frage.nurEnde || live.antwort.nurEnde {
+                Button(action: lesen) {
+                    Label("Volltext", systemImage: "text.alignleft")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Aktuelle Mitschrift vollständig lesen")
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !frage.isEmpty {
+                        Text(verbatim: frage).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !antwort.isEmpty {
+                        Text(verbatim: antwort).fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !live.auftraege.isEmpty {
+                        HStack(spacing: 8) {
+                            if !kompakt {
+                                if neuesAussehen { Circle().fill(Color.white).frame(width: 7, height: 7) }
+                                else { ProgressView().tint(.white) }
+                            }
+                            Text("Hubai arbeitet im Hintergrund").font(.caption)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .id(stand?.nummer)
+        }
+        .buttonStyle(.plain)
+        .frame(maxHeight: stand == nil ? min(174, hoehe * 0.24) : hoehe * 0.46)
+    }
+}
+
 struct SprachModus: View {
     @ObservedObject var m: ChatModell
     let stil: ChatStil
@@ -756,8 +829,9 @@ struct SprachModus: View {
 
     private var zustand: KugelZustand { mitLive ? live.zustand : s.zustand }
     private var pegel: Double { mitLive ? live.pegel : s.pegel }
-    private var duText: String { mitLive ? live.duText : s.duText }
-    private var hubaiText: String { mitLive ? (live.meldung ?? live.hubaiText) : s.hubaiText }
+    private var liveTextVorhanden: Bool {
+        !live.frage.vorschau.isEmpty || !live.antwort.vorschau.isEmpty || !live.auftraege.isEmpty
+    }
 
     private var zustandText: String {
         if mitLive {
@@ -793,16 +867,8 @@ struct SprachModus: View {
             ZStack(alignment: .bottom) {
                 Color.black.opacity(0.18).ignoresSafeArea()
                 VStack(spacing: 10) {
-                    if !duText.isEmpty || !hubaiText.isEmpty || !live.auftraege.isEmpty {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 6) {
-                                if !duText.isEmpty { Text(duText).foregroundStyle(.secondary) }
-                                if !hubaiText.isEmpty { Text(hubaiText).fontWeight(.medium) }
-                                if !live.auftraege.isEmpty {
-                                    Text("Hubai arbeitet im Hintergrund").font(.caption)
-                                }
-                            }.frame(maxWidth: .infinity, alignment: .leading)
-                        }.frame(maxHeight: min(174, platz.size.height * 0.24))
+                    if liveTextVorhanden {
+                        LiveMitschrift(live: live, hoehe: platz.size.height, kompakt: true, neuesAussehen: m.neuesAussehen)
                     }
                     HStack(spacing: 8) {
                         Button { live.stummSchalten() } label: {
@@ -835,7 +901,17 @@ struct SprachModus: View {
     }
 
     private var vollbild: some View {
-        ZStack {
+        GeometryReader { platz in
+            vollbildInhalt(hoehe: platz.size.height)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private func vollbildInhalt(hoehe: CGFloat) -> some View {
+        let zeigtLive = mitLive && live.meldung == nil
+        let eng = zeigtLive && hoehe < 680
+        return ZStack {
             RadialGradient(colors: [Color(red: 0.08, green: 0.1, blue: 0.18), Color(red: 0.02, green: 0.03, blue: 0.05)], center: UnitPoint(x: 0.5, y: 0.38), startRadius: 10, endRadius: 520).ignoresSafeArea()
             VStack(spacing: 0) {
                 HStack {
@@ -844,48 +920,50 @@ struct SprachModus: View {
                 }
                 .padding(.horizontal, 24).padding(.top, 14)
                 Spacer()
-                HubaiKugel(groesse: 190, zustand: zustand, pegel: pegel, ruhig: m.neuesAussehen)
+                HubaiKugel(groesse: eng ? 96 : 190, zustand: zustand, pegel: pegel, ruhig: m.neuesAussehen)
                     .onTapGesture { if mitLive { live.kugelTippen() } else { s.kugelTippen() } }
                     .accessibilityLabel("Hubai-Kugel")
                     .accessibilityAddTraits(.isButton)
-                Text(zustandText).font(.footnote.weight(.medium)).foregroundColor(.white.opacity(0.6)).padding(.top, 44).animation(m.neuesAussehen ? nil : .easeOut, value: zustand)
-                VStack(spacing: 14) {
-                    if (!mitLive || live.meldung == nil) && !duText.isEmpty { Text("„\(duText)“").font(.body).foregroundColor(.white.opacity(0.85)).multilineTextAlignment(.center).lineLimit(4) }
-                    if !hubaiText.isEmpty { Text(hubaiText).font(.body.weight(.semibold)).foregroundColor(.white).multilineTextAlignment(.center).lineLimit(6) }
-                    if mitLive && live.meldung != nil {
-                        Button("Erneut versuchen") { live.start() }
-                            .buttonStyle(.borderedProminent)
-                        if live.zugriffFehlt {
-                            if let url = URL(string: UIApplication.openSettingsURLString) {
-                                Link("iPhone-Einstellungen öffnen", destination: url).foregroundColor(.white)
-                            }
-                        } else {
-                            Button("Bisherigen Sprachmodus nutzen") {
-                                mitLive = false
-                                s.start(m)
-                            }.foregroundColor(.white)
-                        }
-                    }
-                    if mitLive && !live.auftraege.isEmpty {
-                        HStack(spacing: 8) {
-                            if m.neuesAussehen { Circle().fill(Color.white).frame(width: 7, height: 7) }
-                            else { ProgressView().tint(.white) }
-                            Text("Hubai arbeitet im Hintergrund").font(.caption).foregroundColor(.white.opacity(0.7))
-                        }
-                    }
+                Text(zustandText).font(.footnote.weight(.medium)).foregroundColor(.white.opacity(0.6)).padding(.top, eng ? 22 : 44).animation(m.neuesAussehen ? nil : .easeOut, value: zustand)
+                if zeigtLive {
+                    LiveMitschrift(live: live, hoehe: hoehe, kompakt: false, neuesAussehen: m.neuesAussehen)
+                        .padding(.horizontal, 24).padding(.vertical, 12)
+                } else {
+                    weitereSprache
                 }
-                .padding(.horizontal, 32).padding(.top, 18)
-                .frame(minHeight: 150, alignment: .top)
                 Spacer()
                 HStack(spacing: 28) {
                     knopf(zustand == .stumm ? "mic.slash.fill" : "mic.fill", hinter: Color.white.opacity(zustand == .stumm ? 0.28 : 0.12), name: "Mikro") { if mitLive { live.stummSchalten() } else { s.stummSchalten() } }
                         .disabled(mitLive && !live.bereit)
                     knopf("xmark", hinter: Color(red: 1, green: 0.27, blue: 0.23), name: "Beenden") { beenden() }
                 }
-                .padding(.bottom, 40)
+                .padding(.bottom, eng ? 16 : 40)
             }
         }
-        .preferredColorScheme(.dark)
+    }
+
+    private var weitereSprache: some View {
+        let hubaiText = mitLive ? (live.meldung ?? "") : s.hubaiText
+        return VStack(spacing: 14) {
+            if !mitLive && !s.duText.isEmpty { Text("„\(s.duText)“").font(.body).foregroundColor(.white.opacity(0.85)).multilineTextAlignment(.center).lineLimit(4) }
+            if !hubaiText.isEmpty { Text(hubaiText).font(.body.weight(.semibold)).foregroundColor(.white).multilineTextAlignment(.center).lineLimit(6) }
+            if mitLive && live.meldung != nil {
+                Button("Erneut versuchen") { live.start() }
+                    .buttonStyle(.borderedProminent)
+                if live.zugriffFehlt {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        Link("iPhone-Einstellungen öffnen", destination: url).foregroundColor(.white)
+                    }
+                } else {
+                    Button("Bisherigen Sprachmodus nutzen") {
+                        mitLive = false
+                        s.start(m)
+                    }.foregroundColor(.white)
+                }
+            }
+        }
+        .padding(.horizontal, 32).padding(.top, 18)
+        .frame(minHeight: 150, alignment: .top)
     }
 
     var body: some View {

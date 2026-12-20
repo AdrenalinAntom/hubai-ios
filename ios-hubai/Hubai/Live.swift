@@ -147,12 +147,27 @@ final class LiveTon {
     }
 }
 
+// Nur der aktuelle Redebeitrag. Die laufende Anzeige arbeitet mit seinem Ende.
+struct LiveAbsatz {
+    private(set) var original = ""
+    private(set) var vorschau = ""
+    private(set) var nurEnde = false
+
+    mutating func anhaengen(_ teil: String) {
+        original.append(teil)
+        let ende = original.suffix(280)
+        nurEnde = ende.startIndex != original.startIndex
+        vorschau = nurEnde ? "… " + String(ende) : original
+    }
+}
+
 @MainActor
 final class LiveSteuerung: ObservableObject {
     @Published var zustand: KugelZustand = .denkt
     @Published var pegel: Double = 0
-    @Published var duText = ""
-    @Published var hubaiText = ""
+    private(set) var frage = LiveAbsatz()
+    private(set) var antwort = LiveAbsatz()
+    @Published private(set) var textStand = 0
     @Published var auftraege: [String: String] = [:]     // id → was Hubai gerade erledigt
     @Published var bereit = false
     @Published var stumm = false
@@ -187,8 +202,9 @@ final class LiveSteuerung: ObservableObject {
         zugriffFehlt = false
         meldung = nil
         chatID = nil
-        duText = ""
-        hubaiText = ""
+        frage = LiveAbsatz()
+        antwort = LiveAbsatz()
+        textStand += 1
         neuDu = true
         neuHubai = true
         // Erst nach der iOS-Freigabe verbinden. Die Zeit für den Dialog zählt nicht zum Netzlimit.
@@ -295,14 +311,18 @@ final class LiveSteuerung: ObservableObject {
             guard bereit else { return }
             antwortTon = .beendet
             ausgabeStoppen()
-            neuHubai = true
+            neuHubai = true; neuDu = true
         case "du":
-            if neuDu { duText = ""; neuDu = false; neuHubai = true }
-            duText += j["text"] as? String ?? ""
+            // Ein- und Ausgabetext können im selben Abschnitt abwechselnd eintreffen.
+            guard let teil = j["text"] as? String, !teil.isEmpty else { return }
+            if neuDu { frage = LiveAbsatz(); neuDu = false }
+            frage.anhaengen(teil)
+            textStand += 1
         case "hubai":
-            if neuHubai { hubaiText = ""; neuHubai = false; neuDu = true }
-            hubaiText += j["text"] as? String ?? ""
-            if hubaiText.count > 300 { hubaiText = "… " + String(hubaiText.suffix(280)) }
+            guard let teil = j["text"] as? String, !teil.isEmpty else { return }
+            if neuHubai { antwort = LiveAbsatz(); neuHubai = false }
+            antwort.anhaengen(teil)
+            textStand += 1
         case "fertig":
             antwortTon = .beendet
             neuHubai = true; neuDu = true

@@ -56,6 +56,7 @@ private struct WidgetRahmen: ViewModifier {
 
     func body(content: Content) -> some View {
         let neu = d.neues_aussehen == true
+        let sperrformat = familie == .accessoryInline || familie == .accessoryCircular || familie == .accessoryRectangular
         Group {
             if !knopf && (d.gesperrt == true || (d.alt == true && d.heute == nil)) {
                 Label(d.gesperrt == true ? "Hubai öffnen" : "Offline",
@@ -66,7 +67,7 @@ private struct WidgetRahmen: ViewModifier {
                 content
                     .privacySensitive(!knopf)
                     .overlay(alignment: .bottomTrailing) {
-                        if !knopf, let stand = d.stand {
+                        if !knopf, !sperrformat, let stand = d.stand {
                             Text(stand, style: .relative)
                                 .font(.caption2).padding(3)
                                 .background(.regularMaterial, in: Capsule())
@@ -75,11 +76,35 @@ private struct WidgetRahmen: ViewModifier {
                     }
             }
         }
-        .environment(\.colorScheme, neu || familie == .accessoryInline || familie == .accessoryCircular || familie == .accessoryRectangular ? schema : .dark)
+        .environment(\.colorScheme, neu || sperrformat ? schema : .dark)
         .containerBackground(for: .widget) {
             if neu { Color(uiColor: .secondarySystemGroupedBackground) }
             else { LinearGradient(colors: [Color(hex: "#161B26"), Color(hex: "#0B0D12")], startPoint: .top, endPoint: .bottom) }
         }
+    }
+}
+
+// Im Sperrformat hat der Datenstand eigenen Platz und wächst nicht mit der abgelaufenen Zeit.
+private struct KompaktStand: View {
+    let stand: Date?
+
+    var body: some View {
+        if let stand {
+            Text(verbatim: "↻" + Zeit.uhr.string(from: stand))
+                .font(.system(size: 9, weight: .medium)).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.8)
+                .frame(width: 30, height: 10)
+                .accessibilityLabel(Text("Stand \(stand, style: .relative)"))
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+private extension WDaten {
+    // Inline bleibt genau eine Textzeile mit dem eigentlichen Inhalt zuerst.
+    func mitStand(_ text: String) -> String {
+        guard let stand else { return text }
+        return text + " · Stand " + Zeit.uhr.string(from: stand)
     }
 }
 
@@ -197,15 +222,20 @@ struct KalenderAnsicht: View {
         Group {
             switch familie {
             case .accessoryInline:
-                if let t = kommende.first { Label(t.uhrzeit + " " + t.titel, systemImage: "calendar") } else { Label("Keine Termine", systemImage: "calendar") }
+                Label(e.d.mitStand(kommende.first.map { $0.uhrzeit + " " + $0.titel } ?? "Keine Termine"), systemImage: "calendar")
             case .accessoryRectangular:
                 VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 3) {
+                        Text(kommende.first.map { Zeit.tagName($0.beginn) + " · " + $0.uhrzeit } ?? "Kalender")
+                            .font(.system(size: 12, weight: .semibold)).opacity(0.8)
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                        Spacer(minLength: 0)
+                        KompaktStand(stand: e.d.stand)
+                    }
                     if let t = kommende.first {
-                        Text(Zeit.tagName(t.beginn) + " · " + t.uhrzeit).font(.system(size: 12, weight: .semibold)).opacity(0.8)
                         Text(t.titel).font(.system(size: 15, weight: .bold)).lineLimit(1)
                         if kommende.count > 1 { Text("dann " + kommende[1].titel).font(.system(size: 12)).opacity(0.7).lineLimit(1) }
                     } else {
-                        Text("Kalender").font(.system(size: 12, weight: .semibold)).opacity(0.8)
                         Text("Keine Termine").font(.system(size: 15, weight: .bold))
                     }
                 }
@@ -346,13 +376,21 @@ struct AufgabenAnsicht: View {
                 ZStack {
                     AccessoryWidgetBackground()
                     VStack(spacing: 0) {
-                        Image(systemName: symbol).font(.system(size: 12, weight: .bold))
-                        Text("\(eintraege.count)").font(.system(size: 20, weight: .bold))
+                        Image(systemName: symbol).font(.system(size: 10, weight: .bold)).frame(height: 11)
+                        Text("\(eintraege.count)").font(.system(size: 14, weight: .bold))
+                            .lineLimit(1).minimumScaleFactor(0.65).frame(height: 16)
+                        KompaktStand(stand: e.d.stand)
                     }
                 }
             case .accessoryRectangular:
                 VStack(alignment: .leading, spacing: 1) {
-                    Label(titel + " · \(eintraege.count)", systemImage: symbol).font(.system(size: 12, weight: .semibold)).opacity(0.85)
+                    HStack(spacing: 3) {
+                        Label(titel + " · \(eintraege.count)", systemImage: symbol)
+                            .font(.system(size: 12, weight: .semibold)).opacity(0.85)
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                        Spacer(minLength: 0)
+                        KompaktStand(stand: e.d.stand)
+                    }
                     ForEach(Array(eintraege.prefix(2).enumerated()), id: \.offset) { _, x in Text(x.1).font(.system(size: 14, weight: .semibold)).lineLimit(1) }
                     if eintraege.isEmpty { Text("Alles erledigt").font(.system(size: 14, weight: .semibold)) }
                 }
@@ -421,23 +459,34 @@ struct ZuhauseAnsicht: View {
                         ZStack {
                             AccessoryWidgetBackground()
                             VStack(spacing: 0) {
-                                Image(systemName: g.symbol).font(.system(size: 13, weight: .bold))
-                                Text(g.art == "climate" ? (g.temperatur.map { String(Int($0.rounded())) + "°" } ?? "–") : (g.an ? "an" : "aus")).font(.system(size: 16, weight: .bold))
+                                Image(systemName: g.symbol).font(.system(size: 10, weight: .bold)).frame(height: 11)
+                                Text(g.art == "climate" ? (g.temperatur.map { String(Int($0.rounded())) + "°" } ?? "–") : (g.an ? "an" : "aus"))
+                                    .font(.system(size: 14, weight: .bold)).lineLimit(1).minimumScaleFactor(0.7).frame(height: 16)
+                                KompaktStand(stand: e.d.stand)
                             }
                         }
                     }
                     .buttonStyle(.plain)
                 } else {
-                    ZStack { AccessoryWidgetBackground(); Image(systemName: "house.fill") }
+                    ZStack {
+                        AccessoryWidgetBackground()
+                        VStack(spacing: 1) {
+                            Image(systemName: "house.fill")
+                            KompaktStand(stand: e.d.stand)
+                        }
+                    }
                 }
             case .accessoryRectangular:
                 VStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(geraete.prefix(3).enumerated()), id: \.offset) { _, g in
+                    if geraete.isEmpty { KompaktStand(stand: e.d.stand) }
+                    ForEach(Array(geraete.prefix(3).enumerated()), id: \.offset) { i, g in
                         HStack(spacing: 4) {
                             Image(systemName: g.symbol).font(.system(size: 11, weight: .bold)).frame(width: 14)
                             Text(g.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                             Spacer(minLength: 0)
                             Text(g.zustandText).font(.system(size: 12)).opacity(0.8)
+                                .lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
+                            if i == 0 { KompaktStand(stand: e.d.stand) }
                         }
                     }
                 }
@@ -598,11 +647,15 @@ struct KontoAnsicht: View {
         Group {
             switch familie {
             case .accessoryInline:
-                Label(e.k.wert == .ausgaben ? "−" + Zeit.betrag(k?.monat_raus) + " im Monat" : Zeit.betrag(k?.stand), systemImage: "eurosign.circle")
+                Label(e.d.mitStand(e.k.wert == .ausgaben ? "−" + Zeit.betrag(k?.monat_raus) + " im Monat" : Zeit.betrag(k?.stand)), systemImage: "eurosign.circle")
                     .privacySensitive()
             case .accessoryRectangular:
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Girokonto").font(.system(size: 12, weight: .semibold)).opacity(0.8)
+                    HStack(spacing: 3) {
+                        Text("Girokonto").font(.system(size: 12, weight: .semibold)).opacity(0.8)
+                        Spacer(minLength: 0)
+                        KompaktStand(stand: e.d.stand)
+                    }
                     Text(e.k.wert == .ausgaben ? "−" + Zeit.betrag(k?.monat_raus) : Zeit.betrag(k?.stand)).font(.system(size: 18, weight: .bold)).privacySensitive()
                     if e.k.wert == .beides { Text("↓ " + Zeit.betrag(k?.monat_raus) + " diesen Monat").font(.system(size: 12)).opacity(0.75).privacySensitive() }
                 }
@@ -777,25 +830,30 @@ struct KurzAnsicht: View {
             case .accessoryCircular:
                 ZStack {
                     AccessoryWidgetBackground()
-                    if w.gross.isEmpty {
-                        Image(systemName: w.symbol).font(.system(size: 24, weight: .semibold))
-                    } else {
-                        VStack(spacing: 0) {
-                            if let info { ProjektIcon(info: info, groesse: 14) }
-                            else { Image(systemName: w.symbol).font(.system(size: 12, weight: .bold)) }
-                            Text(w.gross).font(.system(size: w.gross.count > 3 ? 13 : 18, weight: .bold)).minimumScaleFactor(0.6).lineLimit(1)
+                    VStack(spacing: 0) {
+                        if w.gross.isEmpty {
+                            Image(systemName: w.symbol).font(.system(size: 19, weight: .semibold))
+                        } else {
+                            if let info { ProjektIcon(info: info, groesse: 11) }
+                            else { Image(systemName: w.symbol).font(.system(size: 10, weight: .bold)).frame(height: 11) }
+                            Text(w.gross).font(.system(size: w.gross.count > 3 ? 13 : 14, weight: .bold))
+                                .minimumScaleFactor(0.6).lineLimit(1).frame(height: 16)
                         }
-                        .padding(.horizontal, 3)
+                        KompaktStand(stand: e.d.stand)
                     }
+                    .padding(.horizontal, 3)
                 }
                 .widgetLabel(w.text)
             case .accessoryInline:
-                if let buchstabe = info?.buchstabe { Text(buchstabe + " · " + w.text) }
-                else { Label(w.text, systemImage: w.symbol) }
+                if let buchstabe = info?.buchstabe { Text(e.d.mitStand(buchstabe + " · " + w.text)) }
+                else { Label(e.d.mitStand(w.text), systemImage: w.symbol) }
             case .accessoryRectangular:
                 HStack(spacing: 8) {
-                    if let info { ProjektIcon(info: info, groesse: 24) }
-                    else { Image(systemName: w.symbol).font(.system(size: 20, weight: .bold)).frame(width: 26) }
+                    VStack(spacing: 2) {
+                        if let info { ProjektIcon(info: info, groesse: 24) }
+                        else { Image(systemName: w.symbol).font(.system(size: 20, weight: .bold)).frame(width: 26) }
+                        KompaktStand(stand: e.d.stand)
+                    }
                     VStack(alignment: .leading, spacing: 0) {
                         if !w.gross.isEmpty && e.k.wert != .konto { Text(w.gross).font(.system(size: 18, weight: .bold)) }
                         Text(w.text).font(.system(size: 13, weight: .semibold)).lineLimit(2)

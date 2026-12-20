@@ -2419,6 +2419,12 @@ struct ChatAnsicht: View {
         .accessibilityLabel("Foto oder Datei anhängen")
     }
 
+    // Nach Stopp bleibt hoert bis zum Ergebnis wahr. Ein Tipp auf den
+    // Ladekreis darf den Bearbeitungswunsch nicht in einen Versand ändern.
+    private var aufnahmeSendbar: Bool {
+        mic.hoert && mic.bereit && !mic.prueft && !mic.sendenNachStopp && !offeneAnhaenge && hochladend == 0
+    }
+
     @ViewBuilder private var eingabeAktionen: some View {
         // Dieselbe Gestenfläche bleibt beim Wechsel vom Live-Knopf zum Sendepfeil bestehen.
         if mic.hoert || (leer ? !m.laeuft : umgebung.neu) {
@@ -2434,21 +2440,22 @@ struct ChatAnsicht: View {
         } else if mic.hoert {
             // Antonius 13.12.: wie Claude, aus der Aufnahme wird rechts ein Pfeil zum direkten Abschicken
             Button {
+                guard aufnahmeSendbar else { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                guard mic.hoert, !mic.sendenNachStopp else { return }
                 diktatVergleich = diktatStand
                 mic.sendenNachStopp = true
-                if !mic.prueft { mic.stop() }
+                mic.stop()
             } label: {
                 ZStack {
                     Circle().fill(akzent)
-                    if mic.prueft || mic.sendenNachStopp { ProgressView().tint(.white) }
+                    if !mic.bereit || mic.prueft || mic.sendenNachStopp { ProgressView().tint(.white) }
                     else { Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold)).foregroundColor(.white) }
                 }
                 .frame(width: 34, height: 34)
                 .eingabeTippflaeche(umgebung.neu)
             }
-            .disabled(mic.sendenNachStopp || offeneAnhaenge || hochladend > 0)
+            .disabled(!aufnahmeSendbar)
+            .accessibilityHidden(!mic.bereit || mic.prueft || mic.sendenNachStopp)
             .accessibilityLabel("Aufnahme senden")
             .transition(.scale.combined(with: .opacity))
         } else if leer {
@@ -2479,7 +2486,8 @@ struct ChatAnsicht: View {
 
     // Mikrofon (Antonius 03.12.: „keine Sprachnachricht mehr, wenn ich schon im Chat bin“)
     private var aufnahmeHinweis: String {
-        if mic.prueft { return "Hubai hört genau hin …" }
+        if mic.prueft { return "Diktat wird geprüft" }
+        if !mic.bereit { return "Mikrofon startet …" }
         if umgebung.neu || !mic.halten { return "Pfeil sendet · Stopp zum Bearbeiten" }
         return "Loslassen zum Senden"
     }
@@ -2525,11 +2533,7 @@ struct ChatAnsicht: View {
                 if mic.hoert { return }
                 guard !m.laeuft else { return }
                 druckStartetMic = true
-                // In der alten Ansicht kann schon das Loslassen den Versand auslösen.
-                diktatVergleich = umgebung.neu ? nil : diktatStand
-                fokus = false
-                Vorleser.shared.stopp()
-                mic.start { text, fehler in micFertig(text, fehler: fehler) }
+                diktatStarten()
             }
             .onEnded { wert in
                 guard druck.loslassen() else { return }
@@ -2551,8 +2555,29 @@ struct ChatAnsicht: View {
             druck = MikroDruck()
             if druckStartetMic && umgebung.neu { mic.abbrechen() }
         }
+        // Beim Prüfen die laufende Geste erhalten, auch wenn ein zweiter
+        // Finger den Pfeil gedrückt hat. stop() ignoriert weitere Stopps.
+        .disabled(!mic.hoert && m.laeuft)
+        .accessibilityElement(children: .ignore)
+        .accessibilityHidden(mic.prueft)
         .accessibilityLabel(mic.hoert ? "Aufnahme stoppen" : "Diktieren")
         .accessibilityAddTraits(.isButton)
+        .accessibilityAction {
+            guard !druck.aktiv, !mikroBeruehrt, !mic.prueft, !versand, !verlassen, !wechselt else { return }
+            if mic.hoert { mic.stop() }
+            else if !m.laeuft && !m.sendet {
+                diktatStarten()
+                mic.halten = false
+            }
+        }
+    }
+
+    private func diktatStarten() {
+        // In der alten Ansicht kann schon das Loslassen den Versand auslösen.
+        diktatVergleich = umgebung.neu ? nil : diktatStand
+        fokus = false
+        Vorleser.shared.stopp()
+        mic.start { text, fehler in micFertig(text, fehler: fehler) }
     }
 
     // Den Entwurf und das gelieferte Diktat unverändert verbinden.
@@ -2951,17 +2976,17 @@ final class ChatMikro: ObservableObject {
     @Published var prueft = false   // Mikrofon ist aus, hubai prüft den Text noch (genaue Erkennung)
     var sendenNachStopp = false
     private var aufnahme = UUID()
-    private var bereit = false
+    @Published private(set) var bereit = false
     private var fertig: ((String, String?) -> Void)?
 
     func start(fertig: @escaping (String, String?) -> Void) {
         self.fertig = fertig
         text = ""; pegel = 0; halten = true; sendenNachStopp = false; prueft = false
+        bereit = false
         hoert = true
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         let nummer = UUID()
         aufnahme = nummer
-        bereit = false
         Sprache.shared.start(melden: { [weak self] d in
             Task { @MainActor in
                 guard let self, self.aufnahme == nummer else { return }

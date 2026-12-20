@@ -20,8 +20,35 @@ test('Vorläufige Sprache bleibt in beiden Ansichten außerhalb des Entwurfs',()
   assert.match(mikro,/if hatText \{\s*eingabe = mitDiktat\(text, nach: eingabe\)/);
   assert.doesNotMatch(mikro,/let diktat = text\.trimming|eingabe = ""/);
 });
+test('Stopp bleibt Bearbeiten: weder beim Start noch auf dem Ladekreis einen Versand vormerken',()=>{
+  const aktionen = swift.split('private var eingabeAktionen:')[1].split('private var sendenKnopf:')[0];
+  const bedingung = swift.match(/private var aufnahmeSendbar: Bool \{\s*([^\n]+)/)?.[1];
+  assert.ok(bedingung, 'Gemeinsame Sperre für den Knopf und seine Aktion fehlt');
+  const flags = ['mic.hoert','mic.bereit','mic.prueft','mic.sendenNachStopp','offeneAnhaenge','hochladend == 0'];
+  const teile = bedingung.trim().split(' && ');
+  assert.deepEqual(teile.map(t=>t.replace(/^!/,'')),flags);
+  for(let maske=0;maske<64;maske++){
+    const [hoert,bereit,prueft,sendet,offen,frei] = flags.map((_,i)=>Boolean(maske & (1<<i)));
+    const aktiv = teile.every((t,i)=>t.startsWith('!') !== Boolean(maske & (1<<i)));
+    assert.equal(aktiv,hoert && bereit && !prueft && !sendet && !offen && frei);
+  }
+  assert.match(aktionen,/guard aufnahmeSendbar else \{ return \}[\s\S]*?diktatVergleich = diktatStand\s+mic\.sendenNachStopp = true\s+mic\.stop\(\)/);
+  assert.match(aktionen,/if !mic\.bereit \|\| mic\.prueft \|\| mic\.sendenNachStopp \{ ProgressView[\s\S]*?\.disabled\(!aufnahmeSendbar\)/);
+  assert.match(swift,/@Published private\(set\) var bereit = false[\s\S]*?self\.aufnahme == nummer[\s\S]*?self\.bereit = true/);
+});
+test('Bedienungshilfen starten dasselbe Diktat und stoppen nur zum Bearbeiten',()=>{
+  const aktion = mikro.split('.accessibilityAction {')[1]?.split('private func diktatStarten')[0];
+  assert.ok(aktion);
+  assert.match(aktion,/!druck\.aktiv, !mikroBeruehrt, !mic\.prueft/);
+  assert.match(aktion,/if mic\.hoert \{ mic\.stop\(\) \}[\s\S]*diktatStarten\(\)[\s\S]*mic\.halten = false/);
+  assert.doesNotMatch(aktion,/abschicken|sendenNachStopp\s*=\s*true/);
+  assert.match(mikro,/druckStartetMic = true\s+diktatStarten\(\)/);
+  assert.match(swift,/if mic\.prueft \{ return "Diktat wird geprüft" \}\s*if !mic\.bereit \{ return "Mikrofon startet …" \}/);
+  const knopf = mikro.split('private func diktatStarten')[0];
+  assert.match(knopf,/\.accessibilityHidden\(mic\.prueft\)/);
+  assert.doesNotMatch(knopf,/\.disabled\([^\n]*mic\.prueft/,'Eine laufende Geste beim Prüfbeginn nicht abschalten');
+});
 test('Nur der unveränderte Entwurf darf mit einem erfolgreichen Ergebnis direkt gesendet werden',()=>{
-  assert.match(swift,/guard mic\.hoert, !mic\.sendenNachStopp else \{ return \}\s+diktatVergleich = diktatStand\s+mic\.sendenNachStopp = true/);
   assert.match(mikro,/diktatVergleich = umgebung\.neu \? nil : diktatStand[\s\S]*?mic\.start/);
   assert.match(mikro,/let hatText = !text\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\.isEmpty/);
   assert.match(mikro,/let direkt = mic\.sendenNachStopp[\s\S]*?diktatVergleich = nil\s+mic\.sendenNachStopp = false/);

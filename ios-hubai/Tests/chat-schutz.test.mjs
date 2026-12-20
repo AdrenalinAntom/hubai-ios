@@ -6,6 +6,17 @@ import vm from 'node:vm';
 const lesen = pfad => readFileSync(new URL(pfad, import.meta.url), 'utf8');
 const swift = lesen('../Hubai/Nativ.swift');
 const app = lesen('../Hubai/HubaiApp.swift');
+test('Vorlesen: lange Wörter in einem Durchgang, bei Fehler den aktuellen Abschnitt vollständig lokal lesen', () => {
+  const inhalt = lesen('../Hubai/ChatInhalt.swift');
+  const teilen = inhalt.split('static func saetze(_ t: String)')[1].split('private func holen(')[0];
+  assert.doesNotMatch(teilen, /akt\.count/);
+  assert.match(teilen, /var anzahl = 0[\s\S]*akt\.append\(c\)[\s\S]*anzahl \+= 1[\s\S]*anzahl >= 240[\s\S]*akt = ""[\s\S]*anzahl = 0/);
+  const api = swift.split('static func sprechen(')[1].split('static func dateiURL(')[0];
+  assert.match(api, /h\.statusCode == 200[\s\S]*else \{ return nil \}/);
+  const holen = inhalt.split('private func holen(_ i: Int, stimme: String)')[1].split('private func spielen()')[0];
+  assert.match(holen, /self\.lauf == l[\s\S]*else if i == self\.stelle && self\.spieler == nil && !self\.pausiert \{\s*self\.aufIphone\(\)/);
+  assert.match(inhalt, /let rest = stuecke\.dropFirst\(stelle\)\.joined[\s\S]*iphoneSatz\(rest\)/);
+});
 const modell = swift.slice(swift.indexOf('final class ChatModell:'));
 function methode(name) {
   const block = modell.split('    func ' + name + '(')[1];

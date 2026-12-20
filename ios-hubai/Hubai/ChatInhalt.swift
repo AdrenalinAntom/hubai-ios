@@ -1893,20 +1893,24 @@ final class Vorleser: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, A
         let z = Array(t)
         var roh: [String] = []
         var akt = ""
+        // Swift zählt sonst für jedes Zeichen das gesamte bisherige Wort erneut.
+        var anzahl = 0
         for i in 0..<z.count {
             let c = z[i]
             akt.append(c)
+            anzahl += 1
             let danach: Character = i + 1 < z.count ? z[i + 1] : " "
             let davor: Character = i >= 1 ? z[i - 1] : " "
             let zweiDavor: Character = i >= 2 ? z[i - 2] : " "
             let abkuerzung = c == "." && (davor.isNumber || zweiDavor == " " || zweiDavor == ".")
-            let satzende = (c == "." || c == "!" || c == "?" || c == "…" || c == ":") && (danach == " " || danach == "\n") && akt.count >= 30 && !abkuerzung
-            let zeile = c == "\n" && akt.count >= 12
-            let lang = akt.count >= 240 && (c == " " || c == ",")
+            let satzende = (c == "." || c == "!" || c == "?" || c == "…" || c == ":") && (danach == " " || danach == "\n") && anzahl >= 30 && !abkuerzung
+            let zeile = c == "\n" && anzahl >= 12
+            let lang = anzahl >= 240 && (c == " " || c == ",")
             if satzende || zeile || lang {
                 let s = akt.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !s.isEmpty { roh.append(s) }
                 akt = ""
+                anzahl = 0
             }
         }
         let rest = akt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1930,7 +1934,7 @@ final class Vorleser: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, A
                 if let d = d {
                     self.toene[i] = d
                     if i == self.stelle && self.spieler == nil { self.spielen() }
-                } else if i == self.stelle && self.spieler == nil {
+                } else if i == self.stelle && self.spieler == nil && !self.pausiert {
                     self.aufIphone()   // dieser Satz kam nicht: ab hier liest das iPhone
                 }
             }

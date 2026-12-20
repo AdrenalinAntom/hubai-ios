@@ -219,9 +219,6 @@ final class ChatListe: ObservableObject {
         suchstand = .fertig(Self.eintraege(j))
     }
 
-    func anheften(_ c: ChatEintrag) async { _ = try? await HubaiAPI.post("chat-anheften", ["id": c.id, "an": !c.angeheftet]); await laden(nachAenderung: true) }
-    func umbenennen(_ c: ChatEintrag, _ t: String) async { _ = try? await HubaiAPI.post("chat-umbenennen", ["id": c.id, "titel": t]); await laden(nachAenderung: true) }
-    func loeschen(_ c: ChatEintrag) async { _ = try? await HubaiAPI.post("chat-loeschen", ["id": c.id]); await laden(nachAenderung: true) }
 }
 
 struct ChatSeitenleiste: View {
@@ -229,6 +226,7 @@ struct ChatSeitenleiste: View {
     let neu: Bool
     let aktuell: String
     let laeuftHier: Bool
+    let aendern: @MainActor (ChatAktion, String) async -> Bool
     let waehlen: (String, String) -> Void
     let sprachmodus: () -> Void
     let gehe: ([String: Any]) -> Void
@@ -400,13 +398,23 @@ struct ChatSeitenleiste: View {
         .task { await liste.laden() }
         .task(id: suchlauf) { await liste.trefferLaden(suchlauf) }
         .sheet(item: $titelDetails) { eintrag in titelAnsicht(eintrag) }
-        .alert("Chat umbenennen", isPresented: Binding(get: { umbenennen != nil }, set: { if !$0 { umbenennen = nil } })) {
+        .alert("Chat umbenennen", isPresented: Binding(get: { umbenennen != nil }, set: { if !$0 { umbenennen = nil } }), presenting: umbenennen) { c in
             TextField("Name", text: $neuerName)
-            Button("Sichern") { if let c = umbenennen { let t = neuerName; Task { await liste.umbenennen(c, t) } } }
+            Button("Sichern") {
+                let t = neuerName
+                Task {
+                    if await aendern(.umbenennen(t), c.id) { await liste.laden(nachAenderung: true) }
+                }
+            }
             Button("Abbrechen", role: .cancel) {}
         }
-        .confirmationDialog("Chat löschen?", isPresented: Binding(get: { loeschen != nil }, set: { if !$0 { loeschen = nil } }), titleVisibility: .visible) {
-            Button("Löschen", role: .destructive) { if let c = loeschen { Task { await liste.loeschen(c); if c.id == aktuell { waehlen("neu", "") } } } }
+        .confirmationDialog("Chat löschen?", isPresented: Binding(get: { loeschen != nil }, set: { if !$0 { loeschen = nil } }), titleVisibility: .visible, presenting: loeschen) { c in
+            Button("Löschen", role: .destructive) {
+                Task {
+                    guard !liste.laeuft.contains(c.id) else { return }
+                    if await aendern(.loeschen, c.id), c.id != aktuell { await liste.laden(nachAenderung: true) }
+                }
+            }
         }
     }
 
@@ -490,8 +498,13 @@ struct ChatSeitenleiste: View {
         .contextMenu {
             if neu { titelAnzeigen(c.titel, projekt: info?.name) }
             Button { neuerName = c.titel; umbenennen = c } label: { Label("Umbenennen", systemImage: "pencil") }
-            Button { Task { await liste.anheften(c) } } label: { Label(c.angeheftet ? "Nicht mehr anheften" : "Anheften", systemImage: c.angeheftet ? "pin.slash" : "pin") }
+            Button {
+                Task {
+                    if await aendern(.anheften(!c.angeheftet), c.id) { await liste.laden(nachAenderung: true) }
+                }
+            } label: { Label(c.angeheftet ? "Nicht mehr anheften" : "Anheften", systemImage: c.angeheftet ? "pin.slash" : "pin") }
             Button(role: .destructive) { loeschen = c } label: { Label("Löschen", systemImage: "trash") }
+                .disabled(laeuft)
         }
     }
 }

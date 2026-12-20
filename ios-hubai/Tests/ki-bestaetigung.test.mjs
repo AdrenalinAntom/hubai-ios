@@ -8,7 +8,7 @@ const teil=(von,bis)=>{
   assert.ok(a>=0 && b>a);
   return s.slice(a,b);
 };
-const wahl=teil('func kiSetzen(', 'func umbenennen(');
+const wahl=teil('func kiSetzen(', 'func chatAendern(');
 const senden=teil('func senden(_ text: String','func stoppen()');
 const laden=teil('func laden() async','func senden(_ text: String');
 test('Bestehender Chat zeigt die KI erst nach passender Bestätigung',()=>{

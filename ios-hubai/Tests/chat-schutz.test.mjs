@@ -60,7 +60,71 @@ test('Swift-Vertrag für Chatwechsel während Versand, Abo-Auswahl und Face ID',
     assert.match(code, /generation \+= 1[^\n]*\s*gen = generation/);
   }
   assert.match(methode('freigabe'), /await HubaiAPI.entsperren[^\n]+\s+guard gen == generation, freigaben.contains/);
-  assert.match(methode('loeschen'), /guard gen == generation else \{ return \}\s+wechseln/);
+  assert.match(methode('chatAendern'), /guard stand == menueStand else \{ return false \}[\s\S]*if hier \{ wechseln\("neu"\) \}/);
+});
+
+test('Chatmenü und Seitenleiste behalten das Ziel bis zur Bestätigung und im Task', () => {
+  const seite=lesen('../Hubai/ChatExtras.swift');
+  const code=methode('chatAendern');
+  assert.match(swift,/var menueStand: ChatStand \{ ChatStand\(id: id, generation: generation\) \}/);
+  assert.match(swift,/let stand = m.menueStand[\s\S]*nameZiel = stand; umbenennenAuf = true[\s\S]*loeschZiel = stand; loeschenFrage = true/);
+  assert.match(swift,/presenting: nameZiel\) \{ ziel in[\s\S]*chatAktion\(\.umbenennen\(t\), chat: ziel.id, von: ziel\)/);
+  assert.match(swift,/presenting: loeschZiel\) \{ ziel in[\s\S]*chatAktion\(\.loeschen, chat: ziel.id, von: ziel\)/);
+  assert.match(swift,/chatAktion\(\.anheften\(an\), chat: stand.id, von: stand\)/);
+  assert.match(code,/guard !gesperrt, stand == menueStand[\s\S]*guard !menueAktiv[\s\S]*menueAktiv = true[\s\S]*defer [\s\S]*menueAktiv = false/);
+  assert.match(swift,/if case \.loeschen = aktion[\s\S]*entwurfAktiv[\s\S]*return false/);
+  const info=swift.split('if m.loescht || m.hinweis != nil')[1].split('var body: some View')[0];
+  assert.match(info,/if m.loescht[\s\S]*ProgressView\(\)[\s\S]*Text\("Löschen läuft …"\)[\s\S]*Text\(h\)/);
+  assert.match(info,/RoundedRectangle\(cornerRadius: 18[\s\S]*padding\(\.horizontal, 12\)[\s\S]*allowsHitTesting\(false\)/);
+  assert.doesNotMatch(info,/Capsule\(|lineLimit\(/);
+  assert.match(seite,/guard !liste.laeuft.contains\(c.id\)[\s\S]*await aendern\(\.loeschen, c.id\)/);
+  assert.doesNotMatch(seite,/HubaiAPI.post\("chat-(loeschen|umbenennen|anheften)"|await liste.loeschen/);
+  assert.match(seite,/await aendern\(\.anheften\(!c.angeheftet\), c.id\)/);
+  assert.match(seite,/await aendern\(\.umbenennen\(t\), c.id\)/);
+});
+
+test('Kein Wechsel oder Erfolg bei Fehler, widersprüchlicher oder verspäteter Bestätigung',()=>{
+  const code=methode('chatAendern');
+  assert.doesNotMatch(code,/try\?|\"id\": id|Task\s*\{/);
+  for(const name of ['umbenennen','anheften','loeschen'])
+    assert.ok(code.includes('try await HubaiAPI.post("chat-'+name+'", ["id": chat'));
+  assert.match(code,/guard stand == menueStand else \{ return false \}\s+guard .*j\["ok"\].*j\["fehler"\] == nil[\s\S]*j\["titel"\] as\? String[\s\S]*j\["angeheftet"\][\s\S]*angeheftet = an[\s\S]*wechseln\("neu"\)/);
+  assert.match(code,/catch \{\s*guard stand == menueStand else \{ return false \}[\s\S]*melden\(/);
+  assert.equal(code.match(/wechseln\("neu"\)/g).length,1);
+});
+
+test('Synthetische Chataktionen mit A → B → A, verzögerter Antwort und abgelehntem Löschen',()=>{
+  const probe=(art,ziel='A')=>{
+    const m={id:'A',gen:0,an:false,titel:'Alt',aufrufe:0};
+    const aktuell=()=>m.gen===0&&m.id==='A';
+    const start=()=>{
+      if (!aktuell()||m.aktiv||art==='löschen'&&(m.lauf||m.text)) return;
+      m.aktiv=true; m.aufrufe++;
+      return j=>{
+        m.aktiv=false;
+        if(!aktuell()||j?.ok!==true||'fehler' in j||ziel!==m.id)return;
+        if(art==='löschen')m.id='neu';
+        if(art==='anheften'&&j.angeheftet===true)m.an=true;
+        if(art==='umbenennen'&&j.titel?.trim())m.titel=j.titel;
+      };
+    };
+    return {m,start};
+  };
+  const ok={ok:true,angeheftet:true,titel:'Neu'};
+  for(const art of ['löschen','anheften','umbenennen']){
+    for(const id of ['A','B']){
+      const {m,start}=probe(art);m.gen++;m.id=id;start();assert.equal(m.aufrufe,0);
+      const p=probe(art),antwort=p.start();p.start();assert.equal(p.m.aufrufe,1);
+      p.m.gen++;p.m.id=id;antwort(ok);assert.deepEqual([p.m.id,p.m.an,p.m.titel],[id,false,'Alt']);
+    }
+    for (const j of [null,{}, {ok:1}, {ok:false}, {ok:true,fehler:'offline'}]){
+      const {m,start}=probe(art);start()(j);assert.deepEqual([m.id,m.an,m.titel],['A',false,'Alt']);
+    }
+    const fremd=probe(art,'B');fremd.start()(ok);assert.equal(fremd.m.id,'A');
+    const {m,start}=probe(art); start()(ok);
+    assert.deepEqual([m.id,m.an,m.titel],[art==='löschen'?'neu':'A',art==='anheften',art==='umbenennen'?'Neu':'Alt']);
+  }
+  for(const k of ['text','lauf']){const {m,start}=probe('löschen');m[k]=true;start();assert.equal(m.aufrufe,0)}
 });
 
 test('Drei Hauptprojekte, fünf Bereiche und ein fehlendes Elternprojekt wie in der Webansicht', () => {

@@ -29,7 +29,7 @@ test('Chatname nur einmal im neuen Kopf, ursprüngliche Schreibweise und Projekt
   assert.ok(kopf.includes('return "\\(kopfName)\\nProjekt: \\(projekt)"'));
   assert.match(auswahl, /projekt != name[\s\S]*Text\(projekt\)[\s\S]*Text\(kiName\).*layoutPriority\(1\)/);
   assert.match(auswahl, /accessibilityAddTraits\(\.isHeader\)/);
-  const details = kopf.slice(kopf.indexOf('if !m.istNeu {'), kopf.indexOf('Button { neuerName'));
+  const details = kopf.slice(kopf.indexOf('if !m.istNeu {')).split(/Button\s*\{\s*guard menuePasst\(stand\)/)[0];
   assert.match(details, /if umgebung\.neu \{\s*Button \{\s*guard chatID == m\.id, !m\.istNeu else \{ return \}\s*auswahlText = AuswahlTextEintrag\(text: kopfDetails\)/);
   assert.doesNotMatch(details, /senden|wechseln|eingabe|fokus|umbenennen/);
   assert.ok(kopf.includes('m.projekt?.name ?? (umgebung.neu || m.istNeu || m.titel.isEmpty ? "Hubai" : m.titel)'));

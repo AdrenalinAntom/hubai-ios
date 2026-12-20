@@ -71,7 +71,7 @@ test('Änderung und Leeren entwerten alte Antworten, identische Eingaben starten
 });
 
 test('Vor und nach der Netzantwort zählen Suchlauf und Abbruch, auch bei leerem Ergebnis',()=>{
-  const abruf=modell.slice(modell.indexOf('func trefferLaden'),modell.indexOf('func anheften'));
+  const abruf=modell.split('func trefferLaden')[1].split(/\r?\n    \}/)[0];
   const [vor,nach]=abruf.split('await HubaiAPI.post("chats", ["suche":');
   assert.match(vor,/count >= 2[\s\S]*Task\.sleep\(nanoseconds: 300_000_000\)[\s\S]*!Task\.isCancelled, id == suchlauf/);
   assert.match(nach,/guard !Task\.isCancelled, id == suchlauf else \{ return \}/);

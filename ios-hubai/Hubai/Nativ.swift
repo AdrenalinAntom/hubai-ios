@@ -636,6 +636,17 @@ struct ChatFreigabe: Identifiable, Equatable {
     /// "entsperren" = Ja mit Face ID, "iphone" = von einem anderen Gerät gefragt, sonst leer
     var braucht: String = ""
 }
+struct ChatStand: Equatable {
+    let id: String
+    let generation: Int
+}
+
+enum ChatAktion {
+    case umbenennen(String)
+    case anheften(Bool)
+    case loeschen
+}
+
 
 @MainActor
 final class ChatModell: ObservableObject {
@@ -672,6 +683,9 @@ final class ChatModell: ObservableObject {
     private var abfrage: Task<Void, Never>?
     private(set) var gesperrt = false
     private var generation = 0
+    var menueStand: ChatStand { ChatStand(id: id, generation: generation) }
+    private var menueAktiv = false
+    @Published private(set) var loescht = false
     // Ein Wechsel A → B → A ist für einen ausstehenden Download ebenfalls ein Wechsel.
     var dateiStand: Int? { gesperrt ? nil : generation }
     private var abruf = 0
@@ -889,26 +903,62 @@ final class ChatModell: ObservableObject {
             melden("KI-Wechsel unbestätigt. Bitte die KI erneut auswählen.")
         }
     }
-    func umbenennen(_ t: String) async {
-        let gen = generation
-        guard !gesperrt, !istNeu, !t.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        if let j = try? await HubaiAPI.post("chat-umbenennen", ["id": id, "titel": t]), gen == generation, let neu = j["titel"] as? String { titel = neu }
+    // Kopfmenü und Seitenleiste verwenden dieselbe Bestätigung. Auch nach
+    // A → B → A gehört ein alter Dialog nicht zum neu geöffneten Chat.
+    func chatAendern(_ aktion: ChatAktion, chat: String, von stand: ChatStand) async -> Bool {
+        guard !gesperrt, stand == menueStand, chat != "neu",
+              !chat.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        guard !menueAktiv else { melden("Eine Änderung läuft noch."); return false }
+        let hier = chat == id
+        if hier, case .loeschen = aktion {
+            guard geladen, !laeuft, !sendet, !kiWechselt, !laedtHoch, entwurf.isEmpty else {
+                melden("Bitte warte, bis der Chat bereit ist.")
+                return false
+            }
+        }
+        menueAktiv = true
+        defer { menueAktiv = false; if loescht { loescht = false } }
+        do {
+            let j: [String: Any]
+            switch aktion {
+            case .umbenennen(let name):
+                guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    melden("Bitte gib einen Namen ein.")
+                    return false
+                }
+                j = try await HubaiAPI.post("chat-umbenennen", ["id": chat, "titel": name])
+            case .anheften(let an):
+                j = try await HubaiAPI.post("chat-anheften", ["id": chat, "an": an])
+            case .loeschen:
+                loescht = true
+                j = try await HubaiAPI.post("chat-loeschen", ["id": chat])
+            }
+            guard stand == menueStand else { return false }
+            guard stimmt(j["ok"], true), j["fehler"] == nil else { throw URLError(.badServerResponse) }
+            switch aktion {
+            case .umbenennen:
+                guard let neu = j["titel"] as? String, !neu.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw URLError(.badServerResponse)
+                }
+                if hier { abruf += 1; titel = neu }
+            case .anheften(let an):
+                guard stimmt(j["angeheftet"], an) else { throw URLError(.badServerResponse) }
+                if hier { abruf += 1; angeheftet = an }
+                melden(an ? "Angeheftet" : "Nicht mehr angeheftet")
+            case .loeschen:
+                if hier { wechseln("neu") }
+            }
+            return true
+        } catch {
+            guard stand == menueStand else { return false }
+            melden("Änderung unbestätigt. Bitte prüfe die Chatliste.")
+            return false
+        }
     }
-    func anheften() async {
-        let gen = generation
-        guard !gesperrt, !istNeu else { return }
-        let an = !angeheftet
-        angeheftet = an
-        _ = try? await HubaiAPI.post("chat-anheften", ["id": id, "an": an])
-        guard gen == generation else { return }
-        melden(an ? "Angeheftet" : "Nicht mehr angeheftet")
-    }
-    func loeschen() async {
-        let gen = generation
-        guard !gesperrt, !istNeu else { return }
-        _ = try? await HubaiAPI.post("chat-loeschen", ["id": id])
-        guard gen == generation else { return }
-        wechseln("neu")
+
+    private func stimmt(_ wert: Any?, _ soll: Bool) -> Bool {
+        guard let n = wert as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return false }
+        return n.boolValue == soll
     }
 
     func freigabe(_ f: ChatFreigabe, ja: Bool) async {
@@ -1300,6 +1350,8 @@ struct ChatAnsicht: View {
     @State private var umbenennenAuf = false
     @State private var neuerName = ""
     @State private var loeschenFrage = false
+    @State private var nameZiel: ChatStand?
+    @State private var loeschZiel: ChatStand?
     @ObservedObject private var bewertungen = ChatBewertungen.gemeinsam
     @State private var gestartet = false
     @State private var wechselZiel: HubaiReiter?
@@ -1332,7 +1384,10 @@ struct ChatAnsicht: View {
                 Color.black.opacity(0.45).ignoresSafeArea()
                     .onTapGesture { withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = false } }
                     .transition(.opacity)
-                ChatSeitenleiste(stil: stil, neu: umgebung.neu, aktuell: m.id, laeuftHier: m.laeuft, waehlen: { id, titel in
+                let stand = m.menueStand
+                ChatSeitenleiste(stil: stil, neu: umgebung.neu, aktuell: m.id, laeuftHier: m.laeuft, aendern: { aktion, chat in
+                    await chatAktion(aktion, chat: chat, von: stand, liste: true)
+                }, waehlen: { id, titel in
                     withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = false }
                     m.wechseln(id, titel: titel)
                 }, sprachmodus: {
@@ -1344,18 +1399,31 @@ struct ChatAnsicht: View {
                 .transition(.move(edge: .leading))
                 .gesture(DragGesture(minimumDistance: 16).onEnded { v in if v.translation.width < -60 { withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = false } } })
             }
-            if let h = m.hinweis {
-                Text(h).font(.subheadline.weight(.semibold)).foregroundColor(stil.text)
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(Capsule().fill(stil.fl).shadow(color: .black.opacity(0.25), radius: 12, y: 4))
-                    .frame(maxWidth: .infinity).padding(.top, 58)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+            if m.loescht || m.hinweis != nil {
+                HStack(spacing: 8) {
+                    if m.loescht {
+                        ProgressView().tint(stil.text)
+                        Text("Löschen läuft …")
+                    } else if let h = m.hinweis {
+                        Text(h)
+                    }
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(stil.text)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(stil.fl).shadow(color: .black.opacity(0.25), radius: 12, y: 4))
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity).padding(.top, 58)
+                .allowsHitTesting(false)
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
     }
 
     var body: some View {
         chatInhalt
+        .disabled(m.loescht)
         .onChange(of: auswahl) { neu in
             guard !neu.isEmpty else { return }
             let liste = neu
@@ -1422,13 +1490,18 @@ struct ChatAnsicht: View {
         .sheet(item: $schrittAuswahl) { auswahl in
             ArbeitsschritteBlatt(modell: m, auswahl: auswahl)
         }
-        .alert("Chat umbenennen", isPresented: $umbenennenAuf) {
+        .alert("Chat umbenennen", isPresented: $umbenennenAuf, presenting: nameZiel) { ziel in
             TextField("Name", text: $neuerName)
-            Button("Sichern") { let t = neuerName; Task { await m.umbenennen(t) } }
+            Button("Sichern") {
+                let t = neuerName
+                Task { await chatAktion(.umbenennen(t), chat: ziel.id, von: ziel) }
+            }
             Button("Abbrechen", role: .cancel) {}
         }
-        .confirmationDialog("Chat löschen?", isPresented: $loeschenFrage, titleVisibility: .visible) {
-            Button("Löschen", role: .destructive) { Task { await m.loeschen() } }
+        .confirmationDialog("Chat löschen?", isPresented: $loeschenFrage, titleVisibility: .visible, presenting: loeschZiel) { ziel in
+            Button("Löschen", role: .destructive) {
+                Task { await chatAktion(.loeschen, chat: ziel.id, von: ziel) }
+            }
         }
         .onAppear {
             m.start()
@@ -1450,7 +1523,7 @@ struct ChatAnsicht: View {
         .onChange(of: vollbild?.id) { id in
             if umgebung.neu && id != nil { fokus = false }
         }
-        .interactiveDismissDisabled(umgebung.neu && (entwurfAktiv || versand))
+        .interactiveDismissDisabled(m.loescht || (umgebung.neu && (entwurfAktiv || versand)))
         .onDisappear {
             fokusFolge &+= 1
             sprungFolge &+= 1
@@ -1515,8 +1588,29 @@ struct ChatAnsicht: View {
         return Self.kiNamen.first { $0.0 == m.ki }?.1 ?? "Automatisch"
     }
 
+    private func menuePasst(_ stand: ChatStand, liste: Bool = false) -> Bool {
+        !m.gesperrt && stand == m.menueStand && !wechselt && wechselZiel == nil &&
+        !verlassen && seitenleiste == liste
+    }
+
+    @discardableResult
+    private func chatAktion(_ aktion: ChatAktion, chat: String, von stand: ChatStand, liste: Bool = false) async -> Bool {
+        guard menuePasst(stand, liste: liste), liste || chat == stand.id else { return false }
+        if case .loeschen = aktion, chat == stand.id,
+           entwurfAktiv || versand || sprachmodus || fotosAuf || dateienAuf || kameraAuf ||
+           !auswahl.isEmpty || druck.aktiv || mikroBeruehrt || vorschlagSendet {
+            m.melden("Bitte schließe zuerst deine Eingabe ab.")
+            return false
+        }
+        let ok = await m.chatAendern(aktion, chat: chat, von: stand)
+        if ok, liste, case .loeschen = aktion, chat == stand.id { seitenleiste = false }
+        return ok
+    }
+
     private var kopf: some View {
         let chatID = m.id
+        let stand = m.menueStand
+        let an = !m.angeheftet
         let chats = rundKnopf(umgebung.neu ? "bubble.left.and.bubble.right" : "line.3.horizontal", "Alle Chats") { fokus = false; withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = true } }
             .disabled(wechselGesperrt)
         let neu = rundKnopf("square.and.pencil", "Neuer Chat") { Vorleser.shared.stopp(); withAnimation(.easeOut(duration: 0.2)) { m.wechseln("neu") }; fokus = true }
@@ -1524,7 +1618,7 @@ struct ChatAnsicht: View {
         let menue = Menu {
             Section("KI") {
                 ForEach(Self.kiNamen, id: \.0) { k in
-                    Button { Task { await m.kiSetzen(k.0) } } label: { Label(k.1, systemImage: m.geladen && !m.kiWechselt && !m.kiUnklar && m.ki == k.0 ? "checkmark" : k.2) }
+                    Button { Task { guard menuePasst(stand) else { return }; await m.kiSetzen(k.0) } } label: { Label(k.1, systemImage: m.geladen && !m.kiWechselt && !m.kiUnklar && m.ki == k.0 ? "checkmark" : k.2) }
                         .disabled(!m.geladen || m.kiWechselt || m.sendet)
                 }
             }
@@ -1536,10 +1630,21 @@ struct ChatAnsicht: View {
                             auswahlText = AuswahlTextEintrag(text: kopfDetails)
                         } label: { Label("Chatname und Projekt anzeigen", systemImage: "info.circle") }
                     }
-                    Button { neuerName = m.titel; umbenennenAuf = true } label: { Label("Umbenennen", systemImage: "pencil") }
-                    Button { Task { await m.anheften() } } label: { Label(m.angeheftet ? "Nicht mehr anheften" : "Anheften", systemImage: m.angeheftet ? "pin.slash" : "pin") }
-                    Button { umgebung.teilenText(m.alsText) } label: { Label("Chat teilen", systemImage: "square.and.arrow.up") }
-                    Button(role: .destructive) { loeschenFrage = true } label: { Label("Löschen", systemImage: "trash") }
+                    Button {
+                        guard menuePasst(stand) else { return }
+                        neuerName = m.titel; nameZiel = stand; umbenennenAuf = true
+                    } label: { Label("Umbenennen", systemImage: "pencil") }
+                    Button { Task { await chatAktion(.anheften(an), chat: stand.id, von: stand) } } label: {
+                        Label(an ? "Anheften" : "Nicht mehr anheften", systemImage: an ? "pin" : "pin.slash")
+                    }
+                    Button {
+                        guard menuePasst(stand) else { return }
+                        umgebung.teilenText(m.alsText)
+                    } label: { Label("Chat teilen", systemImage: "square.and.arrow.up") }
+                    Button(role: .destructive) {
+                        guard menuePasst(stand) else { return }
+                        loeschZiel = stand; loeschenFrage = true
+                    } label: { Label("Löschen", systemImage: "trash") }
                 }
             }
         } label: {

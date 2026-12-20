@@ -1018,15 +1018,57 @@ enum DateiHelfer {
 
 // MARK: Datei-Karte (C5)
 
+// Nur eine Momentaufnahme der Beschriftung. Lokale Dateipfade gehören nicht ins Blatt.
+struct DateiDetails: Identifiable {
+    let id = UUID()
+    let name: String
+    let ordner: String
+}
+
+struct DateiDetailsBlatt: View {
+    let details: DateiDetails
+    @Environment(\.dismiss) private var schliessen
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Dateiname").font(.caption).foregroundStyle(.secondary)
+                    Text(verbatim: details.name).font(.headline)
+                    if !details.ordner.isEmpty {
+                        Label("Ordner", systemImage: "folder").font(.caption).foregroundStyle(.secondary)
+                            .padding(.top, 12)
+                        Text(verbatim: details.ordner)
+                    }
+                }
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+            }
+            .navigationTitle("Dateidetails")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Fertig") { schliessen() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
 struct DateiKarte: View {
     let pfad: String
     let stil: ChatStil
     let aktionen: ChatAktionen
     @State private var info = ""
+    @State private var details: DateiDetails?
 
     var body: some View {
         let u = HubaiAPI.dateiURL(pfad)
         let sf = DateiHelfer.symbol(pfad)
+        let ordner = (pfad as NSString).deletingLastPathComponent
         let name = ((pfad as NSString).lastPathComponent as NSString).deletingPathExtension
         Button { aktionen.oeffnen(u) } label: {
             HStack(spacing: 12) {
@@ -1037,6 +1079,11 @@ struct DateiKarte: View {
                 .frame(width: 42, height: 48)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(name).font(.subheadline.weight(.semibold)).foregroundColor(stil.text).lineLimit(2).multilineTextAlignment(.leading)
+                        .truncationMode(stil.neu ? .middle : .tail)
+                    if stil.neu, !ordner.isEmpty {
+                        Text(verbatim: ordner).font(.caption).foregroundColor(stil.leise)
+                            .lineLimit(1).truncationMode(.middle)
+                    }
                     Text(info.isEmpty ? (pfad as NSString).pathExtension.uppercased() : info).font(.caption).foregroundColor(stil.leise)
                 }
                 Spacer(minLength: 4)
@@ -1048,6 +1095,11 @@ struct DateiKarte: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
+            if stil.neu {
+                Button {
+                    details = DateiDetails(name: (pfad as NSString).lastPathComponent, ordner: ordner)
+                } label: { Label("Dateidetails", systemImage: "info.circle") }
+            }
             Button { aktionen.oeffnen(u) } label: { Label("Öffnen", systemImage: "eye") }
             Button { aktionen.teilen(u, (pfad as NSString).lastPathComponent) } label: { Label("Teilen …", systemImage: "square.and.arrow.up") }
             Button { UIPasteboard.general.url = u; aktionen.melden("Link kopiert") } label: { Label("Link kopieren", systemImage: "link") }
@@ -1055,6 +1107,7 @@ struct DateiKarte: View {
             Button { aktionen.gehe(["b": "dateien", "ordner": (pfad as NSString).deletingLastPathComponent]) } label: { Label("Im Ordner zeigen", systemImage: "folder") }
             Button { aktionen.fragen(pfad) } label: { Label("Hubai dazu fragen", systemImage: "bubble.left") }
         }
+        .sheet(item: $details) { DateiDetailsBlatt(details: $0) }
         .task { info = await DateiHelfer.info(pfad) }
     }
 }

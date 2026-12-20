@@ -1161,6 +1161,7 @@ struct ChatAnsicht: View {
     @State private var kameraAuf = false
     @State private var platzFuerKamera = false
     @State private var anhangEntwuerfe: [AnhangEntwurf] = []
+    @State private var dateiDetails: DateiDetails?
     private var anhaenge: [String] { anhangEntwuerfe.compactMap(\.pfad) }
     private var offeneAnhaenge: Bool { anhangEntwuerfe.contains { $0.pfad == nil } }
     @State private var verlassen = false
@@ -1308,6 +1309,7 @@ struct ChatAnsicht: View {
         }
         .fullScreenCover(isPresented: $sprachmodus) { SprachModus(m: m, stil: stil, schliessen: { sprachmodus = false }) }
         .sheet(item: $auswahlText) { e in TextAuswahl(text: e.text, schliessen: { auswahlText = nil }) }
+        .sheet(item: $dateiDetails) { DateiDetailsBlatt(details: $0) }
         .sheet(item: $schrittAuswahl) { auswahl in
             ArbeitsschritteBlatt(modell: m, auswahl: auswahl)
         }
@@ -2662,7 +2664,8 @@ struct ChatAnsicht: View {
     @ViewBuilder private func anhangKachel(_ teil: AnhangEntwurf, _ hoehe: CGFloat, _ abstand: CGFloat) -> some View {
         if let p = teil.pfad {
             let name = (p as NSString).lastPathComponent
-            anhangPaar(name, "öffnen", hoehe, abstand, oeffnen: {
+            let ordner = (p as NSString).deletingLastPathComponent
+            anhangPaar(name, "öffnen", hoehe, abstand, ordner: ordner, oeffnen: {
                 guard anhangEntwuerfe.contains(where: { $0.id == teil.id && $0.pfad == p }) else { return }
                 let bilder = anhaenge.filter(ChatParser.istBild)
                 if let i = bilder.firstIndex(of: p) {
@@ -2677,9 +2680,14 @@ struct ChatAnsicht: View {
                     let sf = DateiHelfer.symbol(p)
                     ViewThatFits(in: .vertical) {
                         VStack(spacing: 2) {
-                            Image(systemName: sf.0).foregroundColor(sf.1)
+                            if ordner.isEmpty { Image(systemName: sf.0).foregroundColor(sf.1) }
                             Text(name).font(.caption2).lineLimit(1).truncationMode(.middle)
+                            if !ordner.isEmpty {
+                                Text(verbatim: ordner).font(.caption2).foregroundColor(stil.leise)
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
                         }
+                        .padding(.horizontal, 2)
                         Image(systemName: sf.0).font(.system(size: 24)).foregroundColor(sf.1)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity).background(stil.fl2)
@@ -2690,7 +2698,7 @@ struct ChatAnsicht: View {
             let name = teil.datei?.lastPathComponent ?? "Medium \(nummer)"
             let aktion = teil.fehler != nil ? "erneut hochladen" :
                 (teil.bild == nil ? "wird geladen" : "wird hochgeladen, vergrößern")
-            anhangPaar(name, aktion, hoehe, abstand, oeffnen: {
+            anhangPaar(name, aktion, hoehe, abstand, mitDetails: teil.datei != nil, oeffnen: {
                 guard let i = anhangEntwuerfe.firstIndex(where: { $0.id == teil.id && $0.pfad == nil }),
                       anhangEntwuerfe[i].fehler == teil.fehler else { return }
                 if teil.fehler != nil {
@@ -2724,21 +2732,30 @@ struct ChatAnsicht: View {
     }
 
     private func anhangPaar<Inhalt: View>(_ name: String, _ aktion: String, _ hoehe: CGFloat, _ abstand: CGFloat,
+                                          ordner: String = "", mitDetails: Bool = true,
                                           oeffnen: @escaping () -> Void, entfernen: @escaping () -> Void,
                                           @ViewBuilder inhalt: () -> Inhalt) -> some View {
-        HStack(spacing: abstand) {
+        let bezeichnung = ordner.isEmpty ? name : "\(name), Ordner \(ordner)"
+        return HStack(spacing: abstand) {
             Button(action: oeffnen) {
                 inhalt().frame(width: 64, height: hoehe)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel("\(name), \(aktion)")
+            .accessibilityLabel("\(bezeichnung), \(aktion)")
+            .contextMenu {
+                if mitDetails {
+                    Button {
+                        dateiDetails = DateiDetails(name: name, ordner: ordner)
+                    } label: { Label("Dateidetails", systemImage: "info.circle") }
+                }
+            }
             Button(role: .destructive, action: entfernen) {
                 Image(systemName: "xmark.circle.fill").font(.system(size: 22)).foregroundColor(stil.leise)
                     .frame(width: 48, height: hoehe)
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel("\(name) entfernen")
+            .accessibilityLabel("\(bezeichnung) entfernen")
         }
         .buttonStyle(.plain)
         .background(RoundedRectangle(cornerRadius: 12).fill(stil.fl2))

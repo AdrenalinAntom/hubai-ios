@@ -5,6 +5,37 @@ import { readFileSync } from 'node:fs';
 const swift = readFileSync(new URL('../Hubai/Nativ.swift', import.meta.url), 'utf8');
 const neu = swift.slice(swift.indexOf('private var anhangStreifen:'), swift.indexOf('private var alterAnhangStreifen:'));
 const zahl = muster => Number(neu.match(muster)?.[1]);
+const inhalt = readFileSync(new URL('../Hubai/ChatInhalt.swift', import.meta.url), 'utf8');
+const karte = inhalt.slice(inhalt.indexOf('struct DateiKarte:'), inhalt.indexOf('// MARK: Link-Vorschau'));
+
+test('Gleichnamige Dokumente im Verlauf zeigen den Ordner und behalten die direkten Aktionen', () => {
+  assert.match(karte, /let ordner = \(pfad as NSString\)\.deletingLastPathComponent/);
+  assert.match(karte, /if stil\.neu, !ordner\.isEmpty \{\s*Text\(verbatim: ordner\)/);
+  assert.match(karte, /truncationMode\(stil\.neu \? \.middle : \.tail\)/);
+  assert.match(karte, /Button \{ aktionen\.oeffnen\(u\) \} label:/);
+  assert.match(karte, /aktionen\.teilen\(u,/);
+  assert.match(karte, /\.contextMenu \{[\s\S]*DateiDetails\(name: \(pfad as NSString\)\.lastPathComponent, ordner: ordner\)/);
+  assert.match(karte, /\.sheet\(item: \$details\)/);
+});
+
+test('Entwurf unterscheidet Ablageordner, lokale Dateien geben nur den Namen preis', () => {
+  assert.match(neu, /let ordner = \(p as NSString\)\.deletingLastPathComponent/);
+  assert.match(neu, /Text\(verbatim: ordner\)/);
+  assert.match(neu, /anhangPaar\(name, "öffnen", hoehe, abstand, ordner: ordner/);
+  assert.match(neu, /teil\.datei\?\.lastPathComponent/);
+  assert.doesNotMatch(neu, /teil\.datei\?\.(path|absoluteString|deletingLastPathComponent)/);
+  assert.match(neu, /\.contextMenu \{[\s\S]*dateiDetails = DateiDetails\(name: name, ordner: ordner\)/);
+  assert.match(neu, /accessibilityLabel\("\\\(bezeichnung\), \\\(aktion\)"\)/);
+  assert.match(neu, /accessibilityLabel\("\\\(bezeichnung\) entfernen"\)/);
+  assert.match(swift, /\.sheet\(item: \$dateiDetails\)/);
+});
+
+test('Details sind rein lokal, ungekürzt und auch bei großer Schrift scrollbar', () => {
+  const blatt = inhalt.slice(inhalt.indexOf('struct DateiDetailsBlatt:'), inhalt.indexOf('struct DateiKarte:'));
+  assert.match(blatt, /ScrollView[\s\S]*Text\(verbatim: details\.name\)[\s\S]*Text\(verbatim: details\.ordner\)/);
+  assert.match(blatt, /Button\("Fertig"\)/);
+  assert.doesNotMatch(blatt, /lineLimit\(\d|\.prefix\(|HubaiAPI|URLSession|UIPasteboard|Link\(|\.task\b|\.onAppear|\.onTapGesture/);
+});
 
 test('Neue Ansicht verwendet ausschließlich das senkrechte Raster', () => {
   assert.match(neu, /if umgebung.neu \{/);

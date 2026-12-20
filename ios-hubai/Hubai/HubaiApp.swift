@@ -31,6 +31,7 @@ enum Push {
     static var token: String?
     static var fehler: String?
     static var warten: [(String?, String?) -> Void] = []
+    static var sprachstart = Sprachstart()
     static var links: [(id: String, ziel: String)] = []
     static var zurueckgestellt: [(id: String, ziel: String)] = []
     static func nachholen() {
@@ -118,8 +119,15 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
               link.utf8.count <= 2048, link.rangeOfCharacter(from: .controlCharacters) == nil else { return }
         Push.nachholen()
         // Hinter der Sperre darf nur der erste Wunsch auf Freigabe warten.
-        guard hauptController?.nimmtWeitereZieleAn == true || Push.links.isEmpty else { return }
-        Push.links.append((UUID().uuidString, link))
+        guard hauptController?.nimmtWeitereZieleAn == true ||
+                (Push.links.isEmpty && !Push.sprachstart.wartet()) else { return }
+        Push.sprachstart.verwerfen()
+        if Sprachstart.istSprache(link) {
+            // Keine automatische Aufnahme hinter einem anderen Auftrag.
+            if Push.links.isEmpty { Push.sprachstart.vormerken() }
+        } else {
+            Push.links.append((UUID().uuidString, link))
+        }
         hauptController?.weitergeben()
     }
     private var mitteilungen = Set<String>()
@@ -174,7 +182,9 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
     fileprivate var nimmtWeitereZieleAn: Bool { aktiv && frei && !verdeckt && !chatSchutz.wartet }
     private var seite = UUID()
     private var rueckmeldungen = Rueckmeldungen()
-    private var chatWechsel = false
+    private var chatWechsel = false {
+        didSet { if chatWechsel { Push.sprachstart.verwerfen() } }
+    }
     private var linkLaeuft: String?
     private var zweiterVersuch = Set<String>()
     private var spaeteWiederholung = Set<String>()
@@ -252,6 +262,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
 
     func pausieren() {
         dateiAbbrechen()
+        Push.sprachstart.verwerfen()
         zugangErneut?.removeFromSuperview()
         rueckkehrPruefen = nil
         chatSchutz.pausieren()
@@ -420,8 +431,18 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
     private weak var blattEnde: BlattEnde?
 
     func weitergeben() {
-        guard geladen, aktiv, frei, !chatSchutz.wartet, !chatWechsel,
-              linkLaeuft == nil, let link = Push.links.first else { return }
+        if chatWechsel || presentedViewController != nil || !Push.links.isEmpty {
+            Push.sprachstart.verwerfen()
+        }
+        guard geladen, aktiv, frei, !chatSchutz.wartet, !chatWechsel, linkLaeuft == nil else { return }
+        guard let link = Push.links.first else {
+            // Nur einmal übergeben. Weder WebKit-Fehler noch eine erneute
+            // Freigabe dürfen eine alte Mikrofonaktivierung nachholen.
+            if !verdeckt, let beginn = Push.sprachstart.nehmen() {
+                uebergabe("sprachstart", String(beginn), auftrag: UUID().uuidString)
+            }
+            return
+        }
         if let blatt = presentedViewController {
             if blattEnde?.superview !== blatt.view {
                 let ende = BlattEnde(frame: .zero)
@@ -714,6 +735,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
     }
 
     func webView(_ w: WKWebView, didCommit n: WKNavigation!) {
+        if geladen { Push.sprachstart.verwerfen() }
         Sprache.shared.webSeiteBeenden(controller: self)
         ansichtenSperren()
         deckel.removeFromSuperview()
@@ -771,6 +793,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         zeigeOffline(e)
     }
     func webViewWebContentProcessDidTerminate(_ w: WKWebView) {
+        Push.sprachstart.verwerfen()
         Sprache.shared.webSeiteBeenden(controller: self)
         auffrischenBeenden()
         geladen = false
@@ -845,6 +868,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             let erlaubt = d["frei"] as? Bool == true
             let warFrei = frei
             frei = erlaubt && aktiv
+            if warFrei && !frei { Push.sprachstart.verwerfen() }
             if frei != warFrei || d["sperrbild"] as? Bool == true { WidgetCenter.shared.reloadAllTimelines() }
             if aktiv && (erlaubt || d["sperrbild"] as? Bool == true) {
                 verdecken(false)

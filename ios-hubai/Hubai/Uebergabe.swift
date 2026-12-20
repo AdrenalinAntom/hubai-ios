@@ -1,5 +1,31 @@
 import Foundation
 
+/// Ein Sprachwunsch darf den Kaltstart überbrücken, aber keine spätere
+/// Aufnahme nach einem Chat oder einer Unterbrechung auslösen.
+struct Sprachstart {
+    private var beginn: Int64?
+
+    static func istSprache(_ ziel: String) -> Bool {
+        // Die Webansicht trennt am ersten Doppelpunkt, auch vor Kombinationszeichen.
+        ziel == "sprechen" || ziel.utf8.starts(with: "sprechen:".utf8)
+    }
+
+    static var jetzt: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+
+    mutating func vormerken(jetzt: Int64 = Sprachstart.jetzt) { beginn = jetzt }
+    mutating func verwerfen() { beginn = nil }
+
+    func wartet(jetzt: Int64 = Sprachstart.jetzt) -> Bool {
+        guard let beginn, jetzt >= beginn else { return false }
+        return jetzt - beginn < 8000
+    }
+
+    mutating func nehmen(jetzt: Int64 = Sprachstart.jetzt) -> Int64? {
+        defer { verwerfen() }
+        return wartet(jetzt: jetzt) ? beginn : nil
+    }
+}
+
 /// Nur im Hauptdokument der Zentrale. Der Zugriff wird beim Tippen erneut geprüft.
 /// Bei älteren Seiten bleibt die bestehende Sitzungsprüfung maßgeblich.
 enum Uebergabe {
@@ -95,6 +121,13 @@ enum Uebergabe {
             case 'leiste': window.hubaiLeiste(wert); break;
             case 'lang': window.hubaiLeisteLang(); break;
             case 'fab': window.hubaiFab(wert || undefined); break;
+            case 'sprachstart': {
+                // Auch der Aufruf selbst kann in WebKit warten. Abgelaufene
+                // Wünsche nie erneut zustellen, normale Links bleiben erhalten.
+                const alter = Date.now() - Number(wert);
+                if (!(alter >= 0 && alter < 8000)) return 'verworfen';
+                return window.hubaiUebergabe('link', 'sprechen', auftrag);
+            }
             case 'link':
                 if (!auftrag || typeof wert !== 'string' || !wert.trim() ||
                     wert.length > 2048 || /[\x00-\x1f\x7f]/.test(wert)) return 'verworfen';

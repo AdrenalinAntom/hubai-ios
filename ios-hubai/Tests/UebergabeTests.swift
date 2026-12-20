@@ -58,6 +58,19 @@ struct UebergabeTests {
         precondition(!erlaubt(#"{"einstellungen":{"schutz":{"oeffnen":false}}}"#))
         precondition(!erlaubt(#"{"einstellungen":{},"schutz":{"oeffnen":"false"}}"#))
         let ohneAntwort = Zustellversuch()
+        var startwunsch = Sprachstart()
+        precondition(Sprachstart.istSprache("sprechen") && Sprachstart.istSprache("sprechen:probe"))
+        precondition(Sprachstart.istSprache("sprechen:\u{301}"))
+        precondition(!Sprachstart.istSprache("projekt:sprechen"))
+        startwunsch.vormerken(jetzt: 10000)
+        precondition(!startwunsch.wartet(jetzt: 9999))
+        precondition(startwunsch.nehmen(jetzt: 17999) == 10000)
+        precondition(startwunsch.nehmen(jetzt: 17999) == nil)
+        startwunsch.vormerken(jetzt: 10000)
+        precondition(startwunsch.nehmen(jetzt: 18000) == nil)
+        startwunsch.vormerken(jetzt: 20000)
+        startwunsch.verwerfen()
+        precondition(startwunsch.nehmen(jetzt: 20001) == nil)
         precondition(ohneAntwort.beenden()) // Zeitlimit
         precondition(!ohneAntwort.beenden()) // Antwort nach Zeitlimit
         let abruf = GemeinsamerAbruf<Int>()
@@ -331,5 +344,18 @@ struct UebergabeTests {
     hubaiZugang(false);
     pruefe(!hubaiZugang(true, beendet, 'chat') && !hubaiUebergabe('chat'));
     pruefe(!senden('d') && !hubaiUebergabe('leiste'));
+    const sprachwunsch = (ms, id) => hubaiUebergabe('sprachstart', String(ms), id);
+    const alteZeit = Date.now, vorSprache = links.length;
+    Date.now = () => 20000;
+    pruefe(!sprachwunsch(20000, 'gesperrt'));
+    pruefe(freigeben());
+    pruefe(sprachwunsch(12000, 'alt') === 'verworfen');
+    pruefe(sprachwunsch(20001, 'zukunft') === 'verworfen');
+    pruefe(sprachwunsch('kaputt', 'kaputt') === 'verworfen');
+    pruefe(links.length === vorSprache);
+    pruefe(sprachwunsch(12001, 'neu') === true && sprachwunsch(12001, 'neu') === true);
+    pruefe(links.length === vorSprache + 1 && links.at(-1) === 'sprechen');
+    pruefe(senden('normal', 'projekt:sprechen') && links.at(-1) === 'projekt:sprechen');
+    Date.now = alteZeit;
     """#
 }

@@ -35,7 +35,7 @@ test('Kamera nur in Ruhe, eigene 44pt-Taste und ein einziges stabiles Schreibfel
   assert.match(bereich, /umgebung\.neu && platzFuerKamera && schriftstufe <= \.large && kameraFrei &&\s*!fokus && !wechselGesperrt && !wechselt &&\s*!m\.laeuft && !m\.laedtHoch && !sprachmodus && !fotosAuf && !dateienAuf &&\s*UIImagePickerController\.isSourceTypeAvailable\(\.camera\)/);
   assert.match(bereich, /private var kameraFrei: Bool \{\s*!mikroBeruehrt && !druck\.aktiv && !mic\.hoert && !mic\.prueft && !mic\.sendenNachStopp\s*\}/);
   assert.match(tasten,/guard !umgebung\.neu \|\| kameraFrei else \{ return \}\s*kameraAuf = true\s*\} label: \{ Label\("Kamera"[^\n]+\s*\.disabled\(umgebung\.neu && !kameraFrei\)/);
-  assert.match(zeile[0], /\.lineLimit\(1\.\.\.6\).*\s+\.frame\(maxWidth: \.infinity, minHeight: 34, alignment: \.leading\)/);
+  assert.match(zeile[0], /\.lineLimit\(1\.\.\.zeilenImEntwurf\).*\s+\.frame\(maxWidth: \.infinity, minHeight: 34, alignment: \.leading\)/);
   assert.match(bereich, /\.padding\(\.horizontal, umgebung.neu \? 7 : 12\)[^{}]+\.padding\(\.horizontal, 10\)/);
   assert.match(tasten, /if mic\.hoert \|\| \(leer \? !m\.laeuft : umgebung\.neu\) \{\s*micKnopf\s*\}\s*if m\.laeuft && leer && !mic\.hoert/);
   const abstand = Number(zeile[1]), aussen = 10 + 7 + Number(zeile[2]);
@@ -61,4 +61,28 @@ test('Kamera nur in Ruhe, eigene 44pt-Taste und ein einziges stabiles Schreibfel
       }
     }
   }
+});
+
+test('Schreibfläche – kurze Ansicht bei Diktat, Tastatur und großer Schrift behält alle Eingaben', () => {
+  const zeilen = swift.split('private var zeilenImEntwurf: Int {')[1]?.split('\n    }')[0] ?? '';
+  assert.match(zeilen, /schriftstufe\.isAccessibilitySize \{\s*let eng = mic\.hoert \|\| !anhangEntwuerfe\.isEmpty \|\| entwurfFehler != nil\s*return fokus && eng \? 1 : 2/);
+  assert.match(zeilen, /mic\.hoert \{ return fokus \? 2 : 4 \}/);
+  assert.match(zeilen, /return 6/);
+  assert.match(bereich, /TextField\("Frag Hubai", text: \$eingabe, axis: \.vertical\)\s*\.lineLimit\(1\.\.\.zeilenImEntwurf\)/);
+  assert.doesNotMatch(bereich, /eingabe\s*=|eingabe\.prefix|mic\.text\s*=/);
+  assert.match(bereich, /if diktatKompakt[\s\S]*Text\(verbatim: mic\.text\)[\s\S]*\.truncationMode\(\.head\)/);
+  assert.match(bereich, /if !diktatKompakt && mic\.hoert && !mic\.text\.isEmpty/);
+  assert.match(bereich, /ScrollView\(\.vertical\) \{\s*eingabeFehler\.frame\(maxWidth: \.infinity, alignment: \.leading\)\s*\}\s*\.frame\(height: 56\)/);
+});
+
+test('Diktat – Verwerfen und Stopp passen bei großer Schrift auch über Fotos', () => {
+  const bild = swift.slice(swift.indexOf('private var aufnahmeImBild:'), swift.indexOf('private var wechselGesperrt:'));
+  const taste = swift.slice(swift.indexOf('private var verwerfenKnopf:'), swift.indexOf('private var micKnopf:'));
+  assert.match(bild, /systemImage: mic\.prueft \? "hourglass" : "stop\.circle\.fill"/);
+  for (const [teil, name] of [[bild, 'Aufnahme stoppen'], [taste, 'Verwerfen']]) {
+    assert.match(teil, /diktatTaste\(/);
+    assert.ok(teil.includes(name));
+  }
+  assert.match(swift,/func diktatTaste\([^\n]+\{[\s\S]*schriftstufe > \.large[\s\S]*\.labelStyle\(\.iconOnly\)[\s\S]*\.frame\(width: 44, height: 44\)/);
+  assert.match(bereich,/mic\.bereit && !mic\.prueft \? "Ich höre zu …" : aufnahmeHinweis/);
 });

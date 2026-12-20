@@ -1356,8 +1356,8 @@ struct ChatAnsicht: View {
             HStack {
                 verwerfenKnopf.foregroundColor(.white).background(.black.opacity(0.75), in: Capsule())
                 Button { mic.stop() } label: {
-                    Label(mic.prueft ? "Prüfe Diktat" : "Aufnahme stoppen", systemImage: "stop.circle.fill")
-                        .font(.caption.bold()).foregroundColor(.white).padding(10).background(.red, in: Capsule())
+                    diktatTaste(Label(mic.prueft ? "Prüfe Diktat" : "Aufnahme stoppen", systemImage: mic.prueft ? "hourglass" : "stop.circle.fill"))
+                        .foregroundColor(.white).background(.red, in: Capsule())
                 }.disabled(mic.prueft)
             }.padding(.top, 42)
         }
@@ -2292,18 +2292,30 @@ struct ChatAnsicht: View {
                 }
             }
             VStack(alignment: .leading, spacing: 6) {
-                if let fehler = entwurfFehler, umgebung.neu {
-                    Text(fehler).font(.footnote).foregroundColor(.red)
-                }
-                if umgebung.neu, let fehler = anhangEntwuerfe.first(where: { $0.fehler != nil })?.fehler {
-                    Text("\(fehler) Zum Wiederholen antippen oder entfernen.")
-                        .font(.footnote).foregroundColor(.red)
+                if umgebung.neu, entwurfFehler != nil || anhangEntwuerfe.contains(where: { $0.fehler != nil }) {
+                    // Auch bei unbestimmter Höhe im unteren Inset bleibt die ganze Meldung lesbar.
+                    ScrollView(.vertical) {
+                        eingabeFehler.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(height: 56)
                 }
                 if !anhangEntwuerfe.isEmpty || (!umgebung.neu && hochladend > 0) { anhangStreifen }
                 if mic.hoert {
                     HStack(spacing: 6) {
-                        Image(systemName: "waveform").foregroundColor(.red).scaleEffect(1 + CGFloat(mic.pegel) * 0.4).animation(.easeOut(duration: 0.1), value: mic.pegel)
-                        Text(aufnahmeHinweis).font(.caption).foregroundColor(stil.leise)
+                        Image(systemName: "waveform").font(.system(size: 16)).foregroundColor(.red).scaleEffect(1 + CGFloat(mic.pegel) * 0.4).animation(.easeOut(duration: 0.1), value: mic.pegel)
+                            .accessibilityHidden(true)
+                        if diktatKompakt && !mic.text.isEmpty {
+                            if mic.prueft {
+                                Text("Prüfung").font(.caption).foregroundColor(stil.leise)
+                                    .layoutPriority(1).accessibilityHidden(true)
+                            }
+                            Text(verbatim: mic.text).font(.caption).foregroundColor(stil.leise)
+                                .lineLimit(1).truncationMode(.head)
+                                .accessibilityLabel(aufnahmeHinweis).accessibilityValue(Text(verbatim: mic.text))
+                        } else {
+                            Text(aufnahmeStatus).font(.caption).foregroundColor(stil.leise)
+                                .accessibilityLabel(aufnahmeHinweis)
+                        }
                         if umgebung.neu {
                             Spacer(minLength: 0)
                             verwerfenKnopf.foregroundColor(.red)
@@ -2312,7 +2324,7 @@ struct ChatAnsicht: View {
                     .padding(.horizontal, 4)
                 }
                 // Eine späte Teilmeldung darf keine Tastatureingabe ersetzen.
-                if mic.hoert && !mic.text.isEmpty {
+                if !diktatKompakt && mic.hoert && !mic.text.isEmpty {
                     Text(mic.text).font(.footnote).lineLimit(2).truncationMode(.head).foregroundColor(stil.leise)
                 }
                 if umgebung.neu {
@@ -2320,7 +2332,7 @@ struct ChatAnsicht: View {
                     HStack(alignment: .center, spacing: 0) {
                         anhangMenue
                         TextField("Frag Hubai", text: $eingabe, axis: .vertical)
-                            .lineLimit(1...6).multilineTextAlignment(.leading)
+                            .lineLimit(1...zeilenImEntwurf).multilineTextAlignment(.leading)
                             .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
                             .focused($fokus).foregroundColor(stil.text)
                             .padding(.horizontal, 10).padding(.vertical, 5)
@@ -2341,7 +2353,7 @@ struct ChatAnsicht: View {
                     .padding(.horizontal, -6)
                     .disabled(versand)
                 } else {
-                    TextField(mic.hoert ? "Ich höre zu …" : "Nachricht an Hubai", text: $eingabe, axis: .vertical)
+                    TextField(mic.hoert ? (mic.bereit && !mic.prueft ? "Ich höre zu …" : aufnahmeHinweis) : "Nachricht an Hubai", text: $eingabe, axis: .vertical)
                         .lineLimit(1...8)
                         .focused($fokus)
                         .foregroundColor(stil.text)
@@ -2367,6 +2379,39 @@ struct ChatAnsicht: View {
         .background(stil.bg.opacity(0.96).ignoresSafeArea(edges: .bottom))
         .onGeometryChange(for: Bool.self) { $0.size.width >= 350 } action: { platzFuerKamera = $0 }
         .onChange(of: angebot) { _ in vorschlagsBlatt = nil }
+    }
+
+    private var eingabeFehler: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let fehler = entwurfFehler {
+                Text(verbatim: fehler)
+            }
+            if let fehler = anhangEntwuerfe.first(where: { $0.fehler != nil })?.fehler {
+                Text("\(fehler) Zum Wiederholen antippen oder entfernen.")
+            }
+        }
+        .font(.footnote).foregroundColor(.red)
+    }
+
+    // Nur die sichtbare Höhe des scrollbaren Felds ändern. Fokus und Entwurf bleiben am selben Feld.
+    private var zeilenImEntwurf: Int {
+        if schriftstufe.isAccessibilitySize {
+            let eng = mic.hoert || !anhangEntwuerfe.isEmpty || entwurfFehler != nil
+            return fokus && eng ? 1 : 2
+        }
+        if mic.hoert { return fokus ? 2 : 4 }
+        if fokus && (!anhangEntwuerfe.isEmpty || entwurfFehler != nil) { return 3 }
+        return 6
+    }
+
+    private var diktatKompakt: Bool {
+        umgebung.neu && fokus && mic.hoert && mic.bereit
+    }
+
+    private var aufnahmeStatus: String {
+        guard umgebung.neu, schriftstufe > .large else { return aufnahmeHinweis }
+        if mic.prueft { return "Prüfung" }
+        return mic.bereit ? "Aufnahme" : "Startet …"
     }
 
     // Auch vor Aufnahmebeginn und zwischen Stopp und Rückmeldung schützen.
@@ -2492,14 +2537,22 @@ struct ChatAnsicht: View {
         return "Loslassen zum Senden"
     }
 
+    @ViewBuilder private func diktatTaste(_ titel: Label<Text, Image>) -> some View {
+        if schriftstufe > .large {
+            titel.labelStyle(.iconOnly).font(.system(size: 22, weight: .medium))
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        } else {
+            titel.font(.caption.bold()).padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+    }
+
     private var verwerfenKnopf: some View {
         Button {
             druck.verwerfen()
             mic.abbrechen()
         } label: {
-            Label("Verwerfen", systemImage: "trash")
-                .font(.caption.bold()).padding(.horizontal, 8).frame(minHeight: 44)
-                .contentShape(Rectangle())
+            diktatTaste(Label("Verwerfen", systemImage: "trash"))
         }
         .buttonStyle(.plain)
         .fixedSize(horizontal: true, vertical: false)

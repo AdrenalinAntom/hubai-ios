@@ -1400,7 +1400,7 @@ final class Sprache {
     private var fremdZuvor = 0              // fremde Wörter im vorigen Zwischenstand
     private var vorlauf = 0                 // nach dem Unterbrechen: so viele Wörter am Anfang gehörten noch Hubai
     private var unterbrochenNr: Set<Int> = []   // Abschnitte, die mit einem Unterbrechen begannen (Echo am Anfang möglich)
-    private var startNr = 0                 // zählt die Starts: Ein abgebrochener Start schaltet das Mikrofon nicht mehr ein
+    private(set) var startNr = 0            // zählt die Starts: Ein abgebrochener Start schaltet das Mikrofon nicht mehr ein
     static let stoppWoerter: Set<String> = ["stopp", "stop", "halt", "warte", "moment", "hubai", "pause", "abbrechen", "genug", "reicht", "ruhe"]
 
     /// Über Bluetooth würde das offene Mikrofon den Ton auf Telefon-Qualität drücken: Dort wird nur per Tippen unterbrochen

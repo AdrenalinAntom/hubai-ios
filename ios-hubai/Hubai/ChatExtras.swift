@@ -539,12 +539,30 @@ extension ChatSeitenleiste {
 @MainActor
 final class SprachSteuerung: ObservableObject {
     @Published var zustand: KugelZustand = .stumm
+    @Published private(set) var mikroBereit = false
     @Published var pegel: Double = 0
     @Published var duText = ""
     @Published var hubaiText = ""
     weak var m: ChatModell?
     private var aktiv = true
-    private var verwerfen = false
+    // Beim Dazwischenreden wechselt die Gesprächsrunde, das Mikrofon läuft weiter.
+    private var mikroID: UUID?
+    // Ein Start in einer anderen Ansicht entzieht uns den Zugriff auf das gemeinsame Mikrofon.
+    private var letzterStart: Int?
+    private var hatMikro: Bool { mikroID != nil && letzterStart == Sprache.shared.startNr }
+
+    private func aufnahmeVerwerfen() {
+        let meine = hatMikro
+        mikroID = nil
+        mikroBereit = false
+        if meine {
+            Sprache.shared.abbrechen()
+            letzterStart = Sprache.shared.startNr
+        }
+        prueft = false
+        pegel = 0
+    }
+
     private var prueft = false   // Mikrofon ist aus, hubai prüft den Text noch (genaue Erkennung)
     // Antonius 10.12.: „genau so gut wie bei Claude und Hubai am Auto“. Die Antwort wird schon vorgelesen, während Hubai
     // schreibt, und er kann dazwischenreden: Dafür läuft das Mikrofon mit, solange Hubai spricht.
@@ -565,26 +583,41 @@ final class SprachSteuerung: ObservableObject {
         Vorleser.shared.stopp()
         Vorleser.shared.fremdeSitzung = false
         mikroMit = false; mikroStartet = false; wartet = nil; nachUnterbrechen = false
-        verwerfen = false; prueft = false
+        mikroBereit = false
+        prueft = false
         zustand = .hoert; duText = ""; pegel = 0
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        Sprache.shared.start(melden: { [weak self] d in Task { @MainActor in self?.empfang(d) } }, pauseBeendet: true, echo: perStimme)
+        let idMikro = UUID()
+        mikroID = idMikro
+        Sprache.shared.start(melden: { [weak self] d in
+            Task { @MainActor in self?.empfang(d, id: idMikro) }
+        }, bereit: { [weak self] in
+            guard let self, self.mikroID == idMikro, self.hatMikro else { return }
+            self.mikroBereit = true
+        }, pauseBeendet: true, echo: perStimme)
+        letzterStart = Sprache.shared.startNr
     }
 
-    private func empfang(_ d: [String: Any]) {
-        guard aktiv else { return }
+    private func empfang(_ d: [String: Any], id: UUID) {
+        guard aktiv, mikroID == id, hatMikro else { return }
         if d["art"] as? String == "unterbrochen" { unterbrochen(); return }
         guard zustand == .hoert || prueft else { return }
         if d["art"] as? String == "pegel" { pegel = (d["wert"] as? Float).map(Double.init) ?? (d["wert"] as? Double) ?? 0; return }
         duText = d["text"] as? String ?? duText
         // Er ist fertig mit Reden, hubai prüft den Text noch: Die Kugel zeigt schon „denkt“
-        if d["prueft"] as? Bool == true, !verwerfen { prueft = true; pegel = 0; zustand = .denkt }
+        if d["prueft"] as? Bool == true { prueft = true; pegel = 0; zustand = .denkt }
         guard d["fertig"] as? Bool == true else { return }
+        mikroBereit = false
         if prueft { prueft = false; zustand = .hoert }
-        if verwerfen { verwerfen = false; zustand = .stumm; return }
-        let t = duText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let f = d["fehler"] as? String, t.isEmpty { hubaiText = f; zustand = .stumm; return }
-        if t.isEmpty { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in if self?.zustand == .hoert { self?.hoeren() } }; return }
+        let t = duText
+        if t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if let f = d["fehler"] as? String { hubaiText = f; zustand = .stumm; return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                guard let self, self.aktiv, self.mikroID == id, self.hatMikro, self.zustand == .hoert else { return }
+                self.hoeren()
+            }
+            return
+        }
         // Nur „Stopp“ oder „Warte“ dazwischengerufen: Hubai schweigt und hört einfach wieder zu, ohne darauf zu antworten
         let nurStopp = nachUnterbrechen && Self.nurStopp(t)
         nachUnterbrechen = false
@@ -641,6 +674,7 @@ final class SprachSteuerung: ObservableObject {
         guard aktiv, runde == r else { return }
         let k = ChatParser.klartext(text).trimmingCharacters(in: .whitespacesAndNewlines)
         if zustand == .denkt {
+            guard hatMikro else { zustand = .stumm; return }
             if k.isEmpty { if ende { hoeren() }; return }
             guard ende || Vorleser.satzende(Array(k + " "), ab: 0) != nil || k.contains("\n") else { return }   // noch kein ganzer Satz da
             zustand = .spricht
@@ -648,15 +682,18 @@ final class SprachSteuerung: ObservableObject {
                 mikroMit = true; mikroStartet = true
                 Vorleser.shared.stopp()
                 Vorleser.shared.fremdeSitzung = true
+                let idMikro = UUID()
+                mikroID = idMikro
                 Sprache.shared.start(
-                    melden: { [weak self] d in Task { @MainActor in self?.empfang(d) } },
+                    melden: { [weak self] d in Task { @MainActor in self?.empfang(d, id: idMikro) } },
                     bereit: { [weak self] in Task { @MainActor in self?.mikroDa(true, runde: r) } },
                     scheitern: { [weak self] _ in Task { @MainActor in self?.mikroDa(false, runde: r) } },
                     pauseBeendet: true, echo: true, mithoeren: { Vorleser.shared.gesagt })
+                letzterStart = Sprache.shared.startNr
                 // Geht das Mikrofon nicht gleich an, spricht Hubai trotzdem (dann wird nur per Tippen unterbrochen)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-                    guard let s = self, s.mikroStartet, s.runde == r else { return }
-                    Sprache.shared.abbrechen()
+                    guard let s = self, s.mikroStartet, s.runde == r, s.mikroID == idMikro else { return }
+                    if s.hatMikro { s.aufnahmeVerwerfen() }
                     s.mikroDa(false, runde: r)
                 }
             } else {
@@ -680,6 +717,11 @@ final class SprachSteuerung: ObservableObject {
     private func mikroDa(_ ok: Bool, runde r: Int) {
         guard aktiv, runde == r, mikroStartet else { return }
         mikroStartet = false
+        guard letzterStart == Sprache.shared.startNr else {
+            mikroMit = false; wartet = nil; zustand = .stumm
+            Vorleser.shared.fremdeSitzung = false
+            return
+        }
         if !ok { mikroMit = false; Vorleser.shared.fremdeSitzung = false }
         if let w = wartet { wartet = nil; vorlesen(w.text, id: w.id, ende: w.ende, runde: r) }
     }
@@ -688,10 +730,12 @@ final class SprachSteuerung: ObservableObject {
     private func ausgeredet(runde r: Int) {
         guard aktiv, runde == r, zustand == .spricht else { return }
         Vorleser.shared.fremdeSitzung = false
+        guard letzterStart == Sprache.shared.startNr else { zustand = .stumm; return }
         guard mikroMit, Sprache.shared.jetztZuhoeren() else { hoeren(); return }
         runde += 1
         mikroMit = false; nachUnterbrechen = false
-        verwerfen = false; prueft = false
+        mikroBereit = true
+        prueft = false
         zustand = .hoert; duText = ""; pegel = 0
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
@@ -703,7 +747,8 @@ final class SprachSteuerung: ObservableObject {
         mikroMit = false; mikroStartet = false; wartet = nil; nachUnterbrechen = true
         Vorleser.shared.stopp()
         Vorleser.shared.fremdeSitzung = false
-        verwerfen = false; prueft = false
+        mikroBereit = true
+        prueft = false
         zustand = .hoert; duText = ""; pegel = 0
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         antwortStoppen()
@@ -718,23 +763,26 @@ final class SprachSteuerung: ObservableObject {
     /// Kugel antippen: beim Sprechen unterbrechen, beim Zuhören sofort abschicken, sonst wieder zuhören
     func kugelTippen() {
         switch zustand {
-        case .spricht: antwortStoppen(); hoeren()
-        case .hoert: Sprache.shared.stop()
+        case .spricht:
+            guard letzterStart == Sprache.shared.startNr else { return }
+            antwortStoppen(); hoeren()
+        case .hoert:
+            if hatMikro && mikroBereit { Sprache.shared.stop() }
+            else { aufnahmeVerwerfen(); zustand = .stumm }
         case .stumm, .ruhe: hoeren()
         case .denkt: break
         }
     }
 
     func stummSchalten() {
-        if zustand == .hoert { verwerfen = true; Sprache.shared.stop(); zustand = .stumm }
+        if zustand == .hoert || prueft { aufnahmeVerwerfen(); zustand = .stumm }
         else if zustand == .stumm { hoeren() }
     }
 
     func ende() {
         aktiv = false
         runde += 1
-        if zustand == .hoert { verwerfen = true; Sprache.shared.stop() }
-        else if mikroMit || mikroStartet { Sprache.shared.abbrechen() }
+        if zustand == .hoert || prueft || mikroMit || mikroStartet { aufnahmeVerwerfen() }
         mikroMit = false; mikroStartet = false; wartet = nil
         Vorleser.shared.stopp()
         Vorleser.shared.fremdeSitzung = false
@@ -847,7 +895,7 @@ struct SprachModus: View {
             }
         }
         switch s.zustand {
-        case .hoert: return "Ich höre zu …"
+        case .hoert: return s.mikroBereit ? "Ich höre zu …" : "Mikrofon startet …"
         case .denkt: return m.schritte.last?.jetzt.isEmpty == false ? m.schritte.last!.jetzt : "Hubai denkt nach …"
         case .spricht: return "Hubai spricht · tippen zum Unterbrechen"
         case .stumm: return "Mikro aus · tippe auf die Kugel"

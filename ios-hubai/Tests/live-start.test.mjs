@@ -54,6 +54,45 @@ test('Nur echte aktive Audiodaten lassen die echte Taste pulsieren', () => {
   assert.match(extras,/if ausKugel && mitLive && live.meldung == nil \{ gespraechskarte \}\s+else \{ vollbild \}/);
 });
 
+const sprache = extras.split('final class SprachSteuerung:')[1].split('\n}')[0];
+const funktion = name => sprache.split('func ' + name + '(')[1]?.split('\n    }')[0] || '';
+
+test('Bisheriger Sprachmodus verwirft bei Stumm und Ende auch den noch nicht erlaubten Start', () => {
+  const engine = lesen('HubaiApp').split('final class Sprache {')[1];
+  assert.match(engine, /private\(set\) var startNr = 0/);
+  assert.match(engine, /func start\(melden:[\s\S]*?startNr \+= 1[\s\S]*?requestAuthorization/);
+  assert.match(engine, /func abbrechen\(\) \{[^}]*startNr \+= 1/);
+  assert.match(sprache, /mikroID != nil && letzterStart == Sprache\.shared\.startNr/);
+  assert.match(funktion('aufnahmeVerwerfen'), /let meine = hatMikro\s+mikroID = nil\s+mikroBereit = false\s+if meine \{\s+Sprache\.shared\.abbrechen\(\)\s+letzterStart = Sprache\.shared\.startNr/);
+  for (const name of ['stummSchalten', 'ende']) {
+    assert.match(funktion(name), /aufnahmeVerwerfen\(\)/);
+    assert.doesNotMatch(funktion(name), /Sprache\.shared\.(stop|abbrechen)\(/);
+  }
+  assert.match(funktion('kugelTippen'), /if hatMikro && mikroBereit \{ Sprache\.shared\.stop\(\) \}\s+else \{ aufnahmeVerwerfen\(\); zustand = \.stumm \}/);
+  assert.match(funktion('hoeren'), /bereit: \{ \[weak self\] in\s+guard let self, self\.mikroID == idMikro, self\.hatMikro else \{ return \}\s+self\.mikroBereit = true/);
+  assert.match(extras, /case \.hoert: return s\.mikroBereit \? "Ich höre zu …" : "Mikrofon startet …"/);
+});
+
+test('Sprachmodus bindet Teiltexte, Abschluss und verzögerten Neustart an denselben Mikrofonstart', () => {
+  for (const name of ['hoeren', 'mitlesen']) {
+    const f = funktion(name);
+    assert.match(f, /let idMikro = UUID\(\)\s+mikroID = idMikro/);
+    assert.match(f, /empfang\(d, id: idMikro\)/);
+    assert.match(f, /Sprache\.shared\.start\([\s\S]*letzterStart = Sprache\.shared\.startNr/);
+  }
+  const eingang = funktion('empfang');
+  assert.match(eingang, /guard aktiv, mikroID == id, hatMikro else \{ return \}/);
+  assert.match(eingang, /asyncAfter[\s\S]*self\.mikroID == id, self\.hatMikro[\s\S]*self\.hoeren\(\)/);
+  for (const name of ['unterbrochen', 'ausgeredet']) {
+    assert.doesNotMatch(funktion(name), /mikroID = (nil|UUID\()/);
+    assert.match(funktion(name), /mikroBereit = true/);
+  }
+  assert.match(funktion('ausgeredet'), /guard letzterStart == Sprache\.shared\.startNr[\s\S]+jetztZuhoeren\(\)/);
+  assert.match(funktion('mikroDa'), /guard letzterStart == Sprache\.shared\.startNr/);
+  assert.match(eingang, /let t = duText\s+if t\.trimmingCharacters[\s\S]+senden\(t\)/);
+  assert.doesNotMatch(sprache, /verwerfen = false/);
+});
+
 test('Live speichert den aktuellen Wortlaut getrennt von der begrenzten Vorschau', () => {
   const absatz = liveQuelle.split('struct LiveAbsatz {')[1]?.split('\n}')[0] ?? '';
   assert.match(absatz, /original\.append\(teil\)/);

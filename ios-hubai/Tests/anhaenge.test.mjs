@@ -141,12 +141,68 @@ test('Alle neuen Quellen reservieren ihre Plätze vor dem Upload, Versand nur be
   assert.match(swift, /let aus = offeneAnhaenge \|\| hochladend > 0/);
   const laden = swift.slice(swift.indexOf('private func anhaengeLaden'), swift.indexOf('private func fotoHochladen'));
   assert.match(laden, /defer \{ if zugriff \{ u.stopAccessingSecurityScopedResource\(\) \} \}/);
-  assert.match(laden, /Data\(contentsOf: u\)[\s\S]*?guard .*teil.id[\s\S]*?HubaiAPI.hochladen/);
+  assert.match(laden, /anhangLesen\(teil.id\) \{ try AnhangImport.lesen\(u\) \}\s*guard .*teil.id.*else \{ continue \}\s*pfad = try await HubaiAPI.hochladen/);
+  assert.doesNotMatch(laden, /Data\(contentsOf:/);
   assert.match(laden, /guard !pfad.isEmpty else/);
   assert.match(laden, /guard let i = .*\.id == teil.id.*\.pfad == nil.*\n\s*guard !anhaenge.contains\(pfad\) else \{[^}]*continue[^}]*\}\s*anhangEntwuerfe\[i\] = AnhangEntwurf\(id: teil.id, pfad: pfad\)/);
   assert.match(laden, /catch \{\s*guard let i = .*\.id == teil.id.*\.pfad == nil.*\n\s*anhangEntwuerfe\[i\].fehler = teil.datei.map.*lastPathComponent.*error.localizedDescription/);
   assert.doesNotMatch(laden, /anhangEntwuerfe\.(append|remove)/);
   assert.match(swift, /anhangEntwuerfe.removeAll \{ gesendet.contains\(\$0.id\) \}/);
+});
+
+test('Dateien begrenzt lesen, Medien vor dem Speichern der Upload-Daten prüfen', () => {
+  const lesen = swift.slice(swift.indexOf('private enum AnhangImport:'),swift.indexOf('private struct AnhangEntwurf:'));
+  assert.match(lesen, /static let maximum = 200_000_000\b/);
+  assert.match(lesen, /guard anzahl <= maximum else \{ throw AnhangImport.zuGross/);
+  assert.match(lesen, /removeCachedResourceValue\(forKey: .fileSizeKey\)[\s\S]*?if let groesse \{ try pruefe\(groesse\) \}\s*let datei = try FileHandle\(forReadingFrom: quelle\)\s*defer \{ try\? datei.close\(\) \}/);
+  assert.match(lesen, /min\(1_048_576, maximum - daten.count \+ 1\)\s*guard let block = try datei.read\(upToCount: anzahl\), !block.isEmpty else \{ break \}\s*try pruefe\(daten.count \+ block.count\)\s*daten.append\(block\)/);
+  assert.match(lesen, /if let groesse, groesse != daten.count \{ throw AnhangImport.geaendert \}\s*return daten/);
+  const foto = swift.slice(swift.indexOf('private func fotoLaden'),swift.indexOf('private func fotoHochladen'));
+  assert.match(foto, /jpegData[\s\S]*?try AnhangImport.pruefe\(daten.count\)[\s\S]*?anhangEntwuerfe\[i\].daten = daten[\s\S]*?HubaiAPI.hochladen/);
+  assert.match(swift, /\?\? \(error as\? AnhangImport\)\?\.errorDescription/);
+  assert.match(swift, /if let grund = error as\? AnhangImport [\s\S]*?zuGross = grund == .zuGross\s*UIAccessibility.post\(notification: .announcement, argument: grund.localizedDescription\)/);
+  assert.match(swift, /teil.zuGross \? " Bitte entfernen oder verkleinern."/);
+});
+
+test('Videos aus Fotos im Import begrenzen, laufende Leseaufträge beim Entfernen abbrechen', () => {
+  const film = swift.slice(swift.indexOf('private struct AnhangVideo:'),swift.indexOf('private struct AnhangEntwurf:'));
+  assert.match(film, /FileRepresentation\(importedContentType: .movie\)[\s\S]*?\.success\(try AnhangImport.lesen\(eingang.file\)\)[\s\S]*?\.failure\(fehler\)/);
+  const laden = swift.slice(swift.indexOf('private func anhangLesen'),swift.indexOf('private func fotoHochladen'));
+  assert.match(laden, /let job = Task.detached.*operation: lesen\)\s*anhangLeser\[id\] = job\s*defer \{ anhangLeser\[id\] = nil \}\s*return try await job.value/);
+  assert.match(laden, /if roh == nil, let quelle = teil.quelle \{\s*if video \{\s*roh = try await anhangLesen\(teil.id\)[\s\S]*?loadTransferable\(type: AnhangVideo.self\)[\s\S]*?return try film.ergebnis.get\(\)\s*\}\s*\} else \{\s*roh = try await quelle.loadTransferable\(type: Data.self\)/);
+  assert.match(neu, /anhangLeser\[teil.id\]\?\.cancel\(\)\s*anhangEntwuerfe.removeAll/);
+  assert.match(swift, /while true \{\s*try Task.checkCancellation\(\)\s*let anzahl = min/);
+});
+
+test('Synthetische Größen und Teilstücke ohne echte Datei oder Netzverkehr', () => {
+  const max = Number(swift.match(/static let maximum = ([\d_]+)/)[1].replaceAll('_',''));
+  function importiere(info, ist, stueck = 1048576, entfernt = false) {
+    let gelesen=0, gespeichert=0;
+    if (info>max) return {gelesen,fehler:'zu groß'};
+    while (gelesen<ist) {
+      const n = Math.min(stueck, ist-gelesen, max-gespeichert+1);
+      gelesen+=n;
+      if (gespeichert+n>max) return {gelesen,fehler:'zu groß'};
+      gespeichert+=n;
+    }
+    if (info!=null && info!==gespeichert) return {gelesen,fehler:'geändert'};
+    return entfernt ? {gelesen} : {gelesen,upload:gespeichert};
+  }
+  for (const n of [0,1,1048576,max-1,max]) {
+    for (const info of [n,null]) assert.deepEqual(importiere(info,n,32737),{gelesen:n,upload:n});
+  }
+  for (const n of [max+1,4000000000]) {
+    assert.deepEqual(importiere(n,n),{gelesen:0,fehler:'zu groß'});
+    for (const info of [null,max]) assert.deepEqual(importiere(info,n),{gelesen:max+1,fehler:'zu groß'});
+  }
+  assert.deepEqual(importiere(81,80),{gelesen:80,fehler:'geändert'});
+  assert.deepEqual(importiere(80,81),{gelesen:81,fehler:'geändert'});
+  assert.deepEqual(importiere(40,40,9,true),{gelesen:40});
+  const reihe = [17,max+1,23].map(n=>importiere(n,n));
+  assert.deepEqual(reihe.map(x=>x.upload),[17,undefined,23]);
+  assert.ok(reihe.some(x=>x.fehler));
+  reihe[1]=importiere(19,19);
+  assert.deepEqual(reihe.map(x=>x.upload),[17,19,23]);
 });
 
 test('Neue Auswahl vor dem Laden als Ganzes gegen die freien Plätze prüfen', () => {

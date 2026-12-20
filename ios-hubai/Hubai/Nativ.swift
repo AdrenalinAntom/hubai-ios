@@ -4,6 +4,7 @@
 import UIKit
 import SwiftUI
 import PhotosUI
+import CoreTransferable
 import UniformTypeIdentifiers
 import Combine
 import LocalAuthentication
@@ -1127,6 +1128,62 @@ private enum HubaiReiter: String, CaseIterable {
     }
 }
 
+// Dieselbe Grenze je Datei wie /z/hochladen. Ein Größenfehler bleibt an
+// der Kachel, damit keine unvollständige Auswahl gesendet werden kann.
+private enum AnhangImport: LocalizedError {
+    case zuGross, geaendert
+    static let maximum = 200_000_000
+
+    var errorDescription: String? {
+        switch self {
+        case .zuGross: return "Zu groß. Maximal 200 MB pro Anhang."
+        case .geaendert: return "Die Dateigröße hat sich beim Lesen geändert."
+        }
+    }
+
+    static func pruefe(_ anzahl: Int) throws {
+        guard anzahl <= maximum else { throw AnhangImport.zuGross }
+    }
+
+    static func lesen(_ url: URL) throws -> Data {
+        var quelle = url
+        quelle.removeCachedResourceValue(forKey: .fileSizeKey)
+        let groesse = try? quelle.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        if let groesse { try pruefe(groesse) }
+        let datei = try FileHandle(forReadingFrom: quelle)
+        defer { try? datei.close() }
+        var daten = Data()
+        if let groesse, groesse > 0 { daten.reserveCapacity(groesse) }
+        // Anbieter können die Größe noch nicht kennen. Am Limit genau ein
+        // weiteres Byte prüfen, niemals einen abgeschnittenen Inhalt hochladen.
+        while true {
+            try Task.checkCancellation()
+            let anzahl = min(1_048_576, maximum - daten.count + 1)
+            guard let block = try datei.read(upToCount: anzahl), !block.isEmpty else { break }
+            try pruefe(daten.count + block.count)
+            daten.append(block)
+        }
+        if let groesse, groesse != daten.count { throw AnhangImport.geaendert }
+        return daten
+    }
+}
+
+// Die temporäre URL aus Fotos ist nur während des Imports gültig.
+// Den Größenfehler als Ergebnis behalten, auch wenn der Anbieter Fehler verpackt.
+private struct AnhangVideo: Transferable {
+    let ergebnis: Result<Data, AnhangImport>
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { eingang in
+            do {
+                return AnhangVideo(ergebnis: .success(try AnhangImport.lesen(eingang.file)))
+            } catch let fehler as AnhangImport {
+                return AnhangVideo(ergebnis: .failure(fehler))
+            }
+        }
+    }
+}
+
 // Ein fester Platz pro Auswahl, unabhängig von der Dauer des Hochladens.
 private struct AnhangEntwurf: Identifiable {
     var id = UUID()
@@ -1136,6 +1193,7 @@ private struct AnhangEntwurf: Identifiable {
     var daten: Data?
     var bild: UIImage?
     var fehler: String?
+    var zuGross = false
 }
 
 @MainActor
@@ -1163,6 +1221,7 @@ struct ChatAnsicht: View {
     @State private var kameraAuf = false
     @State private var platzFuerKamera = false
     @State private var anhangEntwuerfe: [AnhangEntwurf] = []
+    @State private var anhangLeser: [UUID: Task<Data, Error>] = [:]
     @State private var dateiDetails: DateiDetails?
     private var anhaenge: [String] { anhangEntwuerfe.compactMap(\.pfad) }
     private var offeneAnhaenge: Bool { anhangEntwuerfe.contains { $0.pfad == nil } }
@@ -2399,8 +2458,8 @@ struct ChatAnsicht: View {
             if let fehler = entwurfFehler {
                 Text(verbatim: fehler)
             }
-            if let fehler = anhangEntwuerfe.first(where: { $0.fehler != nil })?.fehler {
-                Text("\(fehler) Zum Wiederholen antippen oder entfernen.")
+            if let teil = anhangEntwuerfe.first(where: { $0.fehler != nil }), let fehler = teil.fehler {
+                Text(verbatim: fehler + (teil.zuGross ? " Bitte entfernen oder verkleinern." : " Zum Wiederholen antippen oder entfernen."))
             }
         }
         .font(.footnote).foregroundColor(.red)
@@ -2799,6 +2858,7 @@ struct ChatAnsicht: View {
                       anhangEntwuerfe[i].fehler == teil.fehler else { return }
                 if teil.fehler != nil {
                     anhangEntwuerfe[i].fehler = nil
+                    anhangEntwuerfe[i].zuGross = false
                     anhaengeLaden([teil])
                 } else if anhangEntwuerfe[i].bild != nil {
                     fokus = false
@@ -2806,6 +2866,7 @@ struct ChatAnsicht: View {
                     lokaleBilder = anhangEntwuerfe.compactMap { $0.bild }
                 }
             }, entfernen: {
+                anhangLeser[teil.id]?.cancel()
                 anhangEntwuerfe.removeAll { $0.id == teil.id }
             }) {
                 ZStack {
@@ -2928,6 +2989,13 @@ struct ChatAnsicht: View {
         anhaengeLaden(neu)
     }
 
+    private func anhangLesen(_ id: UUID, _ lesen: @escaping @Sendable () async throws -> Data) async throws -> Data {
+        let job = Task.detached(priority: .userInitiated, operation: lesen)
+        anhangLeser[id] = job
+        defer { anhangLeser[id] = nil }
+        return try await job.value
+    }
+
     private func anhaengeLaden(_ teile: [AnhangEntwurf]) {
         let dateiImport = teile.contains { $0.datei != nil }
         if dateiImport { hochladend += 1; m.laedtHoch = true }
@@ -2942,7 +3010,7 @@ struct ChatAnsicht: View {
                     if let u = teil.datei {
                         let zugriff = u.startAccessingSecurityScopedResource()
                         defer { if zugriff { u.stopAccessingSecurityScopedResource() } }
-                        let daten = try await Task.detached { try Data(contentsOf: u) }.value
+                        let daten = try await anhangLesen(teil.id) { try AnhangImport.lesen(u) }
                         guard anhangEntwuerfe.contains(where: { $0.id == teil.id }) else { continue }
                         pfad = try await HubaiAPI.hochladen(daten, name: u.lastPathComponent)
                     } else {
@@ -2959,7 +3027,12 @@ struct ChatAnsicht: View {
                 } catch {
                     guard let i = anhangEntwuerfe.firstIndex(where: { $0.id == teil.id && $0.pfad == nil }) else { continue }
                     anhangEntwuerfe[i].fehler = teil.datei.map { "\($0.lastPathComponent) – \(error.localizedDescription)" }
+                        ?? (error as? AnhangImport)?.errorDescription
                         ?? "Anhang konnte nicht geladen werden."
+                    if let grund = error as? AnhangImport {
+                        anhangEntwuerfe[i].zuGross = grund == .zuGross
+                        UIAccessibility.post(notification: .announcement, argument: grund.localizedDescription)
+                    }
                 }
             }
         }
@@ -2968,12 +3041,24 @@ struct ChatAnsicht: View {
     private func fotoLaden(_ teil: AnhangEntwurf) async throws -> String {
         let video = teil.quelle?.supportedContentTypes.contains { $0.conforms(to: .movie) } ?? false
         var roh = teil.daten
-        if roh == nil { roh = try await teil.quelle?.loadTransferable(type: Data.self) }
+        if roh == nil, let quelle = teil.quelle {
+            if video {
+                roh = try await anhangLesen(teil.id) {
+                    guard let film = try await quelle.loadTransferable(type: AnhangVideo.self) else {
+                        throw URLError(.cannotDecodeContentData)
+                    }
+                    return try film.ergebnis.get()
+                }
+            } else {
+                roh = try await quelle.loadTransferable(type: Data.self)
+            }
+        }
         let original = roh
         let (daten, klein) = try await Task.detached(priority: .userInitiated) { () throws -> (Data, UIImage?) in
             let bild = video ? nil : (teil.bild ?? original.flatMap { UIImage(data: $0) })
             guard let daten = teil.daten ?? (video ? original : bild?.jpegData(compressionQuality: 0.85)),
                   !daten.isEmpty else { throw URLError(.cannotDecodeContentData) }
+            try AnhangImport.pruefe(daten.count)
             return (daten, bild?.preparingThumbnail(of: CGSize(width: 720, height: 720)) ?? bild)
         }.value
         guard let i = anhangEntwuerfe.firstIndex(where: { $0.id == teil.id && $0.pfad == nil }) else { throw CancellationError() }

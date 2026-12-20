@@ -1401,6 +1401,8 @@ final class Sprache {
     private var vorlauf = 0                 // nach dem Unterbrechen: so viele Wörter am Anfang gehörten noch Hubai
     private var unterbrochenNr: Set<Int> = []   // Abschnitte, die mit einem Unterbrechen begannen (Echo am Anfang möglich)
     private(set) var startNr = 0            // zählt die Starts: Ein abgebrochener Start schaltet das Mikrofon nicht mehr ein
+    // Vor der Erlaubnis gibt es noch keine Erkennungsanfrage, die fertigMelden abschließen kann.
+    private var startErsetzt: (() -> Void)?
     static let stoppWoerter: Set<String> = ["stopp", "stop", "halt", "warte", "moment", "hubai", "pause", "abbrechen", "genug", "reicht", "ruhe"]
 
     /// Über Bluetooth würde das offene Mikrofon den Ton auf Telefon-Qualität drücken: Dort wird nur per Tippen unterbrochen
@@ -1461,8 +1463,10 @@ final class Sprache {
     /// Für den nativen Chat: melden bekommt ["art": "mic"|"pegel", …] wie die Seite
     /// echo: Echo-Unterdrückung an (Sprachmodus). mithoeren: Hubai spricht gerade und nennt hier seinen Text; gemeldet wird
     /// dann nur ["art": "unterbrochen"], sobald Antonius dazwischenredet, und ab da läuft die Aufnahme normal weiter.
-    func start(melden: @escaping ([String: Any]) -> Void, bereit: @escaping () -> Void = {}, scheitern: @escaping (String) -> Void = { _ in }, pauseBeendet: Bool = false, echo: Bool = false, mithoeren: (() -> String)? = nil) {
+    func start(melden: @escaping ([String: Any]) -> Void, bereit: @escaping () -> Void = {}, scheitern: @escaping (String) -> Void = { _ in }, pauseBeendet: Bool = false, echo: Bool = false, mithoeren: (() -> String)? = nil, startErsetzt: (() -> Void)? = nil) {
         webTrennen()
+        self.startErsetzt?()
+        self.startErsetzt = startErsetzt
         // Läuft noch eine Aufnahme (oder prüft hubai noch), bekommt sie ihren bisherigen Text als Ergebnis
         if anfrage != nil || (schliesst && !fertigGemeldet) {
             let nurMitgehoert = self.mithoeren
@@ -1488,6 +1492,7 @@ final class Sprache {
         }
     }
     private func los(id: String?) {
+        startErsetzt = nil
         stopIntern()
         if !weckPausiert { weckPausiert = true; Weckwort.shared.pause() }
         lauf += 1
@@ -1692,6 +1697,8 @@ final class Sprache {
         webTrennen()
         lauf += 1
         startNr += 1
+        startErsetzt?()
+        startErsetzt = nil
         mithoeren = false
         fertigGemeldet = true
         vorabWeg()
@@ -1780,6 +1787,7 @@ final class Sprache {
         if weckPausiert { weckPausiert = false; Weckwort.shared.weiter() }
     }
     private func ende(fehler: String, id: String?) {
+        startErsetzt = nil
         webBesitzer = nil
         webAufnahme = nil
         scheitern(fehler)

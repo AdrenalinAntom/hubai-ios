@@ -2976,6 +2976,9 @@ final class ChatMikro: ObservableObject {
     @Published var prueft = false   // Mikrofon ist aus, hubai prüft den Text noch (genaue Erkennung)
     var sendenNachStopp = false
     private var aufnahme = UUID()
+    // Die UUID trennt eigene Versuche, die Startnummer auch andere Mikrofonbenutzer.
+    private var mikroStart: Int?
+    private var hatMikro: Bool { mikroStart == Sprache.shared.startNr }
     @Published private(set) var bereit = false
     private var fertig: ((String, String?) -> Void)?
 
@@ -2993,12 +2996,34 @@ final class ChatMikro: ObservableObject {
                 self.empfang(d)
             }
         }, bereit: { [weak self] in
-            guard let self, self.aufnahme == nummer else { return }
+            guard let self, self.aufnahme == nummer, self.hatMikro else { return }
             self.bereit = true
+        }, startErsetzt: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.aufnahme == nummer else { return }
+                self.mikroWechsel()
+            }
         })
+        mikroStart = Sprache.shared.startNr
     }
+
+    private func mikroWechsel() {
+        guard hoert else { return }
+        hoert = false; bereit = false; prueft = false
+        sendenNachStopp = false
+        let f = fertig; fertig = nil
+        f?(text, "Das Mikrofon wurde gewechselt. Bitte prüfe deinen Entwurf.")
+    }
+
     private func empfang(_ d: [String: Any]) {
         guard hoert else { return }
+        if !hatMikro {
+            // Ein anderer Start schließt den alten Versuch mit dem bisherigen Text ab.
+            guard d["fertig"] as? Bool == true else { return }
+            if let ergebnis = d["text"] as? String, !ergebnis.isEmpty { text = ergebnis }
+            mikroWechsel()
+            return
+        }
         if d["art"] as? String == "pegel" { pegel = (d["wert"] as? Float).map(Double.init) ?? (d["wert"] as? Double) ?? 0; return }
         if d["fehler"] == nil { text = d["text"] as? String ?? text }
         if d["prueft"] as? Bool == true { prueft = true; pegel = 0 }
@@ -3010,6 +3035,8 @@ final class ChatMikro: ObservableObject {
     }
     func stop() {
         guard hoert, !prueft else { return }
+        // Der ausstehende Abschluss oder startErsetzt liefert den Entwurf zurück.
+        guard hatMikro else { sendenNachStopp = false; return }
         guard bereit else {
             let rueckgabe = fertig
             abbrechen()
@@ -3022,12 +3049,13 @@ final class ChatMikro: ObservableObject {
 
     func abbrechen() {
         guard hoert else { return }
+        let meine = hatMikro
         aufnahme = UUID()
         fertig = nil
         hoert = false
         prueft = false
         sendenNachStopp = false
-        Sprache.shared.abbrechen()
+        if meine { Sprache.shared.abbrechen() }
     }
 }
 

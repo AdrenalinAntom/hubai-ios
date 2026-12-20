@@ -277,11 +277,33 @@ test('Neue Aktionszeile: alle Aktionen erhalten, Bewertung mit Auswahlzustand, N
   const menu = z.slice(z.indexOf('let mehr = Menu'), z.indexOf('.accessibilityLabel("Mehr")'));
   for (const s of ['Teilen', 'Nochmal', 'Gut', 'Nicht gut', 'Text auswählen', 'Darauf antworten']) assert.ok(menu.includes('Label("' + s + '"'), s);
   assert.match(menu, /umgebung\.teilenText\(ChatParser\.klartext\(n\.text\)\)/);
-  assert.match(menu, /if letzte && !m\.laeuft \{ Button \{ Task \{ await m\.nochmal\(\) \}/);
+  assert.match(menu, /if letzte && !m\.laeuft \{ Button \{ antwortWiederholen\(chat, stand: stand, antwort: n\) \}/);
   assert.match(menu, /bewerten\(n\.id, 1\)[\s\S]*accessibilityValue\(b == 1 \? "ausgewählt"[\s\S]*bewerten\(n\.id, -1\)[\s\S]*accessibilityValue\(b == -1 \? "ausgewählt"/);
   assert.match(z, /UIPasteboard\.general\.string = ChatParser\.kopiertext\(n\.text\)/);
   assert.match(z, /accessibilityLabel\("Kopieren"\)/);
   assert.match(z, /eingabe = "Zu deiner Antwort: "; fokus = true/);
+});
+
+test('Nochmal bindet beide Aktionszeilen vor dem Tippen an den angezeigten Verlauf', () => {
+  const alt=swift.slice(swift.indexOf('private func aktionsZeile('),swift.indexOf('private func menueFrei('));
+  for (const zeile of [alt,neueZeile()]) {
+    assert.match(zeile,/let chat = m\.id\s+let stand = m\.antwortStand[\s\S]*if letzte && !m\.laeuft \{[^\n]*antwortWiederholen\(chat, stand: stand, antwort: n\)/);
+  }
+  const aktion=swift.split('private func antwortWiederholen(')[1].split('\n    }')[0];
+  assert.match(aktion,/Task \{[\s\S]*guard !wechselt, wechselZiel == nil, !verlassen, !seitenleiste else \{ return \}\s+await m\.nochmal\(chat: chat, stand: stand, antwort: antwort\)/);
+  assert.equal(swift.match(/m\.nochmal\(/g)?.length,1);
+});
+
+test('Nochmal prüft nach dem Task-Wechsel die Auswahl, auch bei A → B → A und gleichen Nachrichten-IDs', () => {
+  assert.match(modell,/private\(set\) var antwortStand = UUID\(\)/);
+  assert.match(modell,/var nachrichten: \[ChatNachricht\] = \[\] \{\s*didSet \{ antwortStand = UUID\(\) \}/);
+  assert.match(methode('wechseln'), /nachrichten = \[\]/);
+  assert.match(methode('laden'), /if neuesAussehen && neu != nachrichten \{ nachrichten = neu \}/);
+  const aktion=methode('nochmal');
+  assert.match(aktion,/guard !gesperrt, !sendet, !laeuft else \{ return \}/);
+  assert.match(aktion,/guard geladen, !istNeu, chat == id, stand == antwortStand,\s*nachrichten\.last == antwort,[\s\S]*let du = nachrichten\.last\(where: \{ \$0\.wer == "du" \}\) else \{\s*melden\("[^"]+"\)\s*return\s*\}\s*_ = await senden\(du\.text, anhaenge: du\.anhaenge\)/);
+  assert.equal(aktion.match(/\bawait\b/g)?.length,1,'Kein Warten zwischen Prüfung und Übergabe');
+  assert.doesNotMatch(aktion,/HubaiAPI|UserDefaults|\.prefix\(|\.trimmingCharacters/);
 });
 
 test('Neue Aktionszeile: ohne seitliches Scrollen, 44er Flächen, Umbruch statt Abschneiden; alte Zeile unverändert', () => {

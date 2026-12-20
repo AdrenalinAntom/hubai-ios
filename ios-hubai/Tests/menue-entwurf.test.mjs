@@ -10,12 +10,20 @@ const frei = funktion('menueFrei');
 const regeln = [...frei.matchAll(/guard (.*?) else \{ m\.melden\("[^"]+"\) return false \}/g)]
   .flatMap(m => m[1].split(', '));
 
+test('Auch das bisherige Aussehen schützt den Entwurf beim Bearbeiten, Antworten und Bewerten', () => {
+  const alt=funktion('aktionsZeile');
+  assert.match(alt, /let chat = m.id .*Button \{ guard menueFrei\(chat, n\) else \{ return \} eingabe = "Zu deiner Antwort: "; fokus = true \} label: \{ Label\("Darauf antworten"/);
+  assert.match(alt, /"Nicht gut".*bewerten\(n.id, -1\) \{ menueFrei\(chat, n\) \}/);
+  assert.doesNotMatch(du+alt+wert+frei, /!umgebung\.neu \|\| (?:menueFrei|darfEinfuegen)/);
+  assert.ok(['!versand','!m.sendet','!entwurfAktiv'].every(r=>regeln.includes(r)));
+});
+
 test('Herkunft vor dem Menü, Prüfung im Knopf vor Text und Fokus', () => {
-  assert.match(du, /let chat = m.id .*\.contextMenu \{ .*Button \{ guard !umgebung\.neu \|\| menueFrei\(chat, n\) else \{ return \} eingabe = text; fokus = true \} label: \{ Label\("Bearbeiten"/);
+  assert.match(du, /let chat = m.id .*\.contextMenu \{ .*Button \{ guard menueFrei\(chat, n\) else \{ return \} eingabe = text; fokus = true \} label: \{ Label\("Bearbeiten"/);
   assert.match(mehr, /let chat = m.id .*let mehr = Menu .*Button \{ guard menueFrei\(chat, n\) else \{ return \} eingabe = "Zu deiner Antwort: "; fokus = true \} label: \{ Label\("Darauf antworten"/);
   assert.match(mehr, /Button \{ bewerten\(n.id, 1\) \} label: \{ Label\("Gut"/);
   assert.match(mehr, /Button \{ bewerten\(n.id, -1\) \{ menueFrei\(chat, n\) \} \} label: \{ Label\("Nicht gut"/);
-  assert.match(wert, /bewertung\[id\] = bewertung\[id\] == w \? 0 : w UserDefaults.* if bewertung\[id\] == -1 && \(!umgebung.neu \|\| darfEinfuegen\(\)\) \{ eingabe = "Das war nicht gut, weil "; fokus = true \}/);
+  assert.match(wert, /bewertung\[id\] = bewertung\[id\] == w \? 0 : w UserDefaults.* if bewertung\[id\] == -1 && darfEinfuegen\(\) \{ eingabe = "Das war nicht gut, weil "; fokus = true \}/);
   assert.match(frei, /return false \} return true$/);
   assert.doesNotMatch(frei, /(?:\w+ = [^=]|Task|await|asyncAfter|senden\()/);
   assert.match(swift, /var wechselGesperrt: Bool \{\s*umgebung.neu && \(versand \|\| m.sendet \|\| entwurfAktiv\)/);
@@ -37,7 +45,8 @@ function oeffnen(s, aktion) {
       'chat == m.id': chat === s.id, '!m.istNeu': s.id !== 'neu', 'm.geladen': !s.laedt,
       'm.nachrichten.contains(nachricht)': !s.entfernt, 'wechselZiel == nil': !s.ziel,
       'entwurfFehler == nil': !s.fehler, 'auswahl.isEmpty': !s.auswahl, 'm.entwurf.isEmpty': !s.live,
-      '!wechselGesperrt': !(s.text || s.datei || s.foto || s.upload || s.hoert || s.prueft || s.versand || s.sendet),
+      '!entwurfAktiv': !(s.text || s.datei || s.foto || s.upload || s.hoert || s.prueft),
+      '!versand': !s.versand, '!m.sendet': !s.sendet,
       ...Object.fromEntries(sperren.map(k => ['!' + k, !s[k]]))
     };
     if (!regeln.every(r => erlaubt[r])) { s.hinweis = true; return; }

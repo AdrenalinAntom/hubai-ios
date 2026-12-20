@@ -642,7 +642,12 @@ final class ChatModell: ObservableObject {
     @Published var titel: String
     var neuesAussehen = false
     @Published var projekt: ProjektInfo?
-    @Published var nachrichten: [ChatNachricht] = []
+    // Ein offenes Antwortmenü kann den Chatwechsel überleben. Ein neuer
+    // Verlauf entwertet es auch bei gleichen IDs oder nach A → B → A.
+    private(set) var antwortStand = UUID()
+    @Published var nachrichten: [ChatNachricht] = [] {
+        didSet { antwortStand = UUID() }
+    }
     @Published var freigaben: [ChatFreigabe] = []
     @Published var laeuft = false
     @Published var schritte: [ChatSchritt] = []
@@ -815,9 +820,15 @@ final class ChatModell: ObservableObject {
         await laden()
     }
 
-    /// Antwort nochmal erzeugen: letzte eigene Nachricht erneut schicken
-    func nochmal() async {
-        guard !laeuft, nachrichten.last(where: { $0.wer != "system" })?.wer != "fehler", let du = nachrichten.last(where: { $0.wer == "du" }) else { return }
+    /// Nur die Frage zur weiterhin angezeigten letzten Antwort wiederholen.
+    func nochmal(chat: String, stand: UUID, antwort: ChatNachricht) async {
+        guard !gesperrt, !sendet, !laeuft else { return }
+        guard geladen, !istNeu, chat == id, stand == antwortStand,
+              nachrichten.last == antwort, antwort.wer != "fehler",
+              let du = nachrichten.last(where: { $0.wer == "du" }) else {
+            melden("Bitte öffne die letzte Antwort erneut.")
+            return
+        }
         _ = await senden(du.text, anhaenge: du.anhaenge)
     }
 
@@ -1997,7 +2008,7 @@ struct ChatAnsicht: View {
                 .contextMenu {
                     Button { UIPasteboard.general.string = text; m.melden("Kopiert") } label: { Label("Kopieren", systemImage: "doc.on.doc") }
                     Button {
-                        guard !umgebung.neu || menueFrei(chat, n) else { return }
+                        guard menueFrei(chat, n) else { return }
                         eingabe = text; fokus = true
                     } label: { Label("Bearbeiten", systemImage: "pencil") }
                     Button { auswahlText = AuswahlTextEintrag(text: text) } label: { Label("Text auswählen", systemImage: "selection.pin.in.out") }
@@ -2067,8 +2078,17 @@ struct ChatAnsicht: View {
         }
     }
 
+    private func antwortWiederholen(_ chat: String, stand: UUID, antwort: ChatNachricht) {
+        Task {
+            guard !wechselt, wechselZiel == nil, !verlassen, !seitenleiste else { return }
+            await m.nochmal(chat: chat, stand: stand, antwort: antwort)
+        }
+    }
+
     /// Unter jeder Antwort (H5): Kopieren, Vorlesen, Teilen, Nochmal, Daumen
     private func aktionsZeile(_ n: ChatNachricht, letzte: Bool) -> some View {
+        let chat = m.id
+        let stand = m.antwortStand
         let b = bewertung[n.id] ?? 0
         let knoepfe = HStack(spacing: 0) {
             klein("doc.on.doc", "Kopieren") { UIPasteboard.general.string = ChatParser.kopiertext(n.text); UINotificationFeedbackGenerator().notificationOccurred(.success); m.melden("Kopiert") }
@@ -2076,12 +2096,15 @@ struct ChatAnsicht: View {
                 if vorleser.aktiv == n.id { vorleser.stopp() } else { vorleser.lesen(n.text, id: n.id) }
             }
             klein("square.and.arrow.up", "Teilen") { umgebung.teilenText(ChatParser.klartext(n.text)) }
-            if letzte && !m.laeuft { klein("arrow.clockwise", "Nochmal") { Task { await m.nochmal() } } }
+            if letzte && !m.laeuft { klein("arrow.clockwise", "Nochmal") { antwortWiederholen(chat, stand: stand, antwort: n) } }
             klein(b == 1 ? "hand.thumbsup.fill" : "hand.thumbsup", "Gut", an: b == 1) { bewerten(n.id, 1) }
-            klein(b == -1 ? "hand.thumbsdown.fill" : "hand.thumbsdown", "Nicht gut", an: b == -1) { bewerten(n.id, -1) }
+            klein(b == -1 ? "hand.thumbsdown.fill" : "hand.thumbsdown", "Nicht gut", an: b == -1) { bewerten(n.id, -1) { menueFrei(chat, n) } }
             Menu {
                 Button { auswahlText = AuswahlTextEintrag(text: ChatParser.kopiertext(n.text)) } label: { Label("Text auswählen", systemImage: "selection.pin.in.out") }
-                Button { eingabe = "Zu deiner Antwort: "; fokus = true } label: { Label("Darauf antworten", systemImage: "arrowshape.turn.up.left") }
+                Button {
+                    guard menueFrei(chat, n) else { return }
+                    eingabe = "Zu deiner Antwort: "; fokus = true
+                } label: { Label("Darauf antworten", systemImage: "arrowshape.turn.up.left") }
             } label: {
                 Image(systemName: "ellipsis").font(.system(size: 15, weight: .medium)).foregroundColor(stil.leise).frame(width: 44, height: 44).contentShape(Rectangle())
             }
@@ -2119,7 +2142,8 @@ struct ChatAnsicht: View {
             m.melden("Bitte öffne das Menü erneut.")
             return false
         }
-        guard !wechselGesperrt, !fokus, entwurfFehler == nil, !ausSprache,
+        // wechselGesperrt berücksichtigt Entwürfe nur im neuen Aussehen.
+        guard !versand, !m.sendet, !entwurfAktiv, !fokus, entwurfFehler == nil, !ausSprache,
               !druck.aktiv, !mikroBeruehrt, !sprachmodus, !m.laedtHoch,
               auswahl.isEmpty, !fotosAuf, !dateienAuf, !kameraAuf,
               !vorschlagSendet, !m.laeuft, m.entwurf.isEmpty else {
@@ -2133,7 +2157,7 @@ struct ChatAnsicht: View {
         UISelectionFeedbackGenerator().selectionChanged()
         bewertung[id] = bewertung[id] == w ? 0 : w
         UserDefaults.standard.set(bewertung, forKey: "hubaiBewertung")
-        if bewertung[id] == -1 && (!umgebung.neu || darfEinfuegen()) {
+        if bewertung[id] == -1 && darfEinfuegen() {
             eingabe = "Das war nicht gut, weil "; fokus = true
         }
     }
@@ -2163,6 +2187,7 @@ struct ChatAnsicht: View {
     /// Kein seitliches Scrollen: bei wenig Platz (320 pt, große Schrift) bricht „Vorlesen“ in eine eigene Zeile um.
     private func aktionsZeileNeu(_ n: ChatNachricht, letzte: Bool) -> some View {
         let chat = m.id
+        let stand = m.antwortStand
         let b = bewertung[n.id] ?? 0
         let liest = vorleser.aktiv == n.id
         let kopieren = Button {
@@ -2188,7 +2213,7 @@ struct ChatAnsicht: View {
                 }
             }
             Button { umgebung.teilenText(ChatParser.klartext(n.text)) } label: { Label("Teilen", systemImage: "square.and.arrow.up") }
-            if letzte && !m.laeuft { Button { Task { await m.nochmal() } } label: { Label("Nochmal", systemImage: "arrow.clockwise") } }
+            if letzte && !m.laeuft { Button { antwortWiederholen(chat, stand: stand, antwort: n) } label: { Label("Nochmal", systemImage: "arrow.clockwise") } }
             Button { bewerten(n.id, 1) } label: { Label("Gut", systemImage: b == 1 ? "hand.thumbsup.fill" : "hand.thumbsup") }
                 .accessibilityValue(b == 1 ? "ausgewählt" : "")
             Button { bewerten(n.id, -1) { menueFrei(chat, n) } } label: { Label("Nicht gut", systemImage: b == -1 ? "hand.thumbsdown.fill" : "hand.thumbsdown") }

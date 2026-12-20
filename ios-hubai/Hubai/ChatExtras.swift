@@ -61,12 +61,48 @@ struct ChatEintrag: Identifiable, Equatable {
     var ki: String? = nil
 }
 
+/// Checklisten gehören zum Thread, nicht zum gesamten Projekt oder zum Werkzeugprotokoll.
+enum LaufStand: Equatable {
+    case aktiv, abruf, freigabe
+    case checkliste(Int, Int)
+
+    var wartend: Bool { self == .abruf || self == .freigabe }
+
+    init(_ x: [String: Any], ziel: [String: Any]) {
+        func flag(_ wert: Any?) -> Bool? {
+            guard let n = wert as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return nil }
+            return n.boolValue
+        }
+        func zahl(_ wert: Any?) -> Int? {
+            guard let n = wert as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+                  let i = n as? Int, i <= 9_007_199_254_740_991 else { return nil }
+            return i
+        }
+        let abruf = flag(x["abrufWartet"])
+        let freigabe = flag(x["wartet"])
+        if abruf == true { self = .abruf; return }
+        if freigabe == true { self = .freigabe; return }
+        guard x["art"] as? String == "projekt", ziel["b"] as? String == "projekte",
+              abruf == false, freigabe == false, x["privat"] == nil || flag(x["privat"]) == false,
+              let pid = ziel["pid"] as? String, !pid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let tid = ziel["tid"] as? String, !tid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              x["pid"] == nil || x["pid"] as? String == pid,
+              x["tid"] == nil || x["tid"] as? String == tid,
+              x["projektInfo"] == nil || (x["projektInfo"] as? [String: Any])?["id"] as? String == pid,
+              let stand = x["checkstand"] as? [String: Any],
+              let fertig = zahl(stand["fertig"]), let alle = zahl(stand["alle"]),
+              alle > 0, fertig >= 0, fertig <= alle else { self = .aktiv; return }
+        self = .checkliste(fertig, alle)
+    }
+}
+
 /// Ein laufender Lauf aus dem gemeinsamen Strom (/z/live): Chat, Projekt oder Zeitplan (Entwurf U2 „Läuft gerade“)
 struct LaufKurz: Identifiable, Equatable {
     let id: String
     let titel: String
     let ki: String
     let schritt: String
+    let stand: LaufStand
     let chat: String?
     let pid: String?
     let tid: String?
@@ -158,7 +194,8 @@ final class ChatListe: ObservableObject {
         return chats.filter { $0.titel.localizedCaseInsensitiveContains(s) }
     }
 
-    @Published var laeufe: [LaufKurz] = []
+    @Published private(set) var laeufe: [LaufKurz] = []
+    @Published private(set) var liveFehler = false
 
     static func eintraege(_ j: [String: Any]) -> [ChatEintrag] {
         (j["gespraeche"] as? [[String: Any]] ?? []).compactMap { g in
@@ -176,19 +213,35 @@ final class ChatListe: ObservableObject {
         if let j = try? await HubaiAPI.post("projekte", [:]) {
             projekte = (j["projekte"] as? [[String: Any]] ?? []).compactMap { ProjektInfo($0) }
         }
-        if let j = try? await HubaiAPI.post("live", [:]) {
-            let roh = j["laeufe"] as? [[String: Any]] ?? []
+    }
+
+    // Nur solange die Seitenleiste sichtbar ist. Keine erneute Suche oder Verlaufsabfrage.
+    func laeufeBeobachten(sichtbar: Bool) async {
+        guard !Task.isCancelled else { return }
+        if !laeufe.isEmpty { laeufe = [] }
+        if liveFehler { liveFehler = false }
+        guard sichtbar else { return }
+        while !Task.isCancelled {
+            let antwort = (try? await HubaiAPI.post("live", [:])) ?? [:]
+            guard !Task.isCancelled else { return }
+            let daten = antwort["laeufe"] as? [[String: Any]]
+            let roh = daten ?? []
+            var gesehen = Set<String>()
             var l: [LaufKurz] = []
             for x in roh {
-                guard let id = x["id"] as? String else { continue }
+                guard let id = x["id"] as? String, !id.isEmpty, gesehen.insert(id).inserted else { continue }
                 let schritte = x["schritte"] as? [[String: Any]] ?? []
                 let ziel = x["ziel"] as? [String: Any] ?? [:]
                 let chat: String? = (ziel["b"] as? String) == "hubai" ? (ziel["id"] as? String) : nil
-                l.append(LaufKurz(id: id, titel: x["titel"] as? String ?? "Hubai arbeitet", ki: x["ki"] as? String ?? "", schritt: schritte.last?["text"] as? String ?? "", chat: chat,
+                l.append(LaufKurz(id: id, titel: x["titel"] as? String ?? "Hubai arbeitet", ki: x["ki"] as? String ?? "", schritt: schritte.last?["text"] as? String ?? "", stand: LaufStand(x, ziel: ziel), chat: chat,
                     pid: (ziel["pid"] ?? x["pid"]) as? String, tid: (ziel["tid"] ?? x["tid"]) as? String,
                     projektName: x["unter"] as? String, projektInfo: ProjektInfo(x["projektInfo"])))
             }
-            laeufe = l
+            if laeufe != l { laeufe = l }
+            let fehler = daten == nil
+            if liveFehler != fehler { liveFehler = fehler }
+            let pause: UInt64 = l.isEmpty ? 30 : 10
+            do { try await Task.sleep(nanoseconds: pause * 1_000_000_000) } catch { return }
         }
     }
 
@@ -232,6 +285,7 @@ struct ChatSeitenleiste: View {
     let gehe: ([String: Any]) -> Void
     let schliessen: () -> Void
     @StateObject private var liste = ChatListe()
+    @Environment(\.scenePhase) private var phase
     @State private var umbenennen: ChatEintrag?
     @State private var neuerName = ""
     @State private var loeschen: ChatEintrag?
@@ -315,6 +369,8 @@ struct ChatSeitenleiste: View {
     var body: some View {
         let breite = min(330, UIScreen.main.bounds.width * 0.84)
         let suchlauf = liste.suchlauf
+        let treffer = liste.treffer
+        let laufSichtbar = phase == .active && treffer == nil && titelDetails == nil
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundColor(stil.leise)
@@ -333,7 +389,7 @@ struct ChatSeitenleiste: View {
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if let t = liste.treffer {
+                    if let t = treffer {
                         abschnitt("TREFFER")
                         suchhinweis(leer: t.isEmpty)
                         ForEach(t) { c in chatZeile(c) }
@@ -341,8 +397,12 @@ struct ChatSeitenleiste: View {
                         aktion("square.and.pencil", "Neuer Chat", Color(red: 0.3, green: 0.55, blue: 1)) { waehlen("neu", "") }
                         aktion("waveform", "Sprachmodus", Color(red: 0.96, green: 0.65, blue: 0.14)) { sprachmodus() }
                         aktion("bolt.fill", "Live & Verlauf", Color(red: 0.24, green: 0.84, blue: 0.55)) { gehe(["b": "live", "hb": 1]) }
-                        if !liste.laeufe.isEmpty {
-                            abschnitt("LÄUFT GERADE")
+                        if laufSichtbar && liste.liveFehler {
+                            Text("Aktivität nicht verfügbar").font(.caption).foregroundColor(stil.leise)
+                                .padding(.horizontal, 18).padding(.vertical, 8)
+                        }
+                        if laufSichtbar && !liste.laeufe.isEmpty {
+                            abschnitt("AKTIVITÄT")
                             if neu {
                                 ForEach(liste.gruppiert) { gruppe in
                                     if let info = gruppe.projekt { projektZeile(info) }
@@ -396,6 +456,7 @@ struct ChatSeitenleiste: View {
         .background(stil.bg.ignoresSafeArea())
         .overlay(Rectangle().fill(stil.rand).frame(width: 0.5).ignoresSafeArea(), alignment: .trailing)
         .task { await liste.laden() }
+        .task(id: laufSichtbar) { await liste.laeufeBeobachten(sichtbar: laufSichtbar) }
         .task(id: suchlauf) { await liste.trefferLaden(suchlauf) }
         .sheet(item: $titelDetails) { eintrag in titelAnsicht(eintrag) }
         .alert("Chat umbenennen", isPresented: Binding(get: { umbenennen != nil }, set: { if !$0 { umbenennen = nil } }), presenting: umbenennen) { c in
@@ -534,9 +595,24 @@ extension ChatSeitenleiste {
                     if let info { ProjektLabel(info: info) }
                     listenTitel(l.titel)
                     if !unten.isEmpty { Text(unten).font(.caption).foregroundColor(stil.leise).lineLimit(1) }
+                    switch l.stand {
+                    case .checkliste(let fertig, let alle):
+                        Text("Checkliste · \(fertig) von \(alle)")
+                            .font(.caption.monospacedDigit()).foregroundColor(stil.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                        ProgressView(value: Double(fertig), total: Double(alle))
+                            .progressViewStyle(.linear).tint(KiFarbe.farbe(l.ki))
+                            .accessibilityHidden(true)
+                    case .abruf:
+                        Text("Ausgabe steht aus").font(.caption).foregroundColor(stil.text)
+                    case .freigabe:
+                        Text("Wartet auf Freigabe").font(.caption).foregroundColor(stil.text)
+                    case .aktiv:
+                        EmptyView()
+                    }
                 }
                 Spacer(minLength: 0)
-                Circle().fill(Color.green).frame(width: 7, height: 7).shadow(color: .green, radius: 4)
+                Circle().fill(l.stand.wartend ? Color.orange : Color.green).frame(width: 7, height: 7)
             }
             .padding(.horizontal, 10).padding(.vertical, 9)
             .padding(.horizontal, 8)

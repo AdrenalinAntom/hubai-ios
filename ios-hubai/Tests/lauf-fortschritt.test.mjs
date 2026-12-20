@@ -1,0 +1,65 @@
+// Quellprüfungen und synthetisches Modell für die iPhone-Seitenleiste, kein Gerätetest.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const swift = readFileSync(new URL('../Hubai/ChatExtras.swift',import.meta.url),'utf8');
+const parse = swift.slice(swift.indexOf('enum LaufStand:'),swift.indexOf('struct LaufKurz:'));
+const poll = swift.slice(swift.indexOf('func laeufeBeobachten'),swift.indexOf('// Die Eingabe entwertet'));
+const zeile = swift.slice(swift.indexOf('func laufZeile('),swift.indexOf('// MARK: - Sprachmodus'));
+const projekt = {art:'projekt',ziel:{b:'projekte',pid:'p',tid:'t'},projektInfo:{id:'p'},
+  wartet:false,abrufWartet:false,checkstand:{fertig:2,alle:5},n:36,schritte:[{text:'Test'}]};
+
+function stand(x) {
+  if (x.abrufWartet===true) return 'abruf';
+  if (x.wartet===true) return 'freigabe';
+  const z = x.ziel, c = x.checkstand;
+  if (x.art!=='projekt' || z?.b!=='projekte' || !z.pid?.trim() || !z.tid?.trim()
+      || x.abrufWartet!==false || x.wartet!==false || ('privat' in x && x.privat!==false)
+      || ('pid' in x && x.pid!==z.pid) || ('tid' in x && x.tid!==z.tid)
+      || ('projektInfo' in x && x.projektInfo?.id!==z.pid)
+      || !Number.isSafeInteger(c?.fertig) || !Number.isSafeInteger(c?.alle)
+      || c.alle<=0 || c.fertig<0 || c.fertig>c.alle) return null;
+  return [c.fertig,c.alle];
+}
+
+test('Nur echte Checklisten des passenden Projektthreads, niemals Loglänge oder Gesamtprojekt',()=>{
+  assert.match(parse,/x\["art"\].*"projekt"[^]*ziel\["b"\].*"projekte"[^]*ziel\["pid"\][^]*ziel\["tid"\][^]*x\["checkstand"\]/);
+  assert.doesNotMatch(parse,/schritte|\["n"\]/);
+  assert.match(parse,/CFGetTypeID\(n\) != CFBooleanGetTypeID\(\)/);
+  assert.match(parse,/alle > 0, fertig >= 0, fertig <= alle/);
+  for (const fertig of [0,2,5]) assert.deepEqual(stand({...projekt,checkstand:{fertig,alle:5}}),[fertig,5]);
+  for (const bad of [{art:'chat'},{ziel:{b:'projekte',pid:'p'}},{ziel:{...projekt.ziel,pid:' '}},
+    {privat:true},{pid:'q'},{tid:'u'},{projektInfo:{id:'q'}},{abrufWartet:undefined},{wartet:1},
+    {checkstand:null}]) assert.equal(stand({...projekt,...bad}),null);
+  for (const [fertig,alle] of [[0,0],[6,5],[-1,2],[true,5],[1,'2'],[0.3,1],[0,2**53]])
+    assert.equal(stand({...projekt,checkstand:{fertig,alle}}),null);
+});
+
+test('Warten hat Vorrang, Checklistenwert, letzte Aktion und Sprungziel bleiben getrennt',()=>{
+  assert.match(swift,/stand: LaufStand\(x, ziel: ziel\)/);
+  assert.match(zeile,/l\.schritt[^]*ziel\["tid"\] = l\.tid[^]*switch l\.stand/);
+  assert.match(zeile,/Wartet auf Freigabe/);
+  assert.match(zeile,/Ausgabe steht aus/);
+  assert.match(zeile,/ProgressView\(value: Double\(fertig\), total: Double\(alle\)\)/);
+  assert.match(zeile,/accessibilityHidden\(true\)/);
+  assert.match(zeile,/l\.stand\.wartend \? Color\.orange : Color\.green/);
+  assert.equal(stand({...projekt,abrufWartet:true}),'abruf');
+  assert.equal(stand({...projekt,art:'chat',wartet:true}),'freigabe');
+});
+
+test('Nur sichtbare Aktivität aktualisieren, nach Abbruch nichts veröffentlichen, Fehler leeren',()=>{
+  assert.match(swift,/phase == \.active && treffer == nil && titelDetails == nil/);
+  assert.match(swift,/\.task\(id: laufSichtbar\)[^]*await liste\.laeufeBeobachten/);
+  assert.equal(swift.match(/HubaiAPI\.post\("live"/g)?.length,1);
+  assert.match(poll,/while !Task\.isCancelled[^]*await HubaiAPI\.post\("live"[^]*guard !Task\.isCancelled else \{ return \}[^]*if laeufe != l[^]*Task\.sleep/);
+  assert.match(poll,/let roh = [^\n]*\?\? \[\]/);
+  assert.match(poll,/antwort\["laeufe"\]/);
+  assert.doesNotMatch(poll,/\.post\("(chats|projekte)"|Task\.detached|Timer/);
+  const anzeige = (alt,antwort,abbruch) => abbruch ? alt : antwort?.laeufe?.map(stand) ?? [];
+  const alt = anzeige([], {laeufe:[projekt]}, false);
+  assert.deepEqual(alt,[[2,5]]);
+  assert.deepEqual(anzeige(alt,{laeufe:[]},false),[]);
+  assert.deepEqual(anzeige(alt,null,false),[]);
+  assert.deepEqual(anzeige([], {laeufe:[projekt]},true),[]);
+});

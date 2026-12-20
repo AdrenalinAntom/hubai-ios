@@ -1268,7 +1268,7 @@ struct KartenAnsicht: View {
     var body: some View {
         switch art {
         case "balken": BalkenAnsicht(wert: wert, stil: stil)
-        case "quellen": QuellenChips(wert: wert, stil: stil, aktionen: aktionen)
+        case "quellen": QuellenChips(wert: wert, stil: stil, aktionen: aktionen).id(wert)
         case "ordner":
             zeile(symbol: "folder.fill", farbe: Color(red: 0.96, green: 0.65, blue: 0.14), titel: (wert as NSString).lastPathComponent, unter: (wert as NSString).deletingLastPathComponent.isEmpty ? "Ordner" : "Ordner · " + (wert as NSString).deletingLastPathComponent) {
                 aktionen.gehe(["b": "dateien", "ordner": wert])
@@ -1344,21 +1344,83 @@ struct QuellenChips: View {
     let wert: String
     let stil: ChatStil
     let aktionen: ChatAktionen
+    @State private var zeigtAlle = false
+
     var body: some View {
-        let urls = wert.split(separator: "|").compactMap { URL(string: $0.trimmingCharacters(in: .whitespaces)) }.filter { $0.scheme?.hasPrefix("http") == true }.prefix(6)
-        FlussLayout(abstand: 6) {
-            ForEach(Array(urls.enumerated()), id: \.offset) { i, u in
-                Button { aktionen.web(u) } label: {
-                    HStack(spacing: 5) {
-                        RoundedRectangle(cornerRadius: 3).fill(BalkenAnsicht.farben[i % BalkenAnsicht.farben.count]).frame(width: 10, height: 10)
-                        Text(u.host?.replacingOccurrences(of: "www.", with: "") ?? "Quelle").font(.caption).foregroundColor(stil.text.opacity(0.85))
+        let urls = wert.split(separator: "|").compactMap { teil -> URL? in
+            guard let u = URL(string: teil.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  let schema = u.scheme?.lowercased(), schema == "https" || schema == "http",
+                  u.host?.isEmpty == false else { return nil }
+            return u
+        }
+        // Bis zu sechs Ziele direkt in der Antwort, längere Listen separat und scrollbar.
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(stride(from: 0, to: min(urls.count, 6), by: 2)), id: \.self) { i in
+                if i + 1 < urls.count {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            quelle(urls[i], nr: i + 1)
+                            quelle(urls[i + 1], nr: i + 2)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .leading, spacing: 2) {
+                            quelle(urls[i], nr: i + 1)
+                            quelle(urls[i + 1], nr: i + 2)
+                        }
                     }
-                    .padding(.horizontal, 9).padding(.vertical, 5)
-                    .background(Capsule().fill(stil.fl2))
+                } else {
+                    quelle(urls[i], nr: i + 1)
+                }
+            }
+            if urls.count > 6 {
+                Button { zeigtAlle = true } label: {
+                    Label("Alle \(urls.count) Quellen", systemImage: "list.bullet")
+                        .font(.subheadline.weight(.medium)).foregroundColor(stil.akzent)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .sheet(isPresented: $zeigtAlle) {
+                    NavigationStack {
+                        List(urls.indices, id: \.self) { i in
+                            quelle(urls[i], nr: i + 1)
+                        }
+                        .listStyle(.plain)
+                        .navigationTitle("Quellen")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Fertig") { zeigtAlle = false }
+                            }
+                        }
+                    }
+                }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func quelle(_ u: URL, nr: Int) -> some View {
+        let host = u.host ?? "Quelle"
+        let farbe = BalkenAnsicht.farben[(nr - 1) % BalkenAnsicht.farben.count]
+        return Button { aktionen.web(u) } label: {
+            HStack(spacing: 6) {
+                Text("\(nr)").font(.caption.weight(.semibold).monospacedDigit())
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .background(Capsule().fill(farbe.opacity(0.22)))
+                Text(verbatim: host).font(.caption)
+                    .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+            }
+            .foregroundColor(stil.text)
+            .multilineTextAlignment(.leading)
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(stil.fl2))
+            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Quelle \(nr), \(host)"))
+        .accessibilityHint("Öffnet die Webseite")
     }
 }
 

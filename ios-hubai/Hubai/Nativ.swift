@@ -1261,11 +1261,12 @@ struct ChatAnsicht: View {
             }
         }
         .onChange(of: mic.hoert) { aktiv in if !aktiv { diktatVergleich = nil } }
-        .photosPicker(isPresented: $fotosAuf, selection: $auswahl, maxSelectionCount: 10,
+        .photosPicker(isPresented: $fotosAuf, selection: $auswahl, maxSelectionCount: max(1, freieAnhangplaetze),
                       selectionBehavior: umgebung.neu ? .ordered : .default, matching: .any(of: [.images, .videos]))
         .fileImporter(isPresented: $dateienAuf, allowedContentTypes: [.item], allowsMultipleSelection: true) { erg in
             guard case .success(let urls) = erg else { return }
             if umgebung.neu {
+                guard hatAnhangplatz(urls.count) else { return }
                 auswahlAnhaengen(urls.map { AnhangEntwurf(datei: $0) })
             } else {
                 Task { for u in urls { await dateiHochladen(u) } }
@@ -1329,8 +1330,14 @@ struct ChatAnsicht: View {
             gestartet = true
             switch start {
             case "sprache": DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { sprachmodus = true }
-            case "foto": DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { fotosAuf = true }
-            case "kamera": DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { kameraAuf = UIImagePickerController.isSourceTypeAvailable(.camera); if !kameraAuf { fotosAuf = true } }
+            case "foto": DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                if hatAnhangplatz() { fotosAuf = true }
+            }
+            case "kamera": DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                guard hatAnhangplatz() else { return }
+                kameraAuf = UIImagePickerController.isSourceTypeAvailable(.camera)
+                if !kameraAuf { fotosAuf = true }
+            }
             default: if m.istNeu && !umgebung.neu { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { fokus = true } }
             }
         }
@@ -1381,7 +1388,13 @@ struct ChatAnsicht: View {
             }
             var z = z; if z["b"] as? String == "hubai" { z["id"] = mid }; umgebung.gehe(z) }
         a.senden = { t in Task { _ = await m.senden(t) } }
-        a.fragen = { p in if !anhaenge.contains(p) { anhangEntwuerfe.append(AnhangEntwurf(pfad: p)) }; fokus = true }
+        a.fragen = { p in
+            if !anhaenge.contains(p) {
+                guard hatAnhangplatz() else { return }
+                anhangEntwuerfe.append(AnhangEntwurf(pfad: p))
+            }
+            fokus = true
+        }
         a.vollbild = { l, i in vollbild = VollbildAuswahl(pfade: l, start: i) }
         a.melden = { t in m.melden(t) }
         return a
@@ -2429,10 +2442,11 @@ struct ChatAnsicht: View {
 
     private var anhangMenue: some View {
         Menu {
-            Button { fotosAuf = true } label: { Label("Fotos", systemImage: "photo.on.rectangle") }
+            Button { if hatAnhangplatz() { fotosAuf = true } } label: { Label("Fotos", systemImage: "photo.on.rectangle") }
             if umgebung.neu {
                 Button {
                     guard !versand, !m.sendet, !wechselt else { return }
+                    guard hatAnhangplatz() else { return }
                     // Erst auf ausdrücklichen Wunsch lesen. Text fügt das Textfeld selbst ein.
                     guard let bilder = UIPasteboard.general.images, !bilder.isEmpty else {
                         m.melden("Kein Bild zum Einfügen verfügbar.")
@@ -2442,17 +2456,19 @@ struct ChatAnsicht: View {
                         m.melden("Bitte höchstens 10 Bilder auf einmal einfügen.")
                         return
                     }
+                    guard hatAnhangplatz(bilder.count) else { return }
                     for bild in bilder { bildAnhaengen(bild) }
                 } label: { Label("Bilder einfügen", systemImage: "doc.on.clipboard") }
             }
             if UIImagePickerController.isSourceTypeAvailable(.camera) {
                 Button {
+                    guard hatAnhangplatz() else { return }
                     guard !umgebung.neu || kameraFrei else { return }
                     kameraAuf = true
                 } label: { Label("Kamera", systemImage: "camera") }
                 .disabled(umgebung.neu && !kameraFrei)
             }
-            Button { dateienAuf = true } label: { Label("Dateien", systemImage: "folder") }
+            Button { if hatAnhangplatz() { dateienAuf = true } } label: { Label("Dateien", systemImage: "folder") }
         } label: {
             Image(systemName: hochladend > 0 ? "hourglass" : "plus")
                 .font(.system(size: 17, weight: .semibold))
@@ -2886,11 +2902,28 @@ struct ChatAnsicht: View {
 
     static func stempel() -> String { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH-mm-ss"; return f.string(from: Date()) }
 
+    // Auch laufende und fehlgeschlagene Anhänge belegen ihren Platz bis zum
+    // Entfernen. Eine weitere Auswahl nur vollständig übernehmen.
+    private var freieAnhangplaetze: Int {
+        umgebung.neu ? max(0, 10 - anhangEntwuerfe.count) : 10
+    }
+
+    private func hatAnhangplatz(_ anzahl: Int = 1) -> Bool {
+        let frei = freieAnhangplaetze
+        guard umgebung.neu, anzahl > frei else { return true }
+        let text = frei == 0 ? "Schon 10 Anhänge. Entferne zuerst einen." :
+            "Nichts hinzugefügt. Noch \(frei) \(frei == 1 ? "Platz" : "Plätze") frei."
+        m.melden(text)
+        UIAccessibility.post(notification: .announcement, argument: text)
+        return false
+    }
+
     private func bildAnhaengen(_ bild: UIImage) {
         auswahlAnhaengen([AnhangEntwurf(bild: bild)])
     }
 
     private func auswahlAnhaengen(_ neu: [AnhangEntwurf]) {
+        guard !neu.isEmpty, hatAnhangplatz(neu.count) else { return }
         anhangEntwuerfe.append(contentsOf: neu)
         anhaengeLaden(neu)
     }

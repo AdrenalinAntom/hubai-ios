@@ -149,6 +149,54 @@ test('Alle neuen Quellen reservieren ihre Plätze vor dem Upload, Versand nur be
   assert.match(swift, /anhangEntwuerfe.removeAll \{ gesendet.contains\(\$0.id\) \}/);
 });
 
+test('Neue Auswahl vor dem Laden als Ganzes gegen die freien Plätze prüfen', () => {
+  const block = (von, bis) => swift.slice(swift.indexOf(von), swift.indexOf(bis, swift.indexOf(von)));
+  const platz = block('private var freieAnhangplaetze:', 'private func bildAnhaengen');
+  assert.match(platz, /umgebung\.neu \? max\(0, 10 - anhangEntwuerfe\.count\) : 10/);
+  assert.match(platz, /guard umgebung\.neu, anzahl > frei else \{ return true \}/);
+  assert.match(platz, /m\.melden\(text\)[\s\S]*?\.announcement, argument: text\)[\s\S]*?return false/);
+  assert.doesNotMatch(platz, /entwurfFehler =|eingabe =|removeAll|\.prefix\(/);
+  const neu = block('private func auswahlAnhaengen', 'private func anhaengeLaden');
+  assert.match(neu, /guard !neu\.isEmpty, hatAnhangplatz\(neu\.count\) else \{ return \}\s*anhangEntwuerfe\.append\(contentsOf: neu\)\s*anhaengeLaden\(neu\)/);
+  assert.match(swift, /maxSelectionCount: max\(1, freieAnhangplaetze\)/);
+  assert.match(swift, /auswahlAnhaengen\(liste\.map \{ AnhangEntwurf\(quelle: \$0\)/);
+  assert.match(swift, /guard hatAnhangplatz\(urls\.count\) else \{ return \}\s*auswahlAnhaengen\(urls\.map/);
+  const menue = block('private var anhangMenue:', 'private var eingabeAktionen:');
+  assert.match(menue, /hatAnhangplatz\(\) \{ fotosAuf = true/);
+  assert.match(menue, /hatAnhangplatz\(\) \{ dateienAuf = true/);
+  assert.match(menue, /guard hatAnhangplatz\(\) else \{ return \}\s*guard !umgebung\.neu \|\| kameraFrei/);
+  assert.match(menue, /guard hatAnhangplatz\(\) else \{ return \}[\s\S]*?UIPasteboard\.general\.images[\s\S]*?guard hatAnhangplatz\(bilder\.count\) else \{ return \}\s*for bild in bilder \{ bildAnhaengen\(bild\) \}/);
+  assert.match(swift, /if !anhaenge\.contains\(p\) \{\s*guard hatAnhangplatz\(\) else \{ return \}\s*anhangEntwuerfe\.append\(AnhangEntwurf\(pfad: p\)\)/);
+  assert.match(swift, /guard mit\.count <= 10, t\.utf16\.count <= 20000/);
+});
+
+test('Modell: mehrere Auswahlen, Fehler und Abbruch erhalten Entwurf und Reihenfolge', () => {
+  const text = '  Probe\n\tText 👋  ';
+  const versuch = (entwurf, neu) => {
+    const frei = Math.max(0, 10 - entwurf.teile.length);
+    if (!neu.length || neu.length > frei) return 0;
+    entwurf.teile.push(...neu);
+    return neu.length;
+  };
+  for (let belegt=0; belegt<=10; belegt++) {
+    for (let anzahl=0; anzahl<=12; anzahl++) {
+      const entwurf = {text,teile:Array.from({length:belegt}, (_,i)=>({id:i,status:['fertig','lädt','Fehler'][i%3]}))};
+      const vorher = structuredClone(entwurf);
+      const auswahl = Array.from({length:anzahl}, (_,i)=>({id:belegt+i,status:'lädt'}));
+      const start = versuch(entwurf,auswahl);
+      assert.equal(start, belegt+anzahl>10 ? 0 : anzahl);
+      assert.deepEqual(entwurf, {text,teile:[...vorher.teile,...(start ? auswahl : [])]});
+      if (entwurf.teile.length===10) {
+        const entfernt = entwurf.teile.splice(2,1)[0];
+        assert.equal(versuch(entwurf,[{id:20},{id:21}]),0);
+        assert.equal(versuch(entwurf,[{id:22}]),1);
+        assert.equal(entwurf.teile.at(-1).id,22);
+        assert.ok(!entwurf.teile.some(t=>t.id===entfernt.id));
+      }
+    }
+  }
+});
+
 // Synthetisches Ablaufmodell zusätzlich zu den Swift-Quellprüfungen.
 test('Zwei Auswahlen, Kamera, Einfügen und Datei behalten ihre Plätze in jeder Rückmeldereihenfolge', () => {
   function* folgen(liste) {

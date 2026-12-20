@@ -8,6 +8,26 @@ const zahl = muster => Number(neu.match(muster)?.[1]);
 const inhalt = readFileSync(new URL('../Hubai/ChatInhalt.swift', import.meta.url), 'utf8');
 const karte = inhalt.slice(inhalt.indexOf('struct DateiKarte:'), inhalt.indexOf('// MARK: Link-Vorschau'));
 
+test('Größe nur aus einer erfolgreichen Kopfantwort für genau diese Datei', () => {
+  const abruf = inhalt.slice(inhalt.indexOf('private static var groessen'), inhalt.indexOf('// MARK: Datei-Karte'));
+  assert.match(abruf, /r\.httpMethod = "HEAD"/);
+  assert.match(abruf, /r\.setValue\("1", forHTTPHeaderField: "x-zentrale"\)/);
+  assert.match(abruf, /h\.statusCode == 200, h\.url == url/);
+  assert.match(abruf, /h\.value\(forHTTPHeaderField: "Content-Length"\)/);
+  assert.match(abruf, /bytes >= 0/);
+  assert.match(abruf, /bytes == 0 \? "0 Byte"/);
+  assert.doesNotMatch(abruf, /expectedContentLength|\.httpMethod = "GET"/);
+});
+
+test('Nur laufende Anfragen derselben Adresse zusammenlegen und spätere Karten neu prüfen', () => {
+  assert.match(inhalt, /@MainActor private static var groessen: \[URL: Task<String\?, Never>\]/);
+  assert.match(inhalt, /@MainActor\s+static func groesse\(_ url: URL\) async -> String\?/);
+  assert.match(inhalt, /if let aktiv = groessen\[url\] \{ return await aktiv\.value \}/);
+  assert.match(inhalt, /groessen\[url\] = abruf\s*defer \{ groessen\[url\] = nil \}\s*return await abruf\.value/);
+  assert.match(karte, /info\?\.url == u/);
+  assert.match(karte, /\.task\(id: u\)[\s\S]*DateiHelfer\.groesse\(u\)[\s\S]*guard !Task\.isCancelled[\s\S]*info = /);
+});
+
 test('Gleichnamige Dokumente im Verlauf zeigen den Ordner und behalten die direkten Aktionen', () => {
   assert.match(karte, /let ordner = \(pfad as NSString\)\.deletingLastPathComponent/);
   assert.match(karte, /if stil\.neu, !ordner\.isEmpty \{\s*Text\(verbatim: ordner\)/);

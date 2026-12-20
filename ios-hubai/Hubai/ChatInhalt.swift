@@ -999,20 +999,25 @@ enum DateiHelfer {
         }
     }
 
-    private static var groessen: [String: String] = [:]
-    /// „PDF · 240 KB“
-    static func info(_ p: String) async -> String {
-        let art = (p as NSString).pathExtension.uppercased()
-        if let g = DateiHelfer.groessen[p] { return g }
-        var r = URLRequest(url: HubaiAPI.dateiURL(p), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        r.httpMethod = "HEAD"
-        r.setValue("1", forHTTPHeaderField: "x-zentrale")
-        var s = art
-        if let erg = try? await URLSession.shared.data(for: r), let h = erg.1 as? HTTPURLResponse, h.expectedContentLength > 0 {
-            s = art + " · " + ByteCountFormatter.string(fromByteCount: h.expectedContentLength, countStyle: .file)
+    // Nur gleichzeitige Abrufe teilen. Eine Datei am selben Ort kann später ersetzt sein.
+    @MainActor private static var groessen: [URL: Task<String?, Never>] = [:]
+    @MainActor
+    static func groesse(_ url: URL) async -> String? {
+        guard !Task.isCancelled else { return nil }
+        if let aktiv = groessen[url] { return await aktiv.value }
+        let abruf = Task<String?, Never> {
+            var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+            r.httpMethod = "HEAD"
+            r.setValue("1", forHTTPHeaderField: "x-zentrale")
+            guard let erg = try? await URLSession.shared.data(for: r),
+                  let h = erg.1 as? HTTPURLResponse, h.statusCode == 200, h.url == url,
+                  let laenge = h.value(forHTTPHeaderField: "Content-Length"),
+                  let bytes = Int64(laenge), bytes >= 0 else { return nil }
+            return bytes == 0 ? "0 Byte" : ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
         }
-        await MainActor.run { DateiHelfer.groessen[p] = s }
-        return s
+        groessen[url] = abruf
+        defer { groessen[url] = nil }
+        return await abruf.value
     }
 }
 
@@ -1062,7 +1067,7 @@ struct DateiKarte: View {
     let pfad: String
     let stil: ChatStil
     let aktionen: ChatAktionen
-    @State private var info = ""
+    @State private var info: (url: URL, groesse: String)?
     @State private var details: DateiDetails?
 
     var body: some View {
@@ -1070,6 +1075,9 @@ struct DateiKarte: View {
         let sf = DateiHelfer.symbol(pfad)
         let ordner = (pfad as NSString).deletingLastPathComponent
         let name = ((pfad as NSString).lastPathComponent as NSString).deletingPathExtension
+        let art = (pfad as NSString).pathExtension.uppercased()
+        let groesse = info?.url == u ? info?.groesse : nil
+        let zeile = [art, groesse ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
         Button { aktionen.oeffnen(u) } label: {
             HStack(spacing: 12) {
                 ZStack {
@@ -1084,7 +1092,7 @@ struct DateiKarte: View {
                         Text(verbatim: ordner).font(.caption).foregroundColor(stil.leise)
                             .lineLimit(1).truncationMode(.middle)
                     }
-                    Text(info.isEmpty ? (pfad as NSString).pathExtension.uppercased() : info).font(.caption).foregroundColor(stil.leise)
+                    Text(verbatim: zeile).font(.caption).foregroundColor(stil.leise)
                 }
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundColor(stil.leise.opacity(0.7))
@@ -1108,7 +1116,13 @@ struct DateiKarte: View {
             Button { aktionen.fragen(pfad) } label: { Label("Hubai dazu fragen", systemImage: "bubble.left") }
         }
         .sheet(item: $details) { DateiDetailsBlatt(details: $0) }
-        .task { info = await DateiHelfer.info(pfad) }
+        .task(id: u) { @MainActor in
+            guard !Task.isCancelled else { return }
+            info = nil
+            let wert = await DateiHelfer.groesse(u)
+            guard !Task.isCancelled else { return }
+            info = wert.map { (url: u, groesse: $0) }
+        }
     }
 }
 

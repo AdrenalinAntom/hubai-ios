@@ -11,6 +11,19 @@ const eigen = neu(frage.split('if let e = eigenOpt, !fertig {')[1]);
 const [feld, ok] = eigen.split('Button {');
 const mass = (text, re) => Number(text?.match(re)?.[1]);
 
+test('Eigene Antworten bleiben beim Sammeln sichtbar, die Vorschau bleibt schreibgeschützt', () => {
+  const antwort = frage.split('if eigenOpt != nil,')[1].split('if let e = eigenOpt')[0];
+  assert.match(antwort, /anzahl > 1, !vorschau, antwort == nil,[^]*sammler\.antworten\[nr\]\?\.1/);
+  assert.match(antwort, /!wahl\.contains[^]*jaNein \? option :[^]*Text\(verbatim: auswahl\)/);
+  assert.doesNotMatch(antwort, /waehlen\(|\.senden\(|\.prefix\(/);
+  assert.match(swift, /anzahl > 1 && \(!fertig \|\| \(art != "zahlung" && antwort == nil\)\)/);
+});
+
+test('Beide Layouts behalten Erklärungen mit weiteren Gedankenstrichen bei', () => {
+  assert.equal(liste.match(/tt\.dropFirst\(\)\.joined\(separator: " – "\)/g)?.length, 2);
+  assert.equal(liste.match(/Button \{ waehlen\(tt\[0\]\) \}/g)?.length, 2);
+});
+
 test('Beschriebene und gemischte Optionen im neuen Stil', () => {
   assert.match(liste, /let tt = o.components\(separatedBy: " – "\)\s+let an = gewaehlt == tt\[0\].lowercased\(\)/);
   assert.match(option, /Button \{ waehlen\(tt\[0\]\) \} label: \{[^]*Text\(tt\[0\]\)[^]*if tt.count > 1[^]*Text\(tt\[1\]\)/);

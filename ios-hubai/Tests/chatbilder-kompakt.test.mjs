@@ -9,6 +9,18 @@ const vorschau = swift.split('else if kompakteVorschau {')[1]?.split('} else {')
 const galerie = swift.split('struct BildVollbild: View {')[1].split('struct ZoomBild:')[0];
 const nativ = readFileSync(new URL('../Hubai/Nativ.swift', import.meta.url), 'utf8');
 
+test('Bildwechsel trennt Ladezustände und VoiceOver behält Fehler und Vollbildaktion', () => {
+  const bild = swift.split('struct HubaiBild: View {')[1].split('// MARK: - Antwort zeichnen')[0];
+  assert.match(bild, /ChatBildInhalt\([^\n]+\)\s*\.id\(pfad\)/);
+  assert.match(bild, /struct ChatBildInhalt: View \{[^]*@State private var bild: UIImage\?[^]*@State private var fehler/);
+  assert.match(bild, /\.accessibilityValue\(Text\(.*Bild konnte nicht geladen werden/);
+  assert.match(bild, /\.onAppear \{\s*guard bild == nil else \{ return \}\s*fehler = false/);
+  for (const feld of [neu, bilder.split('private func einzeln')[1].split('.contextMenu')[0]]) {
+    assert.doesNotMatch(feld, /\.accessibilityElement\(children: \.ignore\)/);
+    assert.match(feld, /\.accessibilityAction \{ aktionen\.vollbild\(pfade, i\) \}/);
+  }
+});
+
 test('Jede Bildkachel hat eine benannte Vollbildaktion für ihre eigene Position', () => {
   for (const feld of [neu, bilder.split('private func einzeln')[1]]) {
     assert.match(feld, /\.accessibilityLabel\("Bild \\\(i \+ 1\) von \\\(pfade\.count\)"\)/);

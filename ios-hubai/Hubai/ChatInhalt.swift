@@ -415,13 +415,26 @@ struct HubaiBild: View {
     let pfad: String
     var fuellen = false
     var kompakteVorschau = false
+
+    var body: some View {
+        // Auch bei gleicher Position im Raster gehört der Ladezustand nur zu diesem Pfad.
+        ChatBildInhalt(pfad: pfad, fuellen: fuellen, kompakteVorschau: kompakteVorschau)
+            .id(pfad)
+    }
+}
+
+private struct ChatBildInhalt: View {
+    let pfad: String
+    let fuellen: Bool
+    let kompakteVorschau: Bool
     @State private var bild: UIImage?
     @State private var fehler = false
 
     var body: some View {
         let u = HubaiAPI.dateiURL(pfad)
+        let sichtbar = bild ?? BildLader.shared.sofort(u)
         Group {
-            if let b = bild ?? BildLader.shared.sofort(u) {
+            if let b = sichtbar {
                 if fuellen {
                     Image(uiImage: b).resizable().scaledToFill()
                 } else if kompakteVorschau {
@@ -433,14 +446,25 @@ struct HubaiBild: View {
             } else {
                 ZStack {
                     Rectangle().fill(Color(uiColor: .tertiarySystemFill))
-                    if fehler { Image(systemName: "photo").font(.title).foregroundColor(.secondary) } else { ProgressView() }
+                    if fehler {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.title2).foregroundColor(.secondary)
+                    } else { ProgressView() }
                 }
                 .aspectRatio(fuellen ? nil : 16 / 9, contentMode: .fit)
             }
         }
+        // Die Kachel ergänzt außen Position und Vollbildaktion, ohne den Wert zu ersetzen.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Bild")
+        .accessibilityValue(Text(sichtbar != nil ? "" : (fehler ? "Bild konnte nicht geladen werden" : "Wird geladen")))
         .onAppear {
             guard bild == nil else { return }
-            BildLader.shared.laden(u) { b in if let b = b { withAnimation(.easeOut(duration: 0.2)) { bild = b } } else { fehler = true } }
+            fehler = false
+            BildLader.shared.laden(u) { b in
+                if let b { withAnimation(.easeOut(duration: 0.2)) { bild = b } }
+                else { fehler = true }
+            }
         }
     }
 }
@@ -917,7 +941,6 @@ struct BilderAnsicht: View {
                     .frame(width: seite, height: seite)
                     .contentShape(Rectangle())
                     .onTapGesture { UIImpactFeedbackGenerator(style: .light).impactOccurred(); aktionen.vollbild(pfade, i) }
-                    .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Bild \(i + 1) von \(pfade.count)")
                     .accessibilityHint("Öffnet das Bild im Vollbild")
                     .accessibilityAddTraits(.isButton)
@@ -956,7 +979,6 @@ struct BilderAnsicht: View {
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
             .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .onTapGesture { UIImpactFeedbackGenerator(style: .light).impactOccurred(); aktionen.vollbild(pfade, i) }
-            .accessibilityElement(children: .ignore)
             .accessibilityLabel("Bild \(i + 1) von \(pfade.count)")
             .accessibilityHint("Öffnet das Bild im Vollbild")
             .accessibilityAddTraits(.isButton)
@@ -1522,8 +1544,8 @@ struct FrageKarte: View {
                         .font(.caption).foregroundColor(stil.leise)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-            } else if anzahl > 1 && !fertig {
-                Text("Frage \(nr + 1) von \(anzahl)").font(.caption2.weight(.semibold)).foregroundColor(stil.leise)
+            } else if anzahl > 1 && (!fertig || (art != "zahlung" && antwort == nil)) {
+                Text("Frage \(nr + 1) von \(anzahl)").font(.caption.weight(.semibold)).foregroundColor(stil.leise)
             }
             if art == "zahlung" { zahlung } else { frage }
         }
@@ -1619,7 +1641,10 @@ struct FrageKarte: View {
                             HStack(spacing: 8) {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(tt[0]).font(.subheadline.weight(.semibold)).foregroundColor(stil.text)
-                                    if tt.count > 1 {
+                                    if tt.count > 2 {
+                                        Text(verbatim: tt.dropFirst().joined(separator: " – "))
+                                            .font(.footnote).foregroundColor(stil.leise)
+                                    } else if tt.count > 1 {
                                         Text(tt[1]).font(.footnote).foregroundColor(stil.leise)
                                     }
                                 }
@@ -1645,7 +1670,10 @@ struct FrageKarte: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(tt[0]).font(.subheadline.weight(.semibold)).foregroundColor(stil.text)
-                                    if tt.count > 1 { Text(tt[1]).font(.caption).foregroundColor(stil.leise) }
+                                    if tt.count > 1 {
+                                        Text(verbatim: tt.dropFirst().joined(separator: " – "))
+                                            .font(.caption).foregroundColor(stil.leise)
+                                    }
                                 }
                                 Spacer()
                                 Image(systemName: an ? "checkmark.circle.fill" : "chevron.right").foregroundColor(an ? stil.akzent : stil.leise)
@@ -1671,6 +1699,20 @@ struct FrageKarte: View {
                     .disabled(fertig)
                 }
             }
+        }
+        if eigenOpt != nil, anzahl > 1, !vorschau, antwort == nil,
+           let auswahl = sammler.antworten[nr]?.1,
+           !auswahl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           !wahl.contains(where: { option in
+               let titel = jaNein ? option : (option.components(separatedBy: " – ").first ?? option)
+               return titel.lowercased() == auswahl.lowercased()
+           }) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Deine Antwort").font(.caption).foregroundColor(stil.leise)
+                Text(verbatim: auswahl).font(.subheadline).foregroundColor(stil.text)
+                    .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
         }
         if let e = eigenOpt, !fertig {
             if umgebung.antwortUmbruch {

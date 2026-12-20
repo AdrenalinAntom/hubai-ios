@@ -24,8 +24,6 @@ final class LiveTon {
     private let tonFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24000, channels: 1, interleaved: false)!
     private var wandler: AVAudioConverter?
     private var sammel = Data()
-    private let schlange = DispatchQueue(label: "hubai.live.ton")
-    private var geplant = 0
     private var sitzungAktiv = false
     private var tapAktiv = false
     private var echoAktiv = false
@@ -45,7 +43,6 @@ final class LiveTon {
 
     var mikro: ((Data, Int) -> Void)?          // ~100 ms PCM16 16 kHz
     var pegel: ((Double, Int) -> Void)?
-    var sprichtGeaendert: ((Bool) -> Void)?
 
     func start() throws {
         let s = AVAudioSession.sharedInstance()
@@ -124,7 +121,7 @@ final class LiveTon {
     }
 
     /// Ton von hubai (PCM16, little endian) abspielen
-    func spielen(_ d: Data, rate: Double) throws {
+    func spielen(_ d: Data, rate: Double, fertig: @escaping @MainActor () -> Void) throws {
         let n = d.count / 2
         // Der Ausgang ist fest mit 24 kHz verbunden.
         guard motor.isRunning, n > 0, d.count.isMultiple(of: 2), rate == tonFormat.sampleRate,
@@ -137,16 +134,8 @@ final class LiveTon {
                 k[0][i] = Float(v) / 32768
             }
         }
-        schlange.async {
-            self.geplant += 1
-            if self.geplant == 1 { self.sprichtGeaendert?(true) }
-        }
-        spieler.scheduleBuffer(b) { [weak self] in
-            guard let s = self else { return }
-            s.schlange.async {
-                s.geplant = max(0, s.geplant - 1)
-                if s.geplant == 0 { s.sprichtGeaendert?(false) }
-            }
+        spieler.scheduleBuffer(b, completionCallbackType: .dataPlayedBack) { _ in
+            Task { @MainActor in fertig() }
         }
         if motor.isRunning && !spieler.isPlaying { spieler.play() }
     }
@@ -154,7 +143,6 @@ final class LiveTon {
     /// Er redet dazwischen: sofort still
     func still() {
         spieler.stop()
-        schlange.async { self.geplant = 0; self.sprichtGeaendert?(false) }
         if motor.isRunning { spieler.play() }
     }
 }
@@ -179,7 +167,12 @@ final class LiveSteuerung: ObservableObject {
     private var tonAbschnitt = 0
     @Published private(set) var mikroLiefert = false
     @Published var zugriffFehlt = false
-    private var spricht = false
+    // Das Ende der Übertragung kann vor dem Ende der hörbaren Wiedergabe liegen.
+    private enum AntwortTon { case beendet, offen, ueberspringen }
+    private var antwortTon: AntwortTon = .beendet
+    private var ausgabeNummer = 0
+    private var offenePuffer = 0
+    private var spricht: Bool { offenePuffer > 0 }
     private var aktiv = false
     private var neuDu = true
     private var neuHubai = true
@@ -282,16 +275,26 @@ final class LiveSteuerung: ObservableObject {
             zustand = stumm ? .stumm : .hoert
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         case "ton":
-            guard bereit, let ton else { return }
+            guard bereit, let ton, antwortTon != .ueberspringen else { return }
             guard let b = j["daten"] as? String, let d = Data(base64Encoded: b) else {
                 aufgeben(TonFehler.format.localizedDescription)
                 return
             }
-            do { try ton.spielen(d, rate: j["rate"] as? Double ?? 24000) }
-            catch { aufgeben(error.localizedDescription); return }
+            antwortTon = .offen
+            let nummer = ausgabeNummer
+            offenePuffer += 1
+            do {
+                try ton.spielen(d, rate: j["rate"] as? Double ?? 24000) { [weak self] in
+                    guard let self, self.ausgabeNummer == nummer, self.offenePuffer > 0 else { return }
+                    self.offenePuffer -= 1
+                    if !self.spricht { self.ausgabeAnzeigen() }
+                }
+                if offenePuffer == 1 { ausgabeAnzeigen() }
+            } catch { aufgeben(error.localizedDescription); return }
         case "unterbrochen":
-            guard bereit, let ton else { return }
-            ton.still()
+            guard bereit else { return }
+            antwortTon = .beendet
+            ausgabeStoppen()
             neuHubai = true
         case "du":
             if neuDu { duText = ""; neuDu = false; neuHubai = true }
@@ -300,7 +303,9 @@ final class LiveSteuerung: ObservableObject {
             if neuHubai { hubaiText = ""; neuHubai = false; neuDu = true }
             hubaiText += j["text"] as? String ?? ""
             if hubaiText.count > 300 { hubaiText = "… " + String(hubaiText.suffix(280)) }
-        case "fertig": neuHubai = true; neuDu = true
+        case "fertig":
+            antwortTon = .beendet
+            neuHubai = true; neuDu = true
         case "auftrag":
             if let id = j["id"] as? String { auftraege[id] = j["text"] as? String ?? "Hubai arbeitet" }
             UISelectionFeedbackGenerator().selectionChanged()
@@ -334,13 +339,6 @@ final class LiveSteuerung: ObservableObject {
                 self.pegel = p
             }
         }
-        ton.sprichtGeaendert = { [weak self] an in
-            Task { @MainActor in
-                guard let s = self, s.versuch == nr, s.bereit else { return }
-                s.spricht = an
-                if s.zustand != .stumm { s.zustand = an ? .spricht : (s.auftraege.isEmpty ? .hoert : .denkt) }
-            }
-        }
         unterbrechung = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification,
             object: AVAudioSession.sharedInstance(), queue: .main) { [weak self] n in
             guard let typ = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
@@ -371,9 +369,24 @@ final class LiveSteuerung: ObservableObject {
         }
     }
 
-    /// Kugel antippen: beim Sprechen unterbrechen (Hubai schweigt), sonst nichts – er redet einfach
+    private func ausgabeAnzeigen() {
+        guard bereit, !stumm else { return }
+        zustand = spricht ? .spricht : (auftraege.isEmpty ? .hoert : .denkt)
+    }
+
+    private func ausgabeStoppen() {
+        // Auch beim Leeren des Players können alte Abschlussmeldungen eintreffen.
+        ausgabeNummer += 1
+        offenePuffer = 0
+        ton?.still()
+        ausgabeAnzeigen()
+    }
+
     func kugelTippen() {
-        if bereit && spricht { ton?.still(); senden(["art": "ton_ende"]) }
+        guard bereit, spricht else { return }
+        if antwortTon == .offen { antwortTon = .ueberspringen }
+        ausgabeStoppen()
+        senden(["art": "ton_ende"])
     }
 
     func stummSchalten() {
@@ -403,8 +416,9 @@ final class LiveSteuerung: ObservableObject {
         unterbrechung = nil
         ton?.stopp()
         ton = nil
+        antwortTon = .beendet
+        ausgabeStoppen()
         zustand = .stumm
-        spricht = false
         pegel = 0
         auftraege.removeAll()
     }

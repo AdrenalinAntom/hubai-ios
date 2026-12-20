@@ -6,6 +6,7 @@ import vm from 'node:vm';
 const lesen = name => readFileSync(new URL('../Hubai/' + name + '.swift', import.meta.url), 'utf8');
 const swift = lesen('Nativ');
 const extras = lesen('ChatExtras');
+const liveQuelle = lesen('Live');
 const skript = lesen('Uebergabe').split('#"""')[1].split('"""#')[0];
 
 test('Live aus der Leiste nutzt die geschützte Übergabe und lässt Entwürfe stehen', () => {
@@ -51,6 +52,30 @@ test('Nur echte aktive Audiodaten lassen die echte Taste pulsieren', () => {
   assert.match(extras,/phase == \.active && !wenigerBewegung && mitLive &&\s+live.bereit && live.mikroLiefert && !live.stumm && live.meldung == nil/);
   assert.match(extras,/\.onDisappear \{ puls\?\(false\); live\.ende\(\)/);
   assert.match(extras,/if ausKugel && mitLive && live.meldung == nil \{ gespraechskarte \}\s+else \{ vollbild \}/);
+});
+
+test('Kugeltipp unterbricht ausschließlich den Ton der noch offenen Antwort', () => {
+  const ton = liveQuelle.split('case "ton":')[1].split('case "unterbrochen":')[0];
+  assert.match(ton, /guard bereit, let ton, antwortTon != \.ueberspringen else \{ return \}[\s\S]*antwortTon = \.offen[\s\S]*try ton\.spielen/);
+  const tipp = liveQuelle.split('func kugelTippen()')[1].split('func stummSchalten')[0];
+  assert.match(tipp, /guard bereit, spricht else \{ return \}\s+if antwortTon == \.offen \{ antwortTon = \.ueberspringen \}\s+ausgabeStoppen\(\)/);
+  assert.doesNotMatch(tipp, /stummSchalten|\.stopp\(|\.ende\(|hubaiText|duText/);
+  assert.match(liveQuelle, /case "fertig":\s+antwortTon = \.beendet/);
+  assert.match(liveQuelle, /case "unterbrochen":[^:]+antwortTon = \.beendet\s+ausgabeStoppen\(\)/);
+  assert.match(liveQuelle, /func ende\(\)[\s\S]*antwortTon = \.beendet\s+ausgabeStoppen\(\)/);
+  for (const art of ['du', 'hubai', 'auftrag', 'auftrag_fertig']) {
+    assert.doesNotMatch(liveQuelle.split('case "' + art + '":')[1].split('case "')[0], /antwortTon/);
+  }
+  assert.match(extras, /Button \{ live\.kugelTippen\(\) \}/);
+  assert.match(extras, /if mitLive \{ live\.kugelTippen\(\) \}/);
+});
+
+test('Nur wirklich abgespielte Puffer der aktuellen Wiedergabe beenden den Sprechzustand', () => {
+  assert.match(liveQuelle, /scheduleBuffer\(b, completionCallbackType: \.dataPlayedBack\)[\s\S]*?@MainActor in fertig\(\)/);
+  assert.match(liveQuelle, /let nummer = ausgabeNummer\s+offenePuffer \+= 1[\s\S]*?self\.ausgabeNummer == nummer, self\.offenePuffer > 0 else \{ return \}\s+self\.offenePuffer -= 1/);
+  const stopp = liveQuelle.split('func ausgabeStoppen()')[1].split('func kugelTippen()')[0];
+  assert.match(stopp, /ausgabeNummer \+= 1\s+offenePuffer = 0\s+ton\?\.still\(\)/);
+  assert.match(liveQuelle, /var spricht: Bool \{ offenePuffer > 0 \}/);
 });
 
 test('Neues Diktat bleibt beim Loslassen aktiv, Stopp übernimmt, nur der Pfeil sendet', () => {

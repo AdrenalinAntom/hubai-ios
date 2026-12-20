@@ -710,15 +710,15 @@ struct LageAnsicht: View {
         let p = e.d.projekte
         let info = e.d.neues_aussehen == true ? p?.anzeige : nil
         return VStack(alignment: .leading, spacing: 5) {
-            if let info {
-                ProjektLabel(info: info)
-            } else {
+            if info == nil {
                 Kopf(symbol: "square.stack.3d.up.fill", titel: "Projekte", farbe: .hubaiViolett)
             }
             HStack(spacing: 6) {
-                zahl(p?.warten ?? 0, "warten auf dich", (p?.warten ?? 0) > 0 ? Color(hex: "#F5A524") : Color.leise)
-                if familie != .systemSmall { zahl(p?.laufen ?? 0, "arbeiten", .hubai) }
+                zahl(p?.warten ?? 0, "insgesamt offen", (p?.warten ?? 0) > 0 ? Color(hex: "#F5A524") : Color.leise)
+                if familie != .systemSmall { zahl(p?.laufen ?? 0, "insgesamt aktiv", .hubai) }
             }
+            // Der Name gehört zur ersten Frage bzw. zum ersten aktiven Projekt, nicht zu den Summen.
+            if let info { ProjektLabel(info: info) }
             if let f = p?.frage, !f.isEmpty {
                 Text(f).font(.system(size: 12)).foregroundStyle(Color.leise).lineLimit(familie == .systemSmall ? 2 : 3)
             } else if e.d.neues_aussehen == true && familie != .systemSmall && (p?.warten ?? 0) == 0 {
@@ -726,7 +726,7 @@ struct LageAnsicht: View {
                     ProjektLabel(info: projekt)
                 }
             } else if familie == .systemSmall {
-                Text("\(p?.laufen ?? 0) arbeiten").font(.system(size: 12)).foregroundStyle(Color.leise)
+                Text("\(p?.laufen ?? 0) insgesamt aktiv").font(.system(size: 12)).foregroundStyle(Color.leise)
             }
             Spacer(minLength: 0)
         }
@@ -813,7 +813,8 @@ struct KurzAnsicht: View {
         case .entscheidungen:
             let n = d.projekte?.warten ?? 0
             if d.neues_aussehen == true, n > 0, let info = d.projekte?.frageProjekt {
-                return (info.symbol, "\(n)", info.name + " · \(n) offen", "projekte")
+                if n == 1 { return (info.symbol, "1", info.name + " · 1 offen", "projekte") }
+                return ("square.stack.3d.up", "\(n)", "\(n) offen · zuerst " + info.name, "projekte")
             }
             return ("square.stack.3d.up", "\(n)", n == 0 ? "Nichts wartet" : (n == 1 ? "1 Entscheidung" : "\(n) Entscheidungen"), "projekte")
         case .konto:
@@ -824,7 +825,7 @@ struct KurzAnsicht: View {
     var body: some View {
         let w = wert
         let info = e.k.wert == .entscheidungen && e.d.neues_aussehen == true &&
-            (e.d.projekte?.warten ?? 0) > 0 ? e.d.projekte?.frageProjekt : nil
+            (e.d.projekte?.warten ?? 0) == 1 ? e.d.projekte?.frageProjekt : nil
         Group {
             switch familie {
             case .accessoryCircular:

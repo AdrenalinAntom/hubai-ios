@@ -93,7 +93,7 @@ test('Widget übernimmt fertige Summen einmal und behält das genaue Frageziel',
   assert.doesNotMatch(widget, /anfrage\("projekte"|ProjektGruppe\.aus|w\.projekte\?\.liste\s*=/);
   assert.match(widget, /\(liste \?\? \[\]\)\.filter \{ \(\$0\.arbeiten \?\? 0\) > 0 \}/);
   assert.match(widget, /return frageProjekt/);
-  assert.match(lesen('../HubaiWidgets/Widgets.swift'), /zahl\(p\?\.laufen \?\? 0, "arbeiten"/);
+  assert.match(lesen('../HubaiWidgets/Widgets.swift'), /zahl\(p\?\.laufen \?\? 0, "insgesamt aktiv"/);
 });
 
 test('Bei langsamer Rückkehr bleibt der Chat bis zur Zugangsprüfung verdeckt', () => {

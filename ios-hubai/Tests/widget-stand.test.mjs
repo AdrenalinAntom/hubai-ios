@@ -4,6 +4,18 @@ import { readFileSync } from 'node:fs';
 
 const swift = readFileSync(new URL('../HubaiWidgets/Widgets.swift', import.meta.url), 'utf8');
 const ansicht = name => swift.split('struct ' + name + 'Ansicht: View {')[1].split('\n}')[0];
+
+test('Entscheidungen – bei mehreren offenen Fragen ist die Zahl projektübergreifend', () => {
+  const kurz = ansicht('Kurz');
+  const entscheidungen = kurz.split('case .entscheidungen:')[1].split('case .konto:')[0];
+  assert.match(entscheidungen, /if n == 1 \{ return \(info\.symbol,/);
+  assert.match(entscheidungen, /return \("square\.stack\.3d\.up", "\\\(n\)", "\\\(n\) offen · zuerst " \+ info\.name, "projekte"\)/);
+  assert.match(kurz, /\(e\.d\.projekte\?\.warten \?\? 0\) == 1 \? e\.d\.projekte\?\.frageProjekt : nil/);
+  assert.doesNotMatch(entscheidungen, /info\.name \+ " · \\\(n\) offen"/);
+  const lage = ansicht('Lage').split('var projekte:')[1].split('func zahl(')[0];
+  assert.match(lage,/zahl\(p\?\.warten \?\? 0, "insgesamt offen"[\s\S]*zahl\(p\?\.laufen \?\? 0, "insgesamt aktiv"[\s\S]*if let info \{ ProjektLabel\(info: info\) \}[\s\S]*if let f = p\?\.frage/);
+  assert.match(lage,/\.widgetURL\(URL\(string: "hubai:\/\/projekte"\)\)/);
+});
 const zweig = (name, art) => ansicht(name).split('case .accessory' + art + ':')[1].split(/\n            (?:case |default:)/)[0];
 
 test('Sperrbildschirm – keine Zeitkapsel über Inhalt oder Schaltfläche', () => {

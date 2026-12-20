@@ -2458,8 +2458,10 @@ struct ChatAnsicht: View {
             if let fehler = entwurfFehler {
                 Text(verbatim: fehler)
             }
-            if let teil = anhangEntwuerfe.first(where: { $0.fehler != nil }), let fehler = teil.fehler {
-                Text(verbatim: fehler + (teil.zuGross ? " Bitte entfernen oder verkleinern." : " Zum Wiederholen antippen oder entfernen."))
+            ForEach(anhangEntwuerfe) { teil in
+                if let fehler = teil.fehler, let i = anhangEntwuerfe.firstIndex(where: { $0.id == teil.id }) {
+                    Text(verbatim: "Anhang \(i + 1) · " + fehler + (teil.zuGross ? " Bitte entfernen oder verkleinern." : " Zum Wiederholen antippen oder entfernen."))
+                }
             }
         }
         .font(.footnote).foregroundColor(.red)
@@ -2848,12 +2850,12 @@ struct ChatAnsicht: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity).background(stil.fl2)
                 }
             }
-        } else {
-            let nummer = (anhangEntwuerfe.firstIndex { $0.id == teil.id } ?? 0) + 1
-            let name = teil.datei?.lastPathComponent ?? "Medium \(nummer)"
+        } else if let index = anhangEntwuerfe.firstIndex(where: { $0.id == teil.id }) {
+            let nummer = index + 1
+            let name = teil.datei?.lastPathComponent ?? "Medium"
             let aktion = teil.fehler != nil ? "erneut hochladen" :
                 (teil.bild == nil ? "wird geladen" : "wird hochgeladen, vergrößern")
-            anhangPaar(name, aktion, hoehe, abstand, mitDetails: teil.datei != nil, oeffnen: {
+            anhangPaar(name, aktion, hoehe, abstand, nummer: nummer, mitDetails: teil.datei != nil, oeffnen: {
                 guard let i = anhangEntwuerfe.firstIndex(where: { $0.id == teil.id && $0.pfad == nil }),
                       anhangEntwuerfe[i].fehler == teil.fehler else { return }
                 if teil.fehler != nil {
@@ -2874,8 +2876,13 @@ struct ChatAnsicht: View {
                     if let bild = teil.bild { Image(uiImage: bild).resizable().scaledToFit() }
                     VStack(spacing: 1) {
                         if teil.fehler != nil {
-                            Image(systemName: "arrow.clockwise.circle.fill").font(.system(size: 28))
-                                .foregroundStyle(.white, .red)
+                            HStack(spacing: 2) {
+                                Image(systemName: "arrow.clockwise.circle.fill").font(.system(size: 22))
+                                Text(verbatim: String(nummer)).font(.system(size: 15, weight: .bold)).monospacedDigit()
+                            }
+                            .fixedSize().padding(.leading, 2).padding(.trailing, 6).padding(.vertical, 2)
+                            .foregroundColor(.white).background(Color(red: 0.72, green: 0.09, blue: 0.16), in: Capsule())
+                            .layoutPriority(1)
                         } else {
                             ProgressView().padding(5).background(.thinMaterial, in: Circle())
                         }
@@ -2889,10 +2896,11 @@ struct ChatAnsicht: View {
     }
 
     private func anhangPaar<Inhalt: View>(_ name: String, _ aktion: String, _ hoehe: CGFloat, _ abstand: CGFloat,
-                                          ordner: String = "", mitDetails: Bool = true,
+                                          ordner: String = "", nummer: Int? = nil, mitDetails: Bool = true,
                                           oeffnen: @escaping () -> Void, entfernen: @escaping () -> Void,
                                           @ViewBuilder inhalt: () -> Inhalt) -> some View {
-        let bezeichnung = ordner.isEmpty ? name : "\(name), Ordner \(ordner)"
+        let platz = nummer.map { "Anhang \($0), " } ?? ""
+        let bezeichnung = platz + (ordner.isEmpty ? name : "\(name), Ordner \(ordner)")
         return HStack(spacing: abstand) {
             Button(action: oeffnen) {
                 inhalt().frame(width: 64, height: hoehe)
@@ -3031,7 +3039,7 @@ struct ChatAnsicht: View {
                         ?? "Anhang konnte nicht geladen werden."
                     if let grund = error as? AnhangImport {
                         anhangEntwuerfe[i].zuGross = grund == .zuGross
-                        UIAccessibility.post(notification: .announcement, argument: grund.localizedDescription)
+                        UIAccessibility.post(notification: .announcement, argument: "Anhang \(i + 1). " + grund.localizedDescription)
                     }
                 }
             }

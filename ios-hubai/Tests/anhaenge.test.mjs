@@ -125,7 +125,7 @@ test('Gemischte Zustände verwenden aktuelle Identität und getrennte Aktionen',
   assert.match(neu, /erneut hochladen/);
   assert.match(neu, /lastPathComponent/);
   assert.match(neu, /ViewThatFits\(in: .vertical\)/);
-  assert.match(neu, /teil.fehler != nil \{\s*Image.*arrow.clockwise[\s\S]*?else \{\s*ProgressView/);
+  assert.match(neu, /teil.fehler != nil \{\s*HStack.*\{\s*Image.*arrow.clockwise[\s\S]*?else \{\s*ProgressView/);
 });
 
 test('Alle neuen Quellen reservieren ihre Plätze vor dem Upload, Versand nur bei vollständiger Liste', () => {
@@ -150,6 +150,35 @@ test('Alle neuen Quellen reservieren ihre Plätze vor dem Upload, Versand nur be
   assert.match(swift, /anhangEntwuerfe.removeAll \{ gesendet.contains\(\$0.id\) \}/);
 });
 
+test('Jeder Fehler verweist auf den aktuellen Platz im gesamten Entwurf', () => {
+  const hinweis = swift.slice(swift.indexOf('private var eingabeFehler:'), swift.indexOf('private var zeilenImEntwurf:'));
+  assert.match(hinweis, /ForEach\(anhangEntwuerfe\) \{ teil in/);
+  assert.match(hinweis, /if let fehler = teil.fehler, let i = anhangEntwuerfe.firstIndex\(where: \{ \$0.id == teil.id \}\)/);
+  assert.ok(hinweis.includes('Text(verbatim: "Anhang \\(i + 1) · " + fehler'));
+  assert.doesNotMatch(hinweis, /\.first\(|\.lineLimit\(|\.prefix\(/);
+  assert.match(neu, /let nummer = index \+ 1/);
+  assert.match(neu, /if teil\.fehler != nil \{[\s\S]*?Text\(verbatim: String\(nummer\)\)/);
+  assert.match(neu, /anhangPaar\(name, aktion, hoehe, abstand, nummer: nummer/);
+  assert.ok(neu.includes('nummer.map { "Anhang \\($0), " }'));
+  assert.ok(neu.includes('let bezeichnung = platz + '));
+  assert.match(neu, /dateiDetails = DateiDetails\(name: name, ordner: ordner\)/);
+});
+
+test('Modell mit gleichnamigen Dokumenten, Medien und wechselnden Plätzen', () => {
+  const liste = [
+    {id: 1, name: 'Fertig.pdf'}, {id: 2, name: 'Plan.pdf', fehler: 'Größe'},
+    {id: 3, name: 'Plan.pdf', fehler: 'Netz'}, {id: 4, name: 'Medium', fehler: 'Format'}
+  ];
+  const meldungen = () => liste.flatMap((teil, i) => teil.fehler ? [[teil.id, i + 1, teil.fehler]] : []);
+  assert.deepEqual(meldungen(), [[2,2,'Größe'],[3,3,'Netz'],[4,4,'Format']]);
+  liste.shift();
+  delete liste.find(t => t.id === 3).fehler;
+  assert.deepEqual(meldungen(), [[2,1,'Größe'],[4,3,'Format']]);
+  liste.splice(0,1);
+  assert.deepEqual(meldungen(), [[4,2,'Format']]);
+  assert.equal(liste[0].name, 'Plan.pdf');
+});
+
 test('Dateien begrenzt lesen, Medien vor dem Speichern der Upload-Daten prüfen', () => {
   const lesen = swift.slice(swift.indexOf('private enum AnhangImport:'),swift.indexOf('private struct AnhangEntwurf:'));
   assert.match(lesen, /static let maximum = 200_000_000\b/);
@@ -160,7 +189,7 @@ test('Dateien begrenzt lesen, Medien vor dem Speichern der Upload-Daten prüfen'
   const foto = swift.slice(swift.indexOf('private func fotoLaden'),swift.indexOf('private func fotoHochladen'));
   assert.match(foto, /jpegData[\s\S]*?try AnhangImport.pruefe\(daten.count\)[\s\S]*?anhangEntwuerfe\[i\].daten = daten[\s\S]*?HubaiAPI.hochladen/);
   assert.match(swift, /\?\? \(error as\? AnhangImport\)\?\.errorDescription/);
-  assert.match(swift, /if let grund = error as\? AnhangImport [\s\S]*?zuGross = grund == .zuGross\s*UIAccessibility.post\(notification: .announcement, argument: grund.localizedDescription\)/);
+  assert.match(swift, /if let grund = error as\? AnhangImport [\s\S]*?zuGross = grund == .zuGross\s*UIAccessibility.post\(notification: .announcement, argument: "Anhang \\\(i \+ 1\)\. " \+ grund.localizedDescription\)/);
   assert.match(swift, /teil.zuGross \? " Bitte entfernen oder verkleinern."/);
 });
 

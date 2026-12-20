@@ -7,6 +7,7 @@ import PhotosUI
 import CoreTransferable
 import UniformTypeIdentifiers
 import Combine
+import CryptoKit
 import LocalAuthentication
 
 // MARK: - Farben
@@ -669,7 +670,7 @@ final class ChatModell: ObservableObject {
     @Published var hinweis: String?
     @Published var geladen = false
     private var abfrage: Task<Void, Never>?
-    private var gesperrt = false
+    private(set) var gesperrt = false
     private var generation = 0
     // Ein Wechsel A → B → A ist für einen ausstehenden Download ebenfalls ein Wechsel.
     var dateiStand: Int? { gesperrt ? nil : generation }
@@ -1207,6 +1208,41 @@ private struct AnhangEntwurf: Identifiable {
     var zuGross = false
 }
 
+// Nachrichten-IDs sind nur innerhalb eines Chats eindeutig. Der alte Bestand
+// hubaiBewertung enthält keinen Chatbezug und bleibt unverändert erhalten.
+@MainActor
+private final class ChatBewertungen: ObservableObject {
+    static let gemeinsam = ChatBewertungen()
+    private static let speicher = "hubaiBewertungenV2"
+    @Published private var werte: [String: Int]?
+
+    private init() {
+        if let daten = UserDefaults.standard.object(forKey: Self.speicher) {
+            werte = daten as? [String: Int]
+        } else {
+            werte = [:]
+        }
+    }
+
+    private func schluessel(_ chat: String, _ id: String) -> String {
+        Data(SHA256.hash(data: Data(chat.utf8))).base64EncodedString() + "." + id
+    }
+
+    func wert(_ chat: String, _ id: String) -> Int {
+        werte?[schluessel(chat, id)] ?? 0
+    }
+
+    func umschalten(_ chat: String, _ id: String, _ w: Int) -> Int? {
+        // Einen nicht lesbaren Bestand niemals mit einer leeren Liste ersetzen.
+        guard var neu = werte else { return nil }
+        let key = schluessel(chat, id)
+        neu[key] = neu[key] == w ? nil : w
+        UserDefaults.standard.set(neu, forKey: Self.speicher)
+        werte = neu
+        return neu[key] ?? 0
+    }
+}
+
 @MainActor
 struct ChatAnsicht: View {
     private var schrift = ChatSchrift()
@@ -1264,7 +1300,7 @@ struct ChatAnsicht: View {
     @State private var umbenennenAuf = false
     @State private var neuerName = ""
     @State private var loeschenFrage = false
-    @State private var bewertung: [String: Int] = (UserDefaults.standard.dictionary(forKey: "hubaiBewertung") as? [String: Int]) ?? [:]
+    @ObservedObject private var bewertungen = ChatBewertungen.gemeinsam
     @State private var gestartet = false
     @State private var wechselZiel: HubaiReiter?
     @State private var wechselt = false
@@ -2089,7 +2125,7 @@ struct ChatAnsicht: View {
     private func aktionsZeile(_ n: ChatNachricht, letzte: Bool) -> some View {
         let chat = m.id
         let stand = m.antwortStand
-        let b = bewertung[n.id] ?? 0
+        let b = bewertungen.wert(chat, n.id)
         let knoepfe = HStack(spacing: 0) {
             klein("doc.on.doc", "Kopieren") { UIPasteboard.general.string = ChatParser.kopiertext(n.text); UINotificationFeedbackGenerator().notificationOccurred(.success); m.melden("Kopiert") }
             klein(vorleser.aktiv == n.id ? "speaker.wave.2.fill" : "speaker.wave.2", "Vorlesen", an: vorleser.aktiv == n.id) {
@@ -2097,8 +2133,8 @@ struct ChatAnsicht: View {
             }
             klein("square.and.arrow.up", "Teilen") { umgebung.teilenText(ChatParser.klartext(n.text)) }
             if letzte && !m.laeuft { klein("arrow.clockwise", "Nochmal") { antwortWiederholen(chat, stand: stand, antwort: n) } }
-            klein(b == 1 ? "hand.thumbsup.fill" : "hand.thumbsup", "Gut", an: b == 1) { bewerten(n.id, 1) }
-            klein(b == -1 ? "hand.thumbsdown.fill" : "hand.thumbsdown", "Nicht gut", an: b == -1) { bewerten(n.id, -1) { menueFrei(chat, n) } }
+            klein(b == 1 ? "hand.thumbsup.fill" : "hand.thumbsup", "Gut", an: b == 1) { bewerten(chat, stand, n, 1) }
+            klein(b == -1 ? "hand.thumbsdown.fill" : "hand.thumbsdown", "Nicht gut", an: b == -1) { bewerten(chat, stand, n, -1) }
             Menu {
                 Button { auswahlText = AuswahlTextEintrag(text: ChatParser.kopiertext(n.text)) } label: { Label("Text auswählen", systemImage: "selection.pin.in.out") }
                 Button {
@@ -2153,11 +2189,19 @@ struct ChatAnsicht: View {
         return true
     }
 
-    private func bewerten(_ id: String, _ w: Int, darfEinfuegen: () -> Bool = { false }) {
+    private func bewerten(_ chat: String, _ stand: UUID, _ n: ChatNachricht, _ w: Int) {
+        guard !m.gesperrt, m.geladen, !m.istNeu, !chat.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              chat == m.id, stand == m.antwortStand, m.nachrichten.contains(n),
+              !wechselt, wechselZiel == nil, !verlassen, !seitenleiste else {
+            m.melden("Bitte öffne das Menü erneut.")
+            return
+        }
+        guard let neu = bewertungen.umschalten(chat, n.id, w) else {
+            m.melden("Die Bewertung konnte nicht gespeichert werden.")
+            return
+        }
         UISelectionFeedbackGenerator().selectionChanged()
-        bewertung[id] = bewertung[id] == w ? 0 : w
-        UserDefaults.standard.set(bewertung, forKey: "hubaiBewertung")
-        if bewertung[id] == -1 && darfEinfuegen() {
+        if neu == -1 && menueFrei(chat, n) {
             eingabe = "Das war nicht gut, weil "; fokus = true
         }
     }
@@ -2188,7 +2232,7 @@ struct ChatAnsicht: View {
     private func aktionsZeileNeu(_ n: ChatNachricht, letzte: Bool) -> some View {
         let chat = m.id
         let stand = m.antwortStand
-        let b = bewertung[n.id] ?? 0
+        let b = bewertungen.wert(chat, n.id)
         let liest = vorleser.aktiv == n.id
         let kopieren = Button {
             UIPasteboard.general.string = ChatParser.kopiertext(n.text); UINotificationFeedbackGenerator().notificationOccurred(.success); m.melden("Kopiert")
@@ -2214,9 +2258,9 @@ struct ChatAnsicht: View {
             }
             Button { umgebung.teilenText(ChatParser.klartext(n.text)) } label: { Label("Teilen", systemImage: "square.and.arrow.up") }
             if letzte && !m.laeuft { Button { antwortWiederholen(chat, stand: stand, antwort: n) } label: { Label("Nochmal", systemImage: "arrow.clockwise") } }
-            Button { bewerten(n.id, 1) } label: { Label("Gut", systemImage: b == 1 ? "hand.thumbsup.fill" : "hand.thumbsup") }
+            Button { bewerten(chat, stand, n, 1) } label: { Label("Gut", systemImage: b == 1 ? "hand.thumbsup.fill" : "hand.thumbsup") }
                 .accessibilityValue(b == 1 ? "ausgewählt" : "")
-            Button { bewerten(n.id, -1) { menueFrei(chat, n) } } label: { Label("Nicht gut", systemImage: b == -1 ? "hand.thumbsdown.fill" : "hand.thumbsdown") }
+            Button { bewerten(chat, stand, n, -1) } label: { Label("Nicht gut", systemImage: b == -1 ? "hand.thumbsdown.fill" : "hand.thumbsdown") }
                 .accessibilityValue(b == -1 ? "ausgewählt" : "")
             Button { auswahlText = AuswahlTextEintrag(text: ChatParser.kopiertext(n.text)) } label: { Label("Text auswählen", systemImage: "selection.pin.in.out") }
             Button {

@@ -278,7 +278,7 @@ test('Neue Aktionszeile: alle Aktionen erhalten, Bewertung mit Auswahlzustand, N
   for (const s of ['Teilen', 'Nochmal', 'Gut', 'Nicht gut', 'Text auswählen', 'Darauf antworten']) assert.ok(menu.includes('Label("' + s + '"'), s);
   assert.match(menu, /umgebung\.teilenText\(ChatParser\.klartext\(n\.text\)\)/);
   assert.match(menu, /if letzte && !m\.laeuft \{ Button \{ antwortWiederholen\(chat, stand: stand, antwort: n\) \}/);
-  assert.match(menu, /bewerten\(n\.id, 1\)[\s\S]*accessibilityValue\(b == 1 \? "ausgewählt"[\s\S]*bewerten\(n\.id, -1\)[\s\S]*accessibilityValue\(b == -1 \? "ausgewählt"/);
+  assert.match(menu, /bewerten\(chat, stand, n, 1\)[\s\S]*accessibilityValue\(b == 1 \? "ausgewählt"[\s\S]*bewerten\(chat, stand, n, -1\)[\s\S]*accessibilityValue\(b == -1 \? "ausgewählt"/);
   assert.match(z, /UIPasteboard\.general\.string = ChatParser\.kopiertext\(n\.text\)/);
   assert.match(z, /accessibilityLabel\("Kopieren"\)/);
   assert.match(z, /eingabe = "Zu deiner Antwort: "; fokus = true/);

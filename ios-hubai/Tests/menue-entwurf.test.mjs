@@ -1,5 +1,6 @@
 // Quelltext und synthetisches Modell, keine SwiftUI-Ausführung.
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
@@ -10,10 +11,61 @@ const frei = funktion('menueFrei');
 const regeln = [...frei.matchAll(/guard (.*?) else \{ m\.melden\("[^"]+"\) return false \}/g)]
   .flatMap(m => m[1].split(', '));
 
+test('Beide Ansichten lesen und schreiben chatbezogen, alte unzuordenbare Daumen bleiben unberührt', () => {
+  const alt=funktion('aktionsZeile');
+  for (const zeile of [alt,mehr]) {
+    assert.match(zeile, /let chat = m.id let stand = m.antwortStand let b = bewertungen.wert\(chat, n.id\)/);
+    assert.match(zeile, /bewerten\(chat, stand, n, 1\).*bewerten\(chat, stand, n, -1\)/);
+  }
+  assert.match(swift, /@ObservedObject private var bewertungen = ChatBewertungen\.gemeinsam/);
+  const archiv=swift.split('private final class ChatBewertungen: ObservableObject {')[1].split('\n}')[0];
+  assert.match(archiv,/private static let speicher = "hubaiBewertungenV2"/);
+  assert.doesNotMatch(swift,/"hubaiBewertung"/);
+  assert.match(archiv,/Data\(SHA256\.hash\(data: Data\(chat\.utf8\)\)\)\.base64EncodedString\(\) \+ "\." \+ id/);
+  assert.match(archiv,/werte\?\[schluessel\(chat, id\)\] \?\? 0/);
+  assert.match(archiv,/guard var neu = werte else \{ return nil \}[\s\S]*let key = schluessel\(chat, id\)[\s\S]*neu\[key\] = neu\[key\] == w \? nil : w[\s\S]*set\(neu, forKey: Self.speicher\)/);
+  assert.doesNotMatch(archiv,/\.text\b|\.anhaenge|HubaiAPI|senden\(|removeObject/);
+});
+
+test('Beim Tippen vor dem Speichern Herkunft und Stand prüfen, auch bei A → B → A', () => {
+  assert.match(wert,/guard !m.gesperrt, m.geladen, !m.istNeu, .*chat == m.id, stand == m.antwortStand, m.nachrichten.contains\(n\), !wechselt, wechselZiel == nil, !verlassen, !seitenleiste else \{ .*return \} guard let neu = bewertungen.umschalten\(chat, n.id, w\)/);
+  assert.doesNotMatch(wert,/Task|await|asyncAfter|\.senden\(/);
+  const alt={'1-1':1}, speicher={alt};
+  const key=(chat,id)=>createHash('sha256').update(chat).digest('base64')+'.'+id;
+  for (const zeit of [undefined,1760000000000]) {
+    const id='1-'+(zeit ?? 1), a=key('A',id), b=key('B',id);
+    assert.notEqual(a,b);
+    let zustand={id:'A', stand:1};
+    function menue(w) {
+      const chat=zustand.id, stand=zustand.stand;
+      return () => {
+        if (chat!==zustand.id || stand!==zustand.stand) return;
+        const k=key(chat,id), werte=speicher.neu??={};
+        if (werte[k]===w) delete werte[k]; else werte[k]=w;
+      };
+    }
+    menue(1)();
+    const veraltet=menue(-1);
+    zustand={id:'B',stand:2};
+    veraltet();
+    assert.equal(speicher.neu[b],undefined);
+    menue(-1)();
+    speicher.neu=JSON.parse(JSON.stringify(speicher.neu));
+    zustand={id:'A',stand:3};
+    veraltet();
+    assert.equal(speicher.neu[a],1);
+    assert.equal(speicher.neu[b],-1);
+    menue(1)();
+    assert.equal(speicher.neu[a],undefined);
+    assert.equal(speicher.neu[b],-1);
+    assert.deepEqual(speicher.alt,{'1-1':1});
+  }
+});
+
 test('Auch das bisherige Aussehen schützt den Entwurf beim Bearbeiten, Antworten und Bewerten', () => {
   const alt=funktion('aktionsZeile');
   assert.match(alt, /let chat = m.id .*Button \{ guard menueFrei\(chat, n\) else \{ return \} eingabe = "Zu deiner Antwort: "; fokus = true \} label: \{ Label\("Darauf antworten"/);
-  assert.match(alt, /"Nicht gut".*bewerten\(n.id, -1\) \{ menueFrei\(chat, n\) \}/);
+  assert.match(alt, /"Nicht gut".*bewerten\(chat, stand, n, -1\)/);
   assert.doesNotMatch(du+alt+wert+frei, /!umgebung\.neu \|\| (?:menueFrei|darfEinfuegen)/);
   assert.ok(['!versand','!m.sendet','!entwurfAktiv'].every(r=>regeln.includes(r)));
 });
@@ -21,9 +73,9 @@ test('Auch das bisherige Aussehen schützt den Entwurf beim Bearbeiten, Antworte
 test('Herkunft vor dem Menü, Prüfung im Knopf vor Text und Fokus', () => {
   assert.match(du, /let chat = m.id .*\.contextMenu \{ .*Button \{ guard menueFrei\(chat, n\) else \{ return \} eingabe = text; fokus = true \} label: \{ Label\("Bearbeiten"/);
   assert.match(mehr, /let chat = m.id .*let mehr = Menu .*Button \{ guard menueFrei\(chat, n\) else \{ return \} eingabe = "Zu deiner Antwort: "; fokus = true \} label: \{ Label\("Darauf antworten"/);
-  assert.match(mehr, /Button \{ bewerten\(n.id, 1\) \} label: \{ Label\("Gut"/);
-  assert.match(mehr, /Button \{ bewerten\(n.id, -1\) \{ menueFrei\(chat, n\) \} \} label: \{ Label\("Nicht gut"/);
-  assert.match(wert, /bewertung\[id\] = bewertung\[id\] == w \? 0 : w UserDefaults.* if bewertung\[id\] == -1 && darfEinfuegen\(\) \{ eingabe = "Das war nicht gut, weil "; fokus = true \}/);
+  assert.match(mehr, /Button \{ bewerten\(chat, stand, n, 1\) \} label: \{ Label\("Gut"/);
+  assert.match(mehr, /Button \{ bewerten\(chat, stand, n, -1\) \} label: \{ Label\("Nicht gut"/);
+  assert.match(wert, /if neu == -1 && menueFrei\(chat, n\) \{ eingabe = "Das war nicht gut, weil "; fokus = true \}/);
   assert.match(frei, /return false \} return true$/);
   assert.doesNotMatch(frei, /(?:\w+ = [^=]|Task|await|asyncAfter|senden\()/);
   assert.match(swift, /var wechselGesperrt: Bool \{\s*umgebung.neu && \(versand \|\| m.sendet \|\| entwurfAktiv\)/);
@@ -37,6 +89,9 @@ function oeffnen(s, aktion) {
   const chat = s.id;
   return () => {
     if (typeof aktion === 'number') {
+      if (s.id!==chat || !chat.trim() || chat==='neu' || s.wechselt || s.ziel || s.verlassen || s.seitenleiste || s.laedt || s.entfernt || s.gesperrt) {
+        s.hinweis=true; return;
+      }
       s.wert = s.wert === aktion ? 0 : aktion;
       if (s.wert !== -1) return;
     }
@@ -67,7 +122,8 @@ test('Auch nach Öffnen bleiben Text, Anlagen, Fehler und Fokus erhalten', () =>
     Object.assign(s, neu);
     const vorher = {...s};
     tippen();
-    assert.deepEqual(s, {...vorher, hinweis:true, wert:aktion === -1 ? -1 : 0});
+    const aktuell=!(neu.id || neu.wechselt || neu.ziel || neu.verlassen || neu.seitenleiste || neu.laedt || neu.entfernt);
+    assert.deepEqual(s, {...vorher, hinweis:true, wert:aktion === -1 && aktuell ? -1 : 0});
   }
 });
 

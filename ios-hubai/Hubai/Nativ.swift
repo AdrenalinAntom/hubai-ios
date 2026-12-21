@@ -165,6 +165,7 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
     private let fab = UIButton(type: .custom)
     private let fabVerlauf = CAGradientLayer()
     private let fabGlanz = CAGradientLayer()
+    private let kugelbild = UIImageView(image: UIImage(named: "HubaiKugel"))
     private var akzent = AKZENT
 
     override init(frame: CGRect) {
@@ -195,6 +196,11 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
         fabGlanz.endPoint = CGPoint(x: 0.75, y: 0.7)
         fabGlanz.cornerRadius = 26
         fab.layer.insertSublayer(fabGlanz, above: fabVerlauf)
+        kugelbild.isHidden = true
+        kugelbild.contentMode = .scaleAspectFit
+        kugelbild.isUserInteractionEnabled = false
+        kugelbild.isAccessibilityElement = false
+        fab.addSubview(kugelbild)
         fab.layer.shadowColor = UIColor(hubaiHex: "#7A5CFF")!.cgColor
         fab.layer.shadowOpacity = 0.55
         fab.layer.shadowRadius = 12
@@ -255,6 +261,10 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
             ] : nil
         }
         self.neu = neu
+        let hatBild = neu && kugelbild.image != nil
+        kugelbild.isHidden = !hatBild
+        fabVerlauf.isHidden = hatBild
+        fabGlanz.isHidden = hatBild
         belegung = k
         markierung = ziel
         linie.isHidden = neu
@@ -262,7 +272,12 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
         for v in [hinten, farbe] { v.layer.cornerRadius = neu ? 32 : 0 }
         fab.layer.shadowOpacity = neu ? 0.26 : 0.55
         fab.layer.shadowRadius = neu ? 5 : 12
-        if neu { farbe.backgroundColor = (bg ?? .secondarySystemGroupedBackground).withAlphaComponent(0.96) }
+        farbe.layer.borderWidth = neu ? 0.5 : 0
+        farbe.layer.borderColor = UIColor.label.withAlphaComponent(0.12).resolvedColor(with: traitCollection).cgColor
+        if neu {
+            let deckung: CGFloat = UIAccessibility.isReduceTransparencyEnabled ? 1 : 0.87
+            farbe.backgroundColor = (bg ?? .secondarySystemGroupedBackground).withAlphaComponent(deckung)
+        }
         if let a = a { akzent = a }
         if !neu, let bg = bg { farbe.backgroundColor = bg.withAlphaComponent(0.92) }
         for s in [links, rechts] { for v in s.arrangedSubviews { s.removeArrangedSubview(v); v.removeFromSuperview() } }
@@ -303,7 +318,10 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
     private func knopf(_ x: LeistenKnopf, nurSymbol: Bool, ziel: Bool) -> UIControl {
         let b = UIControl()
         let farbe = x.an || ziel ? (neu ? akzent : x.farbe ?? akzent) : UIColor.secondaryLabel
-        if ziel { b.backgroundColor = akzent.withAlphaComponent(0.2); b.layer.cornerRadius = 16 }
+        if neu && (x.an || ziel) {
+            b.backgroundColor = akzent.withAlphaComponent(ziel ? 0.2 : 0.11)
+            b.layer.cornerRadius = 28
+        }
         b.accessibilityCustomActions = [UIAccessibilityCustomAction(name: "Leiste bearbeiten") { [weak self] _ in
             self?.lang?()
             return true
@@ -374,6 +392,7 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
             for i in 0...anzahl {
                 if i == stelle {
                     fab.frame = CGRect(x: x, y: 8, width: 48, height: 48)
+                    kugelbild.frame = fab.bounds.insetBy(dx: 2, dy: 2)
                     x += 48
                 }
                 guard i < anzahl else { break }
@@ -1296,6 +1315,7 @@ private final class ChatBewertungen: ObservableObject {
 @MainActor
 struct ChatAnsicht: View {
     private var schrift = ChatSchrift()
+    @Environment(\.accessibilityReduceMotion) private var systemRuhe
     @StateObject var m: ChatModell
     let stil: ChatStil
     let umgebung: ChatUmgebung
@@ -1423,6 +1443,12 @@ struct ChatAnsicht: View {
 
     var body: some View {
         chatInhalt
+        .transaction { t in
+            if systemRuhe || stil.wenigBewegung {
+                t.animation = nil
+                t.disablesAnimations = true
+            }
+        }
         .disabled(m.loescht)
         .onChange(of: auswahl) { neu in
             guard !neu.isEmpty else { return }
@@ -1898,7 +1924,7 @@ struct ChatAnsicht: View {
     private var leerAnsicht: some View {
         VStack(spacing: 0) {
             Spacer(minLength: 20)
-            HubaiKugel(groesse: 72, zustand: .ruhe, ruhig: umgebung.neu)
+            HubaiKugel(groesse: umgebung.neu ? 90 : 72, zustand: .ruhe, ruhig: umgebung.neu)
                 .padding(.bottom, 18)
             Text("\(gruss), Antonius").font(.system(size: 28, weight: .bold)).foregroundColor(stil.text).multilineTextAlignment(.center)
             Text("Was soll ich für dich tun?").font(.body).foregroundColor(stil.leise).padding(.top, 4)
@@ -1953,7 +1979,7 @@ struct ChatAnsicht: View {
 
     private func verlaufListe(_ leser: ScrollViewProxy) -> some View {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
+                LazyVStack(alignment: .leading, spacing: umgebung.neu ? 13 : 18) {
                     if !m.geladen && m.nachrichten.isEmpty {
                         HStack(spacing: 10) { ProgressView(); Text("Chat wird geladen …").font(.subheadline).foregroundColor(stil.leise) }
                             .frame(maxWidth: .infinity).padding(.top, 40).transition(.opacity)
@@ -2061,7 +2087,7 @@ struct ChatAnsicht: View {
     /// Antonius 13.12.: „immer mitangezeigt, wenn was lädt oder gemacht wird … wie bei der Claude-App“
     @ViewBuilder private var liveTeil: some View {
         VStack(alignment: .leading, spacing: 10) {
-            LiveSchritte(schritte: m.schritte, akzent: akzent, start: m.laufStart, kompakt: !m.entwurf.isEmpty, sendet: m.sendet && !m.laeuft, ruhig: umgebung.neu)
+            LiveSchritte(schritte: m.schritte, akzent: akzent, start: m.laufStart, kompakt: !m.entwurf.isEmpty, sendet: m.sendet && !m.laeuft, ruhig: umgebung.neu, wenigBewegung: stil.wenigBewegung)
             if umgebung.neu {
                 // nur Leerraum (Leerzeichen, Zeilenumbrüche, CRLF) → keine leere Blase, aber auch nicht der alte Zweig
                 if !m.entwurf.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -2104,6 +2130,7 @@ struct ChatAnsicht: View {
     }
 
     private func duBlase(_ n: ChatNachricht) -> some View {
+        let akzent = stil.sendefarbe
         let chat = m.id
         let inhalt = n.anhaenge.isEmpty ? ChatText.eigeneNachricht(n.text) : (n.text, [String]())
         let text = inhalt.0
@@ -2583,8 +2610,6 @@ struct ChatAnsicht: View {
                             .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
                             .focused($fokus).foregroundColor(stil.text)
                             .padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(RoundedRectangle(cornerRadius: 22).fill(stil.fl))
-                            .overlay(RoundedRectangle(cornerRadius: 22).stroke(stil.rand, lineWidth: 0.5))
                         if kameraDirekt {
                             Button {
                                 guard kameraDirekt else { return }
@@ -2617,12 +2642,12 @@ struct ChatAnsicht: View {
             .padding(.horizontal, umgebung.neu ? 7 : 12)
             .padding(.top, umgebung.neu ? 5 : 10)
             .padding(.bottom, umgebung.neu ? 5 : 8)
-            .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(umgebung.neu ? Color.clear : stil.fl))
-            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(umgebung.neu ? Color.clear : stil.rand, lineWidth: 0.5))
+            .background(RoundedRectangle(cornerRadius: umgebung.neu ? 27 : 24, style: .continuous).fill(stil.fl))
+            .overlay(RoundedRectangle(cornerRadius: umgebung.neu ? 27 : 24, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
             .padding(.horizontal, 10)
         }
         .padding(.top, 6)
-        .padding(.bottom, 6)
+        .padding(.bottom, umgebung.neu && !fokus ? 12 : 6)
         .background(stil.bg.opacity(0.96).ignoresSafeArea(edges: .bottom))
         .onGeometryChange(for: Bool.self) { $0.size.width >= 350 } action: { platzFuerKamera = $0 }
         .onChange(of: angebot) { _ in vorschlagsBlatt = nil }
@@ -2744,7 +2769,7 @@ struct ChatAnsicht: View {
                 mic.stop()
             } label: {
                 ZStack {
-                    Circle().fill(akzent)
+                    Circle().fill(stil.sendefarbe)
                     if !mic.bereit || mic.prueft || mic.sendenNachStopp { ProgressView().tint(.white) }
                     else { Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold)).foregroundColor(.white) }
                 }
@@ -2758,7 +2783,7 @@ struct ChatAnsicht: View {
         } else if leer {
             Button { fokus = false; sprachmodus = true } label: {
                 Image(systemName: "waveform").font(.system(size: 15, weight: .bold)).foregroundColor(umgebung.neu ? .white : (stil.hell ? .white : .black))
-                    .frame(width: 34, height: 34).background(Circle().fill(umgebung.neu ? akzent : stil.text))
+                    .frame(width: 34, height: 34).background(Circle().fill(umgebung.neu ? stil.sendefarbe : stil.text))
                     .eingabeTippflaeche(umgebung.neu)
             }
             .accessibilityLabel("Live-Gespräch starten")
@@ -2774,7 +2799,7 @@ struct ChatAnsicht: View {
                 .font(.system(size: 16, weight: .bold))
                 .foregroundColor(.white)
                 .frame(width: 34, height: 34)
-                .background(Circle().fill(aus ? Color.gray.opacity(0.5) : akzent))
+                .background(Circle().fill(aus ? Color.gray.opacity(0.5) : stil.sendefarbe))
                 .eingabeTippflaeche(umgebung.neu)
         }
         .disabled(aus)
@@ -2812,11 +2837,11 @@ struct ChatAnsicht: View {
 
     private var micKnopf: some View {
         ZStack {
-            Circle().fill(mic.hoert ? (mic.prueft ? Color.gray : Color.red) : stil.fl2)
+            Circle().fill(mic.hoert ? (mic.prueft ? Color.gray : Color.red) : (umgebung.neu ? Color.clear : stil.fl2))
             if mic.hoert {
                 RoundedRectangle(cornerRadius: 3).fill(Color.white).frame(width: 12, height: 12)
             } else {
-                Image(systemName: "mic").font(.system(size: 16, weight: .semibold)).foregroundColor(stil.leise)
+                Image(systemName: "mic").font(.system(size: 16, weight: .semibold)).foregroundColor(umgebung.neu ? stil.text : stil.leise)
             }
         }
         .frame(width: 34, height: 34)
@@ -3570,6 +3595,40 @@ private struct SchrittVerlauf: View {
     }
 }
 
+/// Ausschließlich neben einer echten laufenden Aktivität. Bei reduzierter
+/// Bewegung und im Hintergrund wird kein Taktgeber angelegt.
+struct Arbeitspunkte: View {
+    let farbe: Color
+    let wenigBewegung: Bool
+    @Environment(\.accessibilityReduceMotion) private var systemRuhe
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        Group {
+            if wenigBewegung || systemRuhe || phase != .active {
+                punkte(nil)
+            } else {
+                TimelineView(.periodic(from: .now, by: 0.24)) { zeit in
+                    punkte(Int(zeit.date.timeIntervalSinceReferenceDate / 0.24) % 4)
+                }
+            }
+        }
+        .frame(width: 26, height: 26)
+        .accessibilityHidden(true)
+    }
+
+    private func punkte(_ aktiv: Int?) -> some View {
+        HStack(spacing: 3) {
+            ForEach(0..<4, id: \.self) { i in
+                Circle().fill(farbe).frame(width: 4, height: 4)
+                    .opacity(aktiv == nil || aktiv == i ? 1 : 0.55)
+                    .offset(y: aktiv == i ? -2 : 0)
+            }
+        }
+        .animation(aktiv == nil ? nil : .easeInOut(duration: 0.19), value: aktiv)
+    }
+}
+
 /// Während Hubai arbeitet: immer der aktuelle Schritt, weicher Übergang zum nächsten, antippen = Verlauf (L1–L3)
 struct LiveSchritte: View {
     let schritte: [ChatSchritt]
@@ -3579,6 +3638,7 @@ struct LiveSchritte: View {
     var sendet = false              // Nachricht ist unterwegs, hubai hat noch nicht angefangen
     @State private var offen = false
     var ruhig = false
+    var wenigBewegung = false
     @State private var lokalStart = Date()
     @State private var haken = false
     private var aktuell: ChatSchritt { schritte.last ?? ChatSchritt(id: "start", zeit: 0, text: "", jetzt: sendet ? "Wird gesendet" : "Hubai überlegt", fehler: false) }
@@ -3597,7 +3657,7 @@ struct LiveSchritte: View {
             } label: {
                 HStack(spacing: 10) {
                     if ruhig {
-                        Circle().fill(akzent).frame(width: 8, height: 8).frame(width: 26, height: 26)
+                        Arbeitspunkte(farbe: akzent, wenigBewegung: wenigBewegung)
                         Text(aktuell.jetzt.isEmpty ? aktuell.text : aktuell.jetzt)
                             .font(.system(size: 15.5, weight: .medium))
                             .lineLimit(2, reservesSpace: true)
@@ -3786,6 +3846,24 @@ final class KugelGespräch: UIHostingController<SprachModus> {
 
 // MARK: - Chatblasen im neuen Aussehen (0a7be0f582, 3B.1/3B.5, VI7/VI40)
 
+/// Die Kugel markiert Hubais Antworten. Bei großer Schrift geht die
+/// Breite vollständig an Inhalt und Fragekarten.
+private struct AntwortAbsender: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var schrift
+    let neu: Bool
+    func body(content: Content) -> some View {
+        if !neu || schrift > .large {
+            content
+        } else {
+            HStack(alignment: .bottom, spacing: 6) {
+                Image("HubaiKugel").resizable().frame(width: 24, height: 24)
+                    .accessibilityHidden(true).allowsHitTesting(false)
+                content
+            }
+        }
+    }
+}
+
 /// Chatblase (Radius 20 oder 8), nur die Ecke auf der Sprecherseite unten ist klein (6). Reine Form, keine Messung.
 struct ChatBlasenForm: Shape {
     var kleineEcke: UIRectCorner
@@ -3833,6 +3911,7 @@ extension View {
             .padding(.vertical, 10)
             .background(form.fill(stil.fl))
             .overlay(form.stroke(stil.rand, lineWidth: 0.5))
+            .modifier(AntwortAbsender(neu: stil.neu))
             .padding(.trailing, 24)
     }
 }

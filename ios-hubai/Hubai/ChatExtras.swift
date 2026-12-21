@@ -13,8 +13,11 @@ struct HubaiKugel: View {
     let groesse: CGFloat
     var zustand: KugelZustand = .ruhe
     var pegel: Double = 0
+    @Environment(\.accessibilityReduceMotion) private var systemRuhe
 
     var ruhig = false
+    var wenigBewegung = false
+    private var ohneAnimation: Bool { systemRuhe || wenigBewegung }
     private func atmen(_ t: Double) -> Double {
         switch zustand {
         case .spricht: return 0.06 * sin(t * 7) + 0.04 * sin(t * 11.3)
@@ -25,25 +28,31 @@ struct HubaiKugel: View {
     }
 
     var body: some View {
-        TimelineView(.animation(paused: ruhig && (zustand == .denkt || zustand == .ruhe))) { kontext in
+        TimelineView(.animation(paused: ohneAnimation || (ruhig && zustand != .spricht))) { kontext in
             let t = kontext.date.timeIntervalSinceReferenceDate
             let skala: CGFloat = 1 + CGFloat(ruhig && zustand != .spricht ? 0 : atmen(t)) + (zustand == .hoert ? CGFloat(pegel) * 0.28 : 0)
             ZStack {
-                Circle()
-                    .fill(RadialGradient(colors: [Color(red: 0.72, green: 0.83, blue: 1), Color(red: 0.3, green: 0.55, blue: 1), Color(red: 0.48, green: 0.3, blue: 1), Color(red: 0.16, green: 0.1, blue: 0.36)], center: UnitPoint(x: 0.35, y: 0.3), startRadius: 0, endRadius: groesse * 0.75))
+                if ruhig {
+                    Image("HubaiKugel").resizable().scaledToFit()
+                } else {
+                    Circle()
+                        .fill(RadialGradient(colors: [Color(red: 0.72, green: 0.83, blue: 1), Color(red: 0.3, green: 0.55, blue: 1), Color(red: 0.48, green: 0.3, blue: 1), Color(red: 0.16, green: 0.1, blue: 0.36)], center: UnitPoint(x: 0.35, y: 0.3), startRadius: 0, endRadius: groesse * 0.75))
+                }
                 if zustand == .denkt && !ruhig {
                     Circle().trim(from: 0, to: 0.3)
                         .stroke(Color.white.opacity(0.7), style: StrokeStyle(lineWidth: max(2, groesse * 0.025), lineCap: .round))
                         .rotationEffect(.degrees(t.truncatingRemainder(dividingBy: 1.2) / 1.2 * 360))
                         .padding(-groesse * 0.06)
                 }
-                Circle().fill(RadialGradient(colors: [Color.white.opacity(0.35), Color.clear], center: UnitPoint(x: 0.3, y: 0.25), startRadius: 0, endRadius: groesse * 0.35))
+                if !ruhig {
+                    Circle().fill(RadialGradient(colors: [Color.white.opacity(0.35), Color.clear], center: UnitPoint(x: 0.3, y: 0.25), startRadius: 0, endRadius: groesse * 0.35))
+                }
             }
             .frame(width: groesse, height: groesse)
-            .scaleEffect(skala)
+            .scaleEffect(ohneAnimation ? 1 : skala)
             .shadow(color: Color(red: 0.42, green: 0.45, blue: 1).opacity(zustand == .stumm ? 0.15 : 0.55), radius: groesse * 0.35)
             .opacity(zustand == .stumm ? 0.55 : 1)
-            .animation(.easeOut(duration: 0.12), value: pegel)
+            .animation(ohneAnimation ? nil : .easeOut(duration: 0.12), value: pegel)
         }
     }
 }
@@ -884,6 +893,7 @@ private struct LiveMitschrift: View {
     let hoehe: CGFloat
     let kompakt: Bool
     let neuesAussehen: Bool
+    let wenigBewegung: Bool
     private struct Lesestand {
         let frage: String
         let antwort: String
@@ -934,9 +944,10 @@ private struct LiveMitschrift: View {
                     }
                     if !live.auftraege.isEmpty {
                         HStack(spacing: 8) {
-                            if !kompakt {
-                                if neuesAussehen { Circle().fill(Color.white).frame(width: 7, height: 7) }
-                                else { ProgressView().tint(.white) }
+                            if neuesAussehen {
+                                Arbeitspunkte(farbe: .primary, wenigBewegung: wenigBewegung)
+                            } else if !kompakt {
+                                ProgressView().tint(.white)
                             }
                             Text("Hubai arbeitet im Hintergrund").font(.caption)
                         }
@@ -1005,7 +1016,7 @@ struct SprachModus: View {
                 Color.black.opacity(0.18).ignoresSafeArea()
                 VStack(spacing: 10) {
                     if liveTextVorhanden {
-                        LiveMitschrift(live: live, hoehe: platz.size.height, kompakt: true, neuesAussehen: m.neuesAussehen)
+                        LiveMitschrift(live: live, hoehe: platz.size.height, kompakt: true, neuesAussehen: m.neuesAussehen, wenigBewegung: stil.wenigBewegung)
                     }
                     HStack(spacing: 8) {
                         Button { live.stummSchalten() } label: {
@@ -1016,21 +1027,21 @@ struct SprachModus: View {
                         .accessibilityLabel(live.stumm ? "Mikrofon einschalten" : "Stummschalten")
                         Button { live.kugelTippen() } label: {
                             VStack(spacing: 3) {
-                                Text("Hubai Live").font(.subheadline.bold())
+                                Text("Hubai Live").font(.subheadline.weight(.semibold))
                                 Text(zustandText).font(.caption).multilineTextAlignment(.center)
                             }.frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
                         }
                         .accessibilityHint("Beim Sprechen zum Unterbrechen tippen")
                         Button { beenden() } label: {
                             Image(systemName: "xmark").font(.body.bold()).foregroundStyle(.white)
-                                .frame(width: 44, height: 44).background(Color.red, in: Circle())
+                                .frame(width: 44, height: 44).background(Color(red: 0.79, green: 0.17, blue: 0.24), in: Circle())
                         }.accessibilityLabel("Gespräch beenden")
                     }.layoutPriority(1)
                 }
                 .buttonStyle(.plain)
                 .padding(14)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(.white.opacity(0.2)))
+                .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
                 .padding(.horizontal, 14)
                 .padding(.bottom, platz.size.height > 260 ? 84 : 8)
             }
@@ -1049,7 +1060,10 @@ struct SprachModus: View {
         let zeigtLive = mitLive && live.meldung == nil
         let eng = zeigtLive && hoehe < 680
         return ZStack {
-            RadialGradient(colors: [Color(red: 0.08, green: 0.1, blue: 0.18), Color(red: 0.02, green: 0.03, blue: 0.05)], center: UnitPoint(x: 0.5, y: 0.38), startRadius: 10, endRadius: 520).ignoresSafeArea()
+            RadialGradient(colors: m.neuesAussehen
+                           ? [Color(red: 0.14, green: 0.20, blue: 0.35), Color(red: 0.055, green: 0.078, blue: 0.125)]
+                           : [Color(red: 0.08, green: 0.1, blue: 0.18), Color(red: 0.02, green: 0.03, blue: 0.05)],
+                           center: UnitPoint(x: 0.5, y: 0.38), startRadius: 10, endRadius: 520).ignoresSafeArea()
             VStack(spacing: 0) {
                 HStack {
                     Text(m.istNeu ? "Hubai" : m.titel).font(.subheadline.weight(.semibold)).foregroundColor(.white.opacity(0.7)).lineLimit(1)
@@ -1057,20 +1071,22 @@ struct SprachModus: View {
                 }
                 .padding(.horizontal, 24).padding(.top, 14)
                 Spacer()
-                HubaiKugel(groesse: eng ? 96 : 190, zustand: zustand, pegel: pegel, ruhig: m.neuesAussehen)
+                HubaiKugel(groesse: eng ? 96 : 190, zustand: zustand, pegel: pegel, ruhig: m.neuesAussehen, wenigBewegung: stil.wenigBewegung)
                     .onTapGesture { if mitLive { live.kugelTippen() } else { s.kugelTippen() } }
                     .accessibilityLabel("Hubai-Kugel")
                     .accessibilityAddTraits(.isButton)
-                Text(zustandText).font(.footnote.weight(.medium)).foregroundColor(.white.opacity(0.6)).padding(.top, eng ? 22 : 44).animation(m.neuesAussehen ? nil : .easeOut, value: zustand)
+                Text(zustandText).font(.footnote.weight(.medium)).foregroundColor(.white.opacity(m.neuesAussehen ? 0.86 : 0.6))
+                    .multilineTextAlignment(.center).padding(.horizontal, 16)
+                    .padding(.top, eng ? 22 : (m.neuesAussehen ? 30 : 44)).animation(m.neuesAussehen ? nil : .easeOut, value: zustand)
                 if zeigtLive {
-                    LiveMitschrift(live: live, hoehe: hoehe, kompakt: false, neuesAussehen: m.neuesAussehen)
+                    LiveMitschrift(live: live, hoehe: hoehe, kompakt: false, neuesAussehen: m.neuesAussehen, wenigBewegung: stil.wenigBewegung)
                         .padding(.horizontal, 24).padding(.vertical, 12)
                 } else {
                     weitereSprache
                 }
                 Spacer()
                 HStack(spacing: 28) {
-                    knopf(zustand == .stumm ? "mic.slash.fill" : "mic.fill", hinter: Color.white.opacity(zustand == .stumm ? 0.28 : 0.12), name: "Mikro") { if mitLive { live.stummSchalten() } else { s.stummSchalten() } }
+                    knopf(zustand == .stumm ? "mic.slash.fill" : "mic.fill", hinter: Color.white.opacity(zustand == .stumm ? 0.28 : 0.12), name: zustand == .stumm ? "Mikrofon einschalten" : "Stummschalten") { if mitLive { live.stummSchalten() } else { s.stummSchalten() } }
                         .disabled(mitLive && !live.bereit)
                     knopf("xmark", hinter: Color(red: 1, green: 0.27, blue: 0.23), name: "Beenden") { beenden() }
                 }

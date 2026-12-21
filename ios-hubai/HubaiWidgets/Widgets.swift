@@ -42,6 +42,32 @@ struct DatenProvider<K: WidgetConfigurationIntent>: AppIntentTimelineProvider {
 
 // MARK: Bausteine
 
+// Nur für farbige Home-Widgets. Sperrbildschirm, getönte Darstellung und
+// das bisherige Aussehen behalten ihre System- und Bereichsfarben.
+fileprivate struct WidgetFarben: DynamicProperty {
+    @Environment(\.colorScheme) private var schema
+    @Environment(\.widgetRenderingMode) private var modus
+    @Environment(\.widgetFamily) private var familie
+
+    func aktiv(_ daten: WDaten) -> Bool {
+        daten.neues_aussehen == true && modus == .fullColor &&
+            (familie == .systemSmall || familie == .systemMedium || familie == .systemLarge)
+    }
+
+    func blau(_ daten: WDaten) -> Color {
+        aktiv(daten) ? Color(hex: schema == .light ? "#3659BE" : "#A9C5FF") : .hubai
+    }
+    func mint(_ daten: WDaten) -> Color {
+        aktiv(daten) ? Color(hex: schema == .light ? "#087367" : "#68DCC1") : Color(hex: "#3DD68C")
+    }
+    func warm(_ daten: WDaten) -> Color {
+        aktiv(daten) ? Color(hex: schema == .light ? "#914609" : "#FFC283") : Color(hex: "#F5A524")
+    }
+    func violett(_ daten: WDaten) -> Color {
+        aktiv(daten) ? Color(hex: schema == .light ? "#6245A6" : "#CFBAFF") : .hubaiViolett
+    }
+}
+
 extension View {
     func hubaiHintergrund(_ daten: WDaten, knopf: Bool = false) -> some View {
         modifier(WidgetRahmen(d: daten, knopf: knopf))
@@ -53,6 +79,7 @@ private struct WidgetRahmen: ViewModifier {
     let knopf: Bool
     @Environment(\.colorScheme) var schema
     @Environment(\.widgetFamily) var familie
+    fileprivate var farben = WidgetFarben()
 
     func body(content: Content) -> some View {
         let neu = d.neues_aussehen == true
@@ -78,7 +105,13 @@ private struct WidgetRahmen: ViewModifier {
         }
         .environment(\.colorScheme, neu || sperrformat ? schema : .dark)
         .containerBackground(for: .widget) {
-            if neu { Color(uiColor: .secondarySystemGroupedBackground) }
+            if farben.aktiv(d) {
+                LinearGradient(colors: schema == .light
+                               ? [Color(hex: "#FFFFFF"), Color(hex: "#F4F6FB")]
+                               : [Color(hex: "#1A2333"), Color(hex: "#0E1420")],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+            }
+            else if neu { Color(uiColor: .secondarySystemGroupedBackground) }
             else { LinearGradient(colors: [Color(hex: "#161B26"), Color(hex: "#0B0D12")], startPoint: .top, endPoint: .bottom) }
         }
     }
@@ -214,6 +247,7 @@ struct KnopfWidget: Widget {
 
 struct KalenderAnsicht: View {
     let e: HEintrag<KalenderKonfig>
+    fileprivate var farben = WidgetFarben()
     @Environment(\.widgetFamily) var familie
     var kommende: [WTermin] { e.d.kommende(ab: e.date, aufgaben: e.k.aufgaben) }
     var heute: [WTermin] { kommende.filter { $0.amTag(e.date) } }
@@ -255,14 +289,15 @@ struct KalenderAnsicht: View {
         return VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(Zeit.wochentag.string(from: e.date).uppercased()).font(.system(size: 11, weight: .bold)).foregroundStyle(Color(hex: "#FF5A5F"))
+                    Text(Zeit.wochentag.string(from: e.date).uppercased()).font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(farben.aktiv(e.d) ? farben.blau(e.d) : Color(hex: "#FF5A5F"))
                     Text("\(Calendar.current.component(.day, from: e.date))").font(.system(size: familie == .systemSmall ? 30 : 26, weight: .bold))
                 }
                 Spacer(minLength: 0)
                 if familie != .systemSmall {
                     Link(destination: URL(string: "hubai://neu-termin")!) {
                         Image(systemName: "plus").font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
-                            .frame(width: 28, height: 28).background(Circle().fill(Color.hubai))
+                            .frame(width: 28, height: 28).background(Circle().fill(farben.aktiv(e.d) ? Color(hex: "#425DBD") : Color.hubai))
                     }
                 }
             }
@@ -279,7 +314,8 @@ struct KalenderAnsicht: View {
 
     var monat: some View {
         HStack(alignment: .top, spacing: 12) {
-            MonatsGitter(datum: e.date, termine: kommende, klein: familie != .systemLarge)
+            MonatsGitter(datum: e.date, termine: kommende, klein: familie != .systemLarge,
+                         akzent: farben.aktiv(e.d) ? farben.blau(e.d) : nil)
             if familie == .systemMedium {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(kommende.prefix(3).enumerated()), id: \.offset) { _, t in TerminZeile(t: t, tag: !t.amTag(e.date)) }
@@ -295,6 +331,7 @@ struct MonatsGitter: View {
     let datum: Date
     let termine: [WTermin]
     let klein: Bool
+    let akzent: Color?
     var tage: [Date?] {
         var k = Calendar(identifier: .gregorian); k.firstWeekday = 2
         let start = k.date(from: k.dateComponents([.year, .month], from: datum)) ?? datum
@@ -308,7 +345,7 @@ struct MonatsGitter: View {
     var body: some View {
         let groesse: CGFloat = klein ? 10 : 13
         VStack(alignment: .leading, spacing: klein ? 2 : 6) {
-            Text(Zeit.monat.string(from: datum).uppercased()).font(.system(size: klein ? 11 : 13, weight: .bold)).foregroundStyle(Color(hex: "#FF5A5F"))
+            Text(Zeit.monat.string(from: datum).uppercased()).font(.system(size: klein ? 11 : 13, weight: .bold)).foregroundStyle(akzent ?? Color(hex: "#FF5A5F"))
             Grid(horizontalSpacing: klein ? 2 : 6, verticalSpacing: klein ? 1 : 6) {
                 GridRow { ForEach(["M", "D", "M", "D", "F", "S", "S"].indices, id: \.self) { i in Text(["M", "D", "M", "D", "F", "S", "S"][i]).font(.system(size: groesse - 1, weight: .bold)).foregroundStyle(Color.leise).frame(maxWidth: .infinity) } }
                 ForEach(0..<(tage.count / 7), id: \.self) { w in
@@ -328,8 +365,8 @@ struct MonatsGitter: View {
                     .font(.system(size: g, weight: heute ? .bold : .medium))
                     .foregroundStyle(heute ? Color.white : Color.primary.opacity(0.9))
                     .frame(width: g * 1.9, height: g * 1.7)
-                    .background(Circle().fill(heute ? Color(hex: "#FF5A5F") : Color.clear))
-                Circle().fill(belegt && !heute ? Color.hubai : Color.clear).frame(width: 3, height: 3)
+                    .background(Circle().fill(heute ? Color(hex: akzent == nil ? "#FF5A5F" : "#425DBD") : Color.clear))
+                Circle().fill(belegt && !heute ? (akzent ?? .hubai) : Color.clear).frame(width: 3, height: 3)
             }
             .frame(maxWidth: .infinity)
         } else {
@@ -351,6 +388,8 @@ struct KalenderWidget: Widget {
 
 struct AufgabenAnsicht: View {
     let e: HEintrag<AufgabenKonfig>
+    fileprivate var farben = WidgetFarben()
+    @Environment(\.colorScheme) private var schema
     @Environment(\.widgetFamily) var familie
     var eintraege: [(String, String, String)] {
         switch e.k.liste {
@@ -365,7 +404,7 @@ struct AufgabenAnsicht: View {
     }
     var titel: String { e.k.liste == .einkaufen ? "Einkauf" : (e.k.liste == .heute ? "Heute" : "Aufgaben") }
     var symbol: String { e.k.liste == .einkaufen ? "cart.fill" : "checkmark.circle.fill" }
-    var farbe: Color { e.k.liste == .einkaufen ? Color(hex: "#F5A524") : Color(hex: "#3DD68C") }
+    var farbe: Color { e.k.liste == .einkaufen ? farben.warm(e.d) : farben.mint(e.d) }
     var ziel: URL { URL(string: e.k.liste == .einkaufen ? "hubai://einkauf" : "hubai://aufgaben")! }
     var neu: URL { URL(string: e.k.liste == .einkaufen ? "hubai://einkauf" : "hubai://neu-aufgabe")! }
 
@@ -401,7 +440,8 @@ struct AufgabenAnsicht: View {
                         Kopf(symbol: symbol, titel: titel, farbe: farbe, rechts: "\(eintraege.count)")
                         if familie != .systemSmall {
                             Link(destination: neu) {
-                                Image(systemName: "plus").font(.system(size: 13, weight: .bold)).foregroundStyle(.black)
+                                Image(systemName: "plus").font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(farben.aktiv(e.d) && schema == .light ? Color.white : Color.black)
                                     .frame(width: 24, height: 24).background(Circle().fill(farbe))
                             }
                         }
@@ -587,10 +627,11 @@ struct ZuhauseWidget: Widget {
 
 struct EinkaufAnsicht: View {
     let e: HEintrag<EinkaufKonfig>
+    fileprivate var farben = WidgetFarben()
     @Environment(\.widgetFamily) var familie
     var body: some View {
         let l = e.d.einkauf ?? []
-        let farbe = Color(hex: "#F5A524")
+        let farbe = farben.warm(e.d)
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Kopf(symbol: "cart.fill", titel: "Einkauf", farbe: farbe, rechts: "\(l.count)")
@@ -641,6 +682,7 @@ struct EinkaufWidget: Widget {
 
 struct KontoAnsicht: View {
     let e: HEintrag<KontoKonfig>
+    fileprivate var farben = WidgetFarben()
     @Environment(\.widgetFamily) var familie
     var body: some View {
         let k = e.d.konto
@@ -662,7 +704,7 @@ struct KontoAnsicht: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             default:
                 VStack(alignment: .leading, spacing: 4) {
-                    Kopf(symbol: "eurosign.circle.fill", titel: "Girokonto", farbe: Color(hex: "#3DD68C"))
+                    Kopf(symbol: "eurosign.circle.fill", titel: "Girokonto", farbe: farben.mint(e.d))
                     Spacer(minLength: 0)
                     if e.k.wert != .ausgaben {
                         Text(Zeit.betrag(k?.stand)).font(.system(size: 26, weight: .bold)).minimumScaleFactor(0.6).lineLimit(1).privacySensitive()
@@ -670,7 +712,7 @@ struct KontoAnsicht: View {
                     if e.k.wert != .stand {
                         Text("↓ " + Zeit.betrag(k?.monat_raus) + " im " + Zeit.monat.string(from: e.date)).font(.system(size: e.k.wert == .ausgaben ? 18 : 12, weight: e.k.wert == .ausgaben ? .bold : .regular))
                             .foregroundStyle(e.k.wert == .ausgaben ? Color.primary : Color.leise).lineLimit(1).minimumScaleFactor(0.7).privacySensitive()
-                        Text("↑ " + Zeit.betrag(k?.monat_rein)).font(.system(size: 12)).foregroundStyle(Color(hex: "#3DD68C")).privacySensitive()
+                        Text("↑ " + Zeit.betrag(k?.monat_rein)).font(.system(size: 12)).foregroundStyle(farben.mint(e.d)).privacySensitive()
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -694,6 +736,7 @@ struct KontoWidget: Widget {
 
 struct LageAnsicht: View {
     let e: HEintrag<LageKonfig>
+    fileprivate var farben = WidgetFarben()
     @Environment(\.widgetFamily) var familie
     var body: some View {
         Group {
@@ -711,11 +754,11 @@ struct LageAnsicht: View {
         let info = e.d.neues_aussehen == true ? p?.anzeige : nil
         return VStack(alignment: .leading, spacing: 5) {
             if info == nil {
-                Kopf(symbol: "square.stack.3d.up.fill", titel: "Projekte", farbe: .hubaiViolett)
+                Kopf(symbol: "square.stack.3d.up.fill", titel: "Projekte", farbe: farben.violett(e.d))
             }
             HStack(spacing: 6) {
-                zahl(p?.warten ?? 0, "insgesamt offen", (p?.warten ?? 0) > 0 ? Color(hex: "#F5A524") : Color.leise)
-                if familie != .systemSmall { zahl(p?.laufen ?? 0, "insgesamt aktiv", .hubai) }
+                zahl(p?.warten ?? 0, "insgesamt offen", (p?.warten ?? 0) > 0 ? farben.warm(e.d) : Color.leise)
+                if familie != .systemSmall { zahl(p?.laufen ?? 0, "insgesamt aktiv", farben.blau(e.d)) }
             }
             // Der Name gehört zur ersten Frage bzw. zum ersten aktiven Projekt, nicht zu den Summen.
             if let info { ProjektLabel(info: info) }
@@ -743,7 +786,7 @@ struct LageAnsicht: View {
     var mitteilungen: some View {
         let m = e.d.mitteilungen
         return VStack(alignment: .leading, spacing: 5) {
-            Kopf(symbol: "bell.fill", titel: "Mitteilungen", farbe: Color(hex: "#FF5A5F"), rechts: (m?.ungelesen ?? 0) > 0 ? "\(m?.ungelesen ?? 0) neu" : "")
+            Kopf(symbol: "bell.fill", titel: "Mitteilungen", farbe: farben.aktiv(e.d) ? farben.warm(e.d) : Color(hex: "#FF5A5F"), rechts: (m?.ungelesen ?? 0) > 0 ? "\(m?.ungelesen ?? 0) neu" : "")
             let l = m?.letzte ?? []
             if l.isEmpty { Leer(text: "Nichts Neues") }
             ForEach(Array(l.prefix(familie == .systemSmall ? 2 : 3).enumerated()), id: \.offset) { _, x in
@@ -760,7 +803,7 @@ struct LageAnsicht: View {
     var fristen: some View {
         let l = e.d.fristen ?? []
         return VStack(alignment: .leading, spacing: 5) {
-            Kopf(symbol: "doc.text.fill", titel: "Fristen", farbe: Color(hex: "#F5A524"))
+            Kopf(symbol: "doc.text.fill", titel: "Fristen", farbe: farben.warm(e.d))
             if l.isEmpty { Leer(text: "Keine Frist bald") }
             ForEach(Array(l.prefix(familie == .systemSmall ? 2 : 3).enumerated()), id: \.offset) { _, f in
                 VStack(alignment: .leading, spacing: 0) {
@@ -787,6 +830,7 @@ struct LageWidget: Widget {
 
 struct KurzAnsicht: View {
     let e: HEintrag<KurzKonfig>
+    fileprivate var farben = WidgetFarben()
     @Environment(\.widgetFamily) var familie
 
     var wert: (symbol: String, gross: String, text: String, link: String) {
@@ -864,7 +908,7 @@ struct KurzAnsicht: View {
             default:
                 VStack(alignment: .leading, spacing: 2) {
                     if let info { ProjektIcon(info: info, groesse: 24) }
-                    else { Image(systemName: w.symbol).font(.system(size: 22, weight: .bold)).foregroundStyle(Color.hubai) }
+                    else { Image(systemName: w.symbol).font(.system(size: 22, weight: .bold)).foregroundStyle(farben.blau(e.d)) }
                     Spacer(minLength: 0)
                     if !w.gross.isEmpty && e.k.wert != .konto { Text(w.gross).font(.system(size: 30, weight: .bold)).lineLimit(1).minimumScaleFactor(0.5) }
                     Text(w.text).font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.leise).lineLimit(2)

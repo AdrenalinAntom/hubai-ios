@@ -11,6 +11,8 @@ import Photos
 
 struct ChatStil {
     var akzent: Color
+    let sendefarbe: Color
+    let wenigBewegung: Bool
     var bg: Color
     var fl: Color
     var fl2: Color
@@ -22,13 +24,37 @@ struct ChatStil {
     let eckig: Bool
     let faktor: CGFloat?
 
+    // Der Web-Akzent ist für Text auf der Oberfläche optimiert. Eigene
+    // Nachrichten und Sendetasten tragen dagegen immer weiße Schrift.
+    private static func mitWeisserSchrift(_ farbe: UIColor) -> Color {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard farbe.getRed(&r, green: &g, blue: &b, alpha: &a) else { return .indigo }
+        func linear(_ wert: CGFloat) -> Double {
+            let x = Double(wert)
+            return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4)
+        }
+        // Den Farbton der persönlichen Auswahl bewahren. Einmal je Chat.
+        for _ in 0..<12 {
+            let l = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+            if 1.05 / (l + 0.05) >= 4.5 { break }
+            r *= 0.9
+            g *= 0.9
+            b *= 0.9
+        }
+        return Color(uiColor: UIColor(red: r, green: g, blue: b, alpha: 1))
+    }
+
     static func aus(_ d: [String: Any], akzent: UIColor, hintergrund: UIColor, hell: Bool) -> ChatStil {
         func f(_ k: String, _ alt: UIColor) -> Color { Color(uiColor: UIColor(hubaiHex: d[k] as? String) ?? alt) }
         // JSON-Zahlen wie 1 lassen sich ebenfalls zu Bool überbrücken.
         let neu = (d["neu"] as? NSNumber).map { CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue } ?? false
         let groesse = neu ? d["chat_groesse"] as? String : nil
+        let blau = d["chat_blau"] as? Bool == true
+        let senden = blau ? UIColor(hubaiHex: hell ? "#425DBD" : "#455FC4") ?? akzent : akzent
         return ChatStil(
             akzent: Color(uiColor: akzent),
+            sendefarbe: neu ? mitWeisserSchrift(senden) : Color(uiColor: akzent),
+            wenigBewegung: neu && d["chat_ruhig"] as? Bool == true,
             bg: Color(uiColor: hintergrund),
             fl: f("fl", hell ? .white : UIColor(hubaiHex: "#161A22")!),
             fl2: f("fl2", hell ? UIColor(hubaiHex: "#EEF0F4")! : UIColor(hubaiHex: "#1F242E")!),

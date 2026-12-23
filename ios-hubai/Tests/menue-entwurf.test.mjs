@@ -67,7 +67,7 @@ test('Auch das bisherige Aussehen schützt den Entwurf beim Bearbeiten, Antworte
   assert.match(alt, /let chat = m.id .*Button \{ guard menueFrei\(chat, n\) else \{ return \} eingabe = "Zu deiner Antwort: "; fokus = true \} label: \{ Label\("Darauf antworten"/);
   assert.match(alt, /"Nicht gut".*bewerten\(chat, stand, n, -1\)/);
   assert.doesNotMatch(du+alt+wert+frei, /!umgebung\.neu \|\| (?:menueFrei|darfEinfuegen)/);
-  assert.ok(['!versand','!m.sendet','!entwurfAktiv'].every(r=>regeln.includes(r)));
+  assert.ok(['!m.offeneSendung','!m.sendet','!entwurfAktiv'].every(r=>regeln.includes(r)));
 });
 
 test('Herkunft vor dem Menü, Prüfung im Knopf vor Text und Fokus', () => {
@@ -78,7 +78,7 @@ test('Herkunft vor dem Menü, Prüfung im Knopf vor Text und Fokus', () => {
   assert.match(wert, /if neu == -1 && menueFrei\(chat, n\) \{ eingabe = "Das war nicht gut, weil "; fokus = true \}/);
   assert.match(frei, /return false \} return true$/);
   assert.doesNotMatch(frei, /(?:\w+ = [^=]|Task|await|asyncAfter|senden\()/);
-  assert.match(swift, /var wechselGesperrt: Bool \{\s*umgebung.neu && \(versand \|\| m.sendet \|\| entwurfAktiv\)/);
+  assert.match(swift, /var wechselGesperrt: Bool \{\s*umgebung.neu && \(m.sendet \|\| entwurfAktiv\)/);
   assert.match(swift, /var entwurfAktiv: Bool \{\s*!eingabe.isEmpty \|\| !anhangEntwuerfe.isEmpty \|\| hochladend > 0 \|\| mic.hoert \|\| mic.prueft/);
 });
 
@@ -101,7 +101,7 @@ function oeffnen(s, aktion) {
       'm.nachrichten.contains(nachricht)': !s.entfernt, 'wechselZiel == nil': !s.ziel,
       'entwurfFehler == nil': !s.fehler, 'auswahl.isEmpty': !s.auswahl, 'm.entwurf.isEmpty': !s.live,
       '!entwurfAktiv': !(s.text || s.datei || s.foto || s.upload || s.hoert || s.prueft),
-      '!versand': !s.versand, '!m.sendet': !s.sendet,
+      '!m.offeneSendung': !s.offen, '!m.sendet': !s.sendet,
       ...Object.fromEntries(sperren.map(k => ['!' + k, !s[k]]))
     };
     if (!regeln.every(r => erlaubt[r])) { s.hinweis = true; return; }
@@ -114,7 +114,7 @@ const leer = () => ({ id: 'A', text: '', fokus: false, wert: 0 });
 const aktionen = ['Original', 'Zu deiner Antwort: ', -1];
 test('Auch nach Öffnen bleiben Text, Anlagen, Fehler und Fokus erhalten', () => {
   const faelle = [' ', '\n', 'Entwurf', 'a\nb'].flatMap(text => [{text}, {text, datei:true}]);
-  for (const k of [...sperren,'ziel','laedt','entfernt','auswahl','live','datei','foto','upload','hoert','prueft','versand','sendet'])
+  for (const k of [...sperren,'ziel','laedt','entfernt','auswahl','live','datei','foto','upload','hoert','prueft','offen','sendet'])
     faelle.push({[k]:true});
   faelle.push({id:'B'}, {fehler:'Fehler'}, {fokus:true, text:'x', fehler:'Fehler'});
   for (const aktion of aktionen) for (const neu of faelle) {

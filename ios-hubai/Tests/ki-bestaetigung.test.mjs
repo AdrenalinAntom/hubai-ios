@@ -9,8 +9,8 @@ const teil=(von,bis)=>{
   return s.slice(a,b);
 };
 const wahl=teil('func kiSetzen(', 'func chatAendern(');
-const senden=teil('func senden(_ text: String','func stoppen()');
-const laden=teil('func laden() async','func senden(_ text: String');
+const senden=teil('func beginnen(_ text: String','func ausfuehren(');
+const laden=teil('func laden() async','func beginnen(_ text: String');
 test('Bestehender Chat zeigt die KI erst nach passender Bestätigung',()=>{
   const bestehend=wahl.slice(wahl.indexOf('let gen = generation'));
   assert.doesNotMatch(wahl,/try\? await HubaiAPI.post/);
@@ -28,14 +28,14 @@ test('Keine konkurrierende Wahl oder veraltete Abfrage und keine Übernahme in e
 });
 test('Sperre beendet die Wahl und entwertet Abfragen, ein neuer Chat ist sendebereit',()=>{
   const modell=teil('final class ChatModell:', 'func laden() async');
-  assert.match(modell,/func sperren\(\)[\s\S]*gesperrt = true\s*generation \+= 1\s*stopp\(\)\s*kiWechselt = false\s*kiUnklar = false/);
+  assert.match(modell,/func sperren\(\)[\s\S]*gesperrt = true\s*generation \+= 1[\s\S]*stopp\(\)\s*kiWechselt = false\s*kiUnklar = false/);
   assert.match(modell,/func stopp\(\)[\s\S]*abruf \+= 1/);
   assert.match(modell,/init\(id:[^\n]*if id == "neu" \{ geladen = true/);
   assert.match(modell,/func wechseln\(_ neu:[\s\S]*geladen = neu == "neu"/);
 });
 test('Unklare oder laufende Wahl blockiert Versand, Wiederholen und Entwurfsfreigabe',()=>{
   assert.match(s,/var kiSperrhinweis: String\? \{\s*if kiWechselt[\s\S]*if kiUnklar/);
-  assert.match(senden,/if let grund = kiSperrhinweis \{ melden\(grund\); return false \}\s*sendet = true/);
+  assert.match(senden,/if let grund = kiSperrhinweis \{ melden\(grund\); return nil \}[\s\S]*vorgaenge\.append/);
   assert.match(teil('func erneut(_ n:', 'func kiSetzen('),/if let grund = kiSperrhinweis[\s\S]*return \}[\s\S]*HubaiAPI.post\("chat-nochmal"/);
   assert.match(s,/if let grund = m.kiSperrhinweis \{ m.melden\(grund\); return \}\s*if umgebung.neu/);
   assert.match(s,/!m.kiUnklar && m.ki == k\.0/);

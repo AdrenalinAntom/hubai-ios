@@ -92,7 +92,7 @@ test('Beide Wege zeigen und senden denselben Text je Position, auch bei Duplikat
 test('Chat, Inhalt und Sperren werden vor und nach dem Task-Wechsel geprüft', () => {
   assert.match(neu, /!m.laeuft, let l = m.nachrichten.last, l.wer == "claude"/);
   assert.match(neu, /guard umgebung.neu, !wechselGesperrt, !wechselt, !m.laedtHoch, !sprachmodus, m.entwurf.isEmpty/);
-  assert.match(swift, /umgebung.neu && \(versand \|\| m.sendet \|\| entwurfAktiv\)/);
+  assert.match(swift, /umgebung.neu && \(m.sendet \|\| entwurfAktiv\)/);
   assert.match(swift, /!eingabe.isEmpty \|\| !anhangEntwuerfe.isEmpty \|\| hochladend > 0 \|\| mic.hoert \|\| mic.prueft/);
   assert.match(neu, /Angebot\(chat: m.id, id: letzte.id, antwort: letzte.text, texte: texte\)/);
   assert.match(swift, /\.onChange\(of: angebot\) \{ _ in vorschlagsBlatt = nil \}/);

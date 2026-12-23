@@ -56,7 +56,7 @@ test('Swift-Vertrag: Zeit nur aus dem Server-Feld, ID/Reihenfolge unverändert',
   assert.match(zeitEnum, /autoupdatingCurrent/);
   assert.doesNotMatch(zeitEnum, /Heute|Gestern/, 'Datum absolut');
   // lokal gesendete (unbestätigte) Nachricht bekommt keine Zeit
-  assert.match(swift, /ChatNachricht\(id: lokal, wer: "du", text: t, ki: nil, anhaenge: anhaenge, sprache: sprache\)/);
+  assert.match(swift, /ChatNachricht\(id: "lokal-" \+ (?:(?!zeit:)[^\n])*sende: \$0\.zustand\)/);
 });
 
 test('Swift-Vertrag: Darstellung nur im neuen Aussehen, keine Platzhalter', () => {

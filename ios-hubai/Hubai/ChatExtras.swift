@@ -743,9 +743,16 @@ final class SprachSteuerung: ObservableObject {
                 warte += 1
             }
             guard aktiv, runde == r else { return }
+            let wartet = m.offeneSendung
             let ok = await m.senden(t, sprache: true, gespraech: true)
+            // Solange eine Nachricht offen ist, geht nichts Neues raus: Das Gesagte kommt als Entwurf in den Chat.
+            if !ok, wartet { m.rueckgabe = SendeRueckgabe(text: t, anhaenge: []) }
             guard aktiv, runde == r else { return }
-            guard ok else { hubaiText = m.fehler ?? "Das hat nicht geklappt."; zustand = .stumm; return }
+            guard ok else {
+                hubaiText = m.offeneSendung ? "Eine Nachricht ist noch nicht bestätigt. Bitte im Chat prüfen." : m.fehler ?? m.rueckgabe?.grund ?? "Das hat nicht geklappt."
+                zustand = .stumm
+                return
+            }
             // Während Hubai schreibt: fertige Sätze schon vorlesen
             let id = "sprache-\(r)-\(Int(Date().timeIntervalSince1970))"
             var letzter = ""

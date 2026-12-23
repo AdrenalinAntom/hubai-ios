@@ -33,7 +33,7 @@ enum HubaiAPI {
         let (d, antwort) = try await URLSession.shared.data(for: r)
         let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] ?? [:]
         if let h = antwort as? HTTPURLResponse, h.statusCode >= 400 {
-            throw NSError(domain: "Hubai", code: h.statusCode, userInfo: [NSLocalizedDescriptionKey: (j["fehler"] as? String) ?? "Fehler \(h.statusCode)"])
+            throw NSError(domain: SendeFehler.domain, code: h.statusCode, userInfo: [NSLocalizedDescriptionKey: (j["fehler"] as? String) ?? "Fehler \(h.statusCode)", SendeFehler.artSchluessel: (j["art"] as? String) ?? ""])
         }
         return j
     }
@@ -486,6 +486,8 @@ struct ChatNachricht: Identifiable, Equatable {
     var abo: ChatAbo? = nil
     /// Sendezeit in Unix-Millisekunden, nur wenn hubai einen gültigen Wert geliefert hat (sonst nil, nie abgeleitet).
     var zeit: Double? = nil
+    var kennung: String? = nil          // Sendekennung laut Server (erkennt angekommene Nachrichten)
+    var sende: SendeZustand? = nil      // nur bei lokalen Blasen, die noch nicht bestätigt sind
 
     /// Ganzzahl wie bisher (Nachkommastellen abgeschnitten); nil bei fehlendem, nicht endlichem oder zu großem Wert statt Absturz.
     static func ganz(_ roh: Any?) -> Int? {
@@ -598,6 +600,28 @@ enum ChatZeit {
     }
 }
 
+/// Eine nicht bestätigte Nachricht kommt mit Text und Anhängen zurück ins Eingabefeld.
+struct SendeRueckgabe: Equatable {
+    let id = UUID()
+    let text: String
+    let anhaenge: [String]
+    var grund: String? = nil   // warum hubai die Nachricht abgelehnt hat
+}
+
+struct SendeVorgang {
+    var auftrag: SendeAuftrag
+    var zustand: SendeZustand = .sendet
+    var meldung: String? = nil
+    var laeuft = false
+    var chat: String                     // wo die Blase steht: Chat-ID oder „neu“ (wechselt nach der Bestätigung auf die echte ID)
+    let neuToken: Int                    // gehört zu genau einem „neuen Chat“ (bei Chatwechsel ungültig)
+    let sprache: Bool
+}
+
+struct HubaiTransport: SendeTransport {
+    func post(_ teil: String, _ daten: [String: Any]) async throws -> [String: Any] { try await HubaiAPI.post(teil, daten) }
+}
+
 /// Nur die aktuelle Karte bestimmt die einmalige Auswahl, unabhängig von der Chat-Einstellung.
 struct ChatAbo: Equatable {
     let id: String
@@ -708,6 +732,11 @@ final class ChatModell: ObservableObject {
     // Ein Wechsel A → B → A ist für einen ausstehenden Download ebenfalls ein Wechsel.
     var dateiStand: Int? { gesperrt ? nil : generation }
     private var abruf = 0
+    @Published var rueckgabe: SendeRueckgabe?   // Inhalt einer zurückgenommenen Sendung, die View legt ihn ins Feld
+    private var vorgaenge: [SendeVorgang] = []    // nur Arbeitsspeicher: keine Nachrichtentexte auf dem Gerät
+    private var neuToken = 0
+    private var erneutLaeuft = false              // Fehlerkarte „Nochmal versuchen“ läuft (nicht vom Sendestatus überschreiben)
+    private let transport: SendeTransport = HubaiTransport()
 
     init(id: String, titel: String) { self.id = id; self.titel = titel; if id == "neu" { geladen = true } }
     var istNeu: Bool { id == "neu" }
@@ -734,6 +763,9 @@ final class ChatModell: ObservableObject {
         guard !gesperrt else { return }
         gesperrt = true
         generation += 1
+        vorgaenge.removeAll() // Texte nicht im Speicher behalten; der Server kennt die Kennungen weiter
+        nachrichten.removeAll { $0.sende != nil }
+        rueckgabe = nil
         stopp()
         kiWechselt = false
         kiUnklar = false
@@ -742,15 +774,25 @@ final class ChatModell: ObservableObject {
     /// Anderen Chat zeigen (Seitenleiste) oder neuen anfangen
     func wechseln(_ neu: String, titel t: String = "") {
         guard !gesperrt else { return }
+        // „Neuer Chat“ mit ungeklärter Sendung: bleibt stehen, die Sendung gehört dorthin
+        if neu == "neu", id == "neu", vorgaenge.contains(where: { $0.chat == "neu" }) {
+            melden("Bitte zuerst die offene Nachricht klären.")
+            return
+        }
         generation += 1
+        if !vorgaenge.contains(where: { $0.chat == "neu" }) { neuToken += 1 } // Ungeklärte Sendung im neuen Chat bleibt sichtbar, bis sie geklärt ist
         sendet = false
+        erneutLaeuft = false
         kiWechselt = false
         kiUnklar = false
         laufStart = nil
         hinweis = nil
         projekt = nil
+        rueckgabe = nil
         id = neu; titel = t; nachrichten = []; freigaben = []; schritte = []; entwurf = ""; laeuft = false; fehler = nil; angeheftet = false
         geladen = neu == "neu"
+        sendetAktualisieren()
+        blasenMischen()
         if neu == "neu" { ki = UserDefaults.standard.string(forKey: "hubaiKi") ?? "auto" }
         Task { await laden() }
     }
@@ -769,8 +811,9 @@ final class ChatModell: ObservableObject {
             }
             let neu: [ChatNachricht] = roh.enumerated().map { i, n in
                 let zeit = ChatNachricht.ganz(n["zeit"]).map { String($0) } ?? String(i)
-                return ChatNachricht(id: "\(i)-\(zeit)", wer: n["wer"] as? String ?? "", text: n["text"] as? String ?? "", ki: n["ki"] as? String, schritte: ChatSchritt.liste(n["schritte"]), dauer: ChatNachricht.ganz(n["dauer"]), anhaenge: n["anhaenge"] as? [String] ?? [], sprache: n["sprache"] as? Bool ?? false, gestoppt: n["gestoppt"] as? Bool ?? false, abo: ChatAbo(n["abo"]), zeit: ChatZeit.gueltig(n["zeit"]))
+                return ChatNachricht(id: "\(i)-\(zeit)", wer: n["wer"] as? String ?? "", text: n["text"] as? String ?? "", ki: n["ki"] as? String, schritte: ChatSchritt.liste(n["schritte"]), dauer: ChatNachricht.ganz(n["dauer"]), anhaenge: n["anhaenge"] as? [String] ?? [], sprache: n["sprache"] as? Bool ?? false, gestoppt: n["gestoppt"] as? Bool ?? false, abo: ChatAbo(n["abo"]), zeit: ChatZeit.gueltig(n["zeit"]), kennung: n["kennung"] as? String)
             }
+            angekommenErkennen(in: neu)
             if neuesAussehen {
                 let info = ProjektInfo(j["projekt"])
                 if projekt != info { projekt = info }
@@ -780,8 +823,9 @@ final class ChatModell: ObservableObject {
             else if live != schritte { withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) { schritte = live } }
             laufStart = j["lauf_start"] as? Double
             let e = j["entwurf"] as? String ?? ""
-            if neuesAussehen && neu != nachrichten { nachrichten = neu }
-            else if neu != nachrichten { withAnimation(.easeOut(duration: 0.25)) { nachrichten = neu } }
+            let gemischt = neu + offeneBlasen()
+            if neuesAussehen && gemischt != nachrichten { nachrichten = gemischt }
+            else if gemischt != nachrichten { withAnimation(.easeOut(duration: 0.25)) { nachrichten = gemischt } }
             if e != entwurf { entwurf = e }
             let f = (j["freigaben"] as? [[String: Any]] ?? []).map { ChatFreigabe(id: $0["id"] as? String ?? "", aufgabe: $0["aufgabe"] as? String ?? "", status: $0["status"] as? String ?? "", braucht: $0["braucht"] as? String ?? "") }
             if f != freigaben { freigaben = f }
@@ -802,46 +846,176 @@ final class ChatModell: ObservableObject {
         }
     }
 
-    /// gespraech: aus dem Sprachmodus, die Antwort wird vorgelesen (Hubai antwortet dann kurz und gesprochen)
-    func senden(_ text: String, anhaenge: [String] = [], sprache: Bool = false, gespraech: Bool = false) async -> Bool {
+    // MARK: Idempotenter Versand (b1b734f4e7)
+    // Jede Nachricht ist ein Vorgang mit fester Kennung. Die Blase bleibt, bis der Server „angekommen“ bestätigt oder die
+    // Nachricht ausdrücklich zurückgenommen wird. Erneut gesendet wird nur auf Tippen, immer mit derselben Kennung.
+
+    private func sichtbar(_ v: SendeVorgang) -> Bool {
+        !gesperrt && (v.chat == "neu" ? (id == "neu" && v.neuToken == neuToken) : v.chat == id)
+    }
+    private func index(_ kennung: String) -> Int? { vorgaenge.firstIndex { $0.auftrag.kennung == kennung } }
+    private func sendetAktualisieren() {
+        let an = erneutLaeuft || vorgaenge.contains { $0.laeuft && sichtbar($0) }
+        if sendet != an { sendet = an }
+    }
+    /// In irgendeinem Chat dieser Ansicht steht noch eine unbestätigte Nachricht. Sie liegt nur im Arbeitsspeicher: Schließen erst nach Rückfrage.
+    var ungeklaert: Bool { vorgaenge.contains { $0.zustand != .gesendet } }
+    /// Offene Nachricht im gezeigten Chat: bis sie geklärt ist, geht keine weitere raus (Reihenfolge, kein Doppelversand).
+    var offeneSendung: Bool { vorgaenge.contains { sichtbar($0) && $0.zustand != .gesendet } }
+
+    private func offeneBlasen() -> [ChatNachricht] {
+        vorgaenge.filter { sichtbar($0) }.map {
+            ChatNachricht(id: "lokal-" + $0.auftrag.kennung, wer: "du", text: $0.auftrag.text, ki: nil, anhaenge: $0.auftrag.anhaenge, sprache: $0.sprache, kennung: $0.auftrag.kennung, sende: $0.zustand)
+        }
+    }
+    private func blasenMischen() {
+        let neu = nachrichten.filter { $0.sende == nil } + offeneBlasen()
+        if neu != nachrichten { nachrichten = neu }
+    }
+    /// Steht eine Nachricht mit unserer Kennung im Verlauf, ist sie angekommen: Blase und Vorgang weg.
+    private func angekommenErkennen(in verlauf: [ChatNachricht]) {
+        let da = Set(verlauf.compactMap { $0.kennung })
+        vorgaenge.removeAll { sichtbar($0) && da.contains($0.auftrag.kennung) }
+        sendetAktualisieren()
+    }
+
+    /// Legt die Sendung an und zeigt die Blase. nil = es wurde nichts angelegt (Eingabe bleibt im Feld).
+    func beginnen(_ text: String, anhaenge: [String] = [], sprache: Bool = false, gespraech: Bool = false) -> String? {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : text
-        guard !gesperrt, !t.isEmpty || !anhaenge.isEmpty, !sendet else { return false }
-        if let grund = kiSperrhinweis { melden(grund); return false }
-        sendet = true
-        var gen = generation
-        defer { if gen == generation { sendet = false } }
+        guard !gesperrt, !t.isEmpty || !anhaenge.isEmpty, !sendet else { return nil }
+        if let grund = kiSperrhinweis { melden(grund); return nil }
+        guard !offeneSendung else {
+            melden("Erst die offene Nachricht klären: prüfen, erneut senden oder zurück ins Feld.")
+            return nil
+        }
         Vorleser.shared.stopp()
-        // gleich zeigen, nicht erst nach der Antwort von hubai
-        let lokal = "lokal-" + UUID().uuidString
-        let ziel = id
-        nachrichten.append(ChatNachricht(id: lokal, wer: "du", text: t, ki: nil, anhaenge: anhaenge, sprache: sprache))
-        do {
-            var daten: [String: Any] = ["id": id, "text": t, "anhaenge": anhaenge]
-            if sprache { daten["sprache"] = true }
-            if gespraech { daten["sprachmodus"] = true }
-            if istNeu { daten["ki"] = ki }
-            let j = try await HubaiAPI.post("chat-senden", daten)
-            guard gen == generation else { return false }
-            if neuesAussehen {
-                guard let bestaetigt = j["id"] as? String, !bestaetigt.isEmpty, bestaetigt != "neu",
-                      ziel == "neu" || bestaetigt == ziel, j["fehler"] == nil else {
-                    throw URLError(.badServerResponse)
-                }
+        let a = SendeAuftrag(kennung: SendeKennung.neu(), ziel: id, text: t, anhaenge: anhaenge, sprache: sprache, gespraech: gespraech, ki: istNeu ? ki : nil)
+        vorgaenge.append(SendeVorgang(auftrag: a, chat: id, neuToken: neuToken, sprache: sprache))
+        blasenMischen()
+        return a.kennung
+    }
+
+    /// Sendet (bzw. prüft und sendet erneut) und wartet auf das Ergebnis. true = angekommen.
+    func ausfuehren(_ kennung: String, erneut: Bool = false) async -> Bool {
+        guard let i = index(kennung), !vorgaenge[i].laeuft, !gesperrt else { return false }
+        let alt = vorgaenge[i].zustand
+        vorgaenge[i].laeuft = true; vorgaenge[i].zustand = .sendet; vorgaenge[i].meldung = nil
+        let a = vorgaenge[i].auftrag
+        sendetAktualisieren(); blasenMischen()
+        var e: SendeErgebnis
+        if erneut { e = await SendeAblauf.erneut(a, zustand: alt, api: transport) }
+        else { e = await SendeAblauf.versuchen(a, api: transport) }
+        // Ein früherer Versuch kann noch unterwegs sein: nur der erste Versuch darf den Inhalt ohne Serversperre zurückgeben.
+        if e.zurueck && (erneut || alt != .sendet) { e = SendeErgebnis(zustand: .unklar, meldung: e.meldung) }
+        return await anwenden(kennung, e)
+    }
+
+    private func anwenden(_ kennung: String, _ e: SendeErgebnis) async -> Bool {
+        guard !gesperrt else { return false } // Nach der Sperre ändert nichts mehr die Ansicht
+        let fundstelle = index(kennung)
+        let v = fundstelle.map { vorgaenge[$0] }
+        let zeigen = v.map { self.sichtbar($0) } ?? true  // schon durch den Verlauf erkannt: Ergebnis trotzdem verarbeiten
+        if e.zustand == .gesendet {
+            guard zeigen, let f = fundstelle else {
+                if let f = fundstelle { vorgaenge.remove(at: f) }
+                sendetAktualisieren()
+                return true
             }
-            if let neu = j["id"] as? String, neu != id { generation += 1; gen = generation; id = neu; if titel.isEmpty { titel = String(t.prefix(60)) } }
+            // Die Blase bleibt („Gesendet“), bis der Verlauf neu geladen ist; dann räumt sie sich selbst ab.
+            vorgaenge[f].laeuft = false
+            vorgaenge[f].zustand = .gesendet
+            if let neu = e.chatID, neu != id, vorgaenge[f].chat == "neu" {
+                generation += 1; id = neu; vorgaenge[f].chat = neu
+                if titel.isEmpty { titel = String(vorgaenge[f].auftrag.text.prefix(60)) }
+            }
+            sendetAktualisieren(); blasenMischen()
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             laeuft = true
             entwurf = ""
-            await laden()
+            await laden() // Findet der Verlauf die Kennung, räumt angekommenErkennen die Blase ab; sonst bleibt sie bis zum nächsten Abruf
             return true
-        } catch {
-            guard gen == generation else { return false }
-            if neuesAussehen { nachrichten.removeAll { $0.id == lokal } }
-            fehler = error.localizedDescription
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
-            await laden()
-            return false
         }
+        guard let i = fundstelle else { return true } // Der Verlauf zeigt die Nachricht schon: angekommen
+        if e.zurueck && sichtbar(vorgaenge[i]) {
+            // Der Server sagt ausdrücklich „nichts gesendet“: Inhalt zurück ins Feld, Grund zeigen.
+            let a = vorgaenge[i].auftrag
+            vorgaenge.remove(at: i)
+            rueckgabe = SendeRueckgabe(text: a.text, anhaenge: a.anhaenge, grund: e.meldung)
+        } else {
+            vorgaenge[i].laeuft = false
+            vorgaenge[i].zustand = e.zustand
+            vorgaenge[i].meldung = e.meldung
+        }
+        if e.zustand != .arbeit { UINotificationFeedbackGenerator().notificationOccurred(.error) }
+        sendetAktualisieren(); blasenMischen()
+        return false
+    }
+
+    /// Auf Tippen: Status lesen (ändert nichts am Chat).
+    func sendungPruefen(_ kennung: String) async {
+        guard let i = index(kennung), !vorgaenge[i].laeuft, vorgaenge[i].zustand.kannPruefen else { return }
+        vorgaenge[i].laeuft = true; sendetAktualisieren()
+        let antwort = await SendeAblauf.pruefen(vorgaenge[i].auftrag, zustand: vorgaenge[i].zustand, api: transport)
+        guard !gesperrt else { return }
+        guard let s = antwort else {
+            if let j = index(kennung) { vorgaenge[j].laeuft = false }
+            sendetAktualisieren()
+            melden("Keine klare Antwort. Bitte später noch einmal prüfen.")
+            return
+        }
+        _ = await anwenden(kennung, s)
+    }
+
+    /// Auf Tippen: Prüfen, dann mit derselben Kennung erneut senden, falls nichts angekommen ist.
+    func sendungErneut(_ kennung: String) async {
+        guard let i = index(kennung), vorgaenge[i].zustand.kannErneut else { return }
+        _ = await ausfuehren(kennung, erneut: true)
+    }
+
+    /// Auf Tippen: Sendung zurücknehmen. Erst wenn der Server die Kennung sperrt (oder sie selbst ablehnte), kommt der Inhalt zurück.
+    func sendungZurueck(_ kennung: String) async {
+        guard let i = index(kennung), !vorgaenge[i].laeuft, vorgaenge[i].zustand.kannZurueck else { return }
+        let a = vorgaenge[i].auftrag
+        vorgaenge[i].laeuft = true; sendetAktualisieren()
+        let antwort = await SendeAblauf.verwerfen(a, zustand: vorgaenge[i].zustand, api: transport)
+        guard !gesperrt, let j = index(kennung) else { return }
+        guard let r = antwort else {
+            vorgaenge[j].laeuft = false; sendetAktualisieren()
+            melden("Nicht sicher zurückgenommen. Die Nachricht bleibt stehen. Bei Konflikt oder alter Sendung: „Als Entwurf übernehmen“.")
+            return
+        }
+        if r.zustand == .verworfen {
+            guard sichtbar(vorgaenge[j]) else { vorgaenge[j].laeuft = false; vorgaenge[j].zustand = .verworfen; return } // Chat gewechselt: Text bleibt in der Blase
+            vorgaenge.remove(at: j)
+            sendetAktualisieren(); blasenMischen()
+            rueckgabe = SendeRueckgabe(text: a.text, anhaenge: a.anhaenge)
+        } else {
+            _ = await anwenden(kennung, r)
+        }
+    }
+
+    func sendeMeldung(_ kennung: String) -> String? { index(kennung).flatMap { vorgaenge[$0].meldung } }
+
+    /// Ob für diese Sendung „Als Entwurf übernehmen“ angeboten wird: nach einem Konflikt oder wenn sie für sicheres Erneut-Senden zu alt ist.
+    func entwurfMoeglich(_ kennung: String) -> Bool {
+        guard let i = index(kennung), vorgaenge[i].zustand.kannZurueck else { return false }
+        return vorgaenge[i].zustand == .konflikt || SendeAblauf.zuAlt(vorgaenge[i].auftrag)
+    }
+
+    /// Nur auf ausdrückliches Tippen: Text und Anhänge als neuen Entwurf ins Feld. Beim Senden bekommt er eine NEUE Kennung;
+    /// die Nachricht kann schon angekommen sein, dann steht sie doppelt im Chat. Nichts wird automatisch gesendet oder gelöscht.
+    func sendungAlsEntwurf(_ kennung: String) {
+        guard let i = index(kennung), !vorgaenge[i].laeuft, entwurfMoeglich(kennung), sichtbar(vorgaenge[i]) else { return }
+        let a = vorgaenge[i].auftrag
+        vorgaenge.remove(at: i)
+        sendetAktualisieren(); blasenMischen()
+        rueckgabe = SendeRueckgabe(text: a.text, anhaenge: a.anhaenge)
+    }
+
+    /// gespraech: aus dem Sprachmodus, die Antwort wird vorgelesen (Hubai antwortet dann kurz und gesprochen)
+    func senden(_ text: String, anhaenge: [String] = [], sprache: Bool = false, gespraech: Bool = false) async -> Bool {
+        guard let k = beginnen(text, anhaenge: anhaenge, sprache: sprache, gespraech: gespraech) else { return false }
+        return await ausfuehren(k)
     }
 
     /// Stopp-Knopf (H5): was Hubai schon geschrieben hat, bleibt stehen
@@ -875,9 +1049,9 @@ final class ChatModell: ObservableObject {
             daten["abo"] = karte.id
             daten["ki"] = k
         }
-        sendet = true
+        sendet = true; erneutLaeuft = true
         var gen = generation
-        defer { if gen == generation { sendet = false } }
+        defer { if gen == generation { erneutLaeuft = false; sendetAktualisieren() } }
         do {
             _ = try await HubaiAPI.post("chat-nochmal", daten)
             guard gen == generation else { return }
@@ -965,6 +1139,7 @@ final class ChatModell: ObservableObject {
                 if hier { abruf += 1; angeheftet = an }
                 melden(an ? "Angeheftet" : "Nicht mehr angeheftet")
             case .loeschen:
+                vorgaenge.removeAll { $0.chat == chat } // Mit dem Chat ist auch seine offene Nachricht weg
                 if hier { wechseln("neu") }
             }
             return true
@@ -1343,7 +1518,6 @@ struct ChatAnsicht: View {
     private var anhaenge: [String] { anhangEntwuerfe.compactMap(\.pfad) }
     private var offeneAnhaenge: Bool { anhangEntwuerfe.contains { $0.pfad == nil } }
     @State private var verlassen = false
-    @State private var versand = false
     @State private var entwurfFehler: String?
     @State private var hochladend = 0
     @State private var ausSprache = false
@@ -1395,7 +1569,6 @@ struct ChatAnsicht: View {
             }
             .background(stil.bg.ignoresSafeArea())
             .safeAreaInset(edge: .bottom, spacing: 0) { eingabeBereich }
-            .disabled(versand)
             .accessibilityHidden(umgebung.neu && (vollbild != nil || !lokaleBilder.isEmpty))
             // vom linken Rand wischen öffnet die Chats (wie ChatGPT)
             Color.clear.frame(width: 12).frame(maxHeight: .infinity).contentShape(Rectangle()).padding(.top, 64)
@@ -1413,7 +1586,7 @@ struct ChatAnsicht: View {
                 }, sprachmodus: {
                     withAnimation { seitenleiste = false }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { sprachmodus = true }
-                }, gehe: { z in seitenleiste = false; umgebung.gehe(z) }, schliessen: {
+                }, gehe: { z in seitenleiste = false; seiteOeffnen(z) }, schliessen: {
                     withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = false }
                 })
                 .transition(.move(edge: .leading))
@@ -1506,8 +1679,8 @@ struct ChatAnsicht: View {
         .fullScreenCover(item: Binding<VollbildAuswahl?>(
             get: { umgebung.neu ? nil : vollbild }, set: { if !umgebung.neu { vollbild = $0 } }
         )) { v in galerie(v) }
-        .confirmationDialog("Entwurf verwerfen?", isPresented: $verlassen, titleVisibility: .visible) {
-            Button("Verwerfen und schließen", role: .destructive) { umgebung.schliessen() }
+        .confirmationDialog(verlustFrage, isPresented: $verlassen, titleVisibility: .visible) {
+            Button("Trotzdem schließen", role: .destructive) { umgebung.schliessen() }
             Button("Weiter bearbeiten", role: .cancel) {}
         }
         .fullScreenCover(isPresented: $sprachmodus) { SprachModus(m: m, stil: stil, schliessen: { sprachmodus = false }) }
@@ -1546,10 +1719,18 @@ struct ChatAnsicht: View {
             default: if m.istNeu && !umgebung.neu { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { fokus = true } }
             }
         }
+        // Am immer vorhandenen Rahmen: Im neuen Chat verschwindet der Verlauf zusammen mit der einzigen Sendeblase.
+        .onChange(of: m.rueckgabe) { r in
+            guard let r = r else { return }
+            eingabe = [r.text, eingabe].filter { !$0.isEmpty }.joined(separator: "\n")
+            anhangEntwuerfe = r.anhaenge.map { AnhangEntwurf(pfad: $0) } + anhangEntwuerfe.filter { e in !r.anhaenge.contains { $0 == e.pfad } }
+            if let grund = r.grund { if umgebung.neu { entwurfFehler = grund } else { m.melden(grund) } }
+            m.rueckgabe = nil
+        }
         .onChange(of: vollbild?.id) { id in
             if umgebung.neu && id != nil { fokus = false }
         }
-        .interactiveDismissDisabled(m.loescht || (umgebung.neu && (entwurfAktiv || versand)))
+        .interactiveDismissDisabled(m.loescht || m.ungeklaert || (umgebung.neu && entwurfAktiv))
         .onDisappear {
             fokusFolge &+= 1
             sprungFolge &+= 1
@@ -1575,8 +1756,18 @@ struct ChatAnsicht: View {
         }
     }
 
+    private var verlustFrage: String {
+        m.ungeklaert ? "Eine Nachricht ist noch nicht bestätigt. Ihr Text geht beim Verlassen verloren." : "Entwurf verwerfen?"
+    }
+
+    /// Andere Seiten schließen den Chat: nicht, solange dort eine unbestätigte Nachricht steht.
+    private func seiteOeffnen(_ z: [String: Any]) {
+        guard !m.ungeklaert else { m.melden(m.offeneSendung ? "Bitte zuerst die offene Nachricht klären." : "In einem anderen Chat ist noch eine Nachricht offen."); return }
+        umgebung.gehe(z)
+    }
+
     private var wechselGesperrt: Bool {
-        umgebung.neu && (versand || m.sendet || entwurfAktiv) || mic.hoert || mic.prueft
+        umgebung.neu && (m.sendet || entwurfAktiv) || mic.hoert || mic.prueft
     }
 
     // MARK: Aktionen für die Karten
@@ -1591,7 +1782,7 @@ struct ChatAnsicht: View {
                 m.melden(mic.hoert || mic.prueft ? "Bitte zuerst das Diktat abschließen." : "Bitte zuerst den Entwurf abschließen.")
                 return
             }
-            var z = z; if z["b"] as? String == "hubai" { z["id"] = mid }; umgebung.gehe(z) }
+            var z = z; if z["b"] as? String == "hubai" { z["id"] = mid }; seiteOeffnen(z) }
         a.senden = { t in Task { _ = await m.senden(t) } }
         a.fragen = { p in
             if !anhaenge.contains(p) {
@@ -1623,7 +1814,7 @@ struct ChatAnsicht: View {
     private func chatAktion(_ aktion: ChatAktion, chat: String, von stand: ChatStand, liste: Bool = false) async -> Bool {
         guard menuePasst(stand, liste: liste), liste || chat == stand.id else { return false }
         if case .loeschen = aktion, chat == stand.id,
-           entwurfAktiv || versand || sprachmodus || fotosAuf || dateienAuf || kameraAuf ||
+           entwurfAktiv || m.offeneSendung || sprachmodus || fotosAuf || dateienAuf || kameraAuf ||
            !auswahl.isEmpty || druck.aktiv || mikroBeruehrt || vorschlagSendet {
             m.melden("Bitte schließe zuerst deine Eingabe ab.")
             return false
@@ -1700,7 +1891,7 @@ struct ChatAnsicht: View {
             if umgebung.neu {
                 let links = HStack(spacing: 8) {
                     Button {
-                        if entwurfAktiv { verlassen = true } else { umgebung.schliessen() }
+                        if entwurfAktiv || m.ungeklaert { verlassen = true } else { umgebung.schliessen() }
                     } label: {
                         Label("Zurück", systemImage: "chevron.left").labelStyle(.iconOnly)
                             .frame(width: 44, height: 44).contentShape(Rectangle())
@@ -1885,7 +2076,7 @@ struct ChatAnsicht: View {
                 let aktiv = reiter == .start
                 Button {
                     if aktiv { fokus = false }
-                    else if !entwurfAktiv { reiterOeffnen(reiter) }
+                    else if !entwurfAktiv && !m.ungeklaert { reiterOeffnen(reiter) }
                     else { wechselZiel = reiter }
                 } label: {
                     VStack(spacing: 3) {
@@ -1913,10 +2104,10 @@ struct ChatAnsicht: View {
         .background(RoundedRectangle(cornerRadius: 21, style: .continuous).fill(stil.fl2))
         .overlay(RoundedRectangle(cornerRadius: 21, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
         .padding(.horizontal, 14)
-        .confirmationDialog("Entwurf verwerfen?", isPresented: Binding(
+        .confirmationDialog(verlustFrage, isPresented: Binding(
             get: { wechselZiel != nil }, set: { if !$0 { wechselZiel = nil } }
         ), titleVisibility: .visible, presenting: wechselZiel) { ziel in
-            Button("Verwerfen und wechseln", role: .destructive) { reiterOeffnen(ziel) }
+            Button("Trotzdem wechseln", role: .destructive) { reiterOeffnen(ziel) }
             Button("Weiter bearbeiten", role: .cancel) {}
         }
     }
@@ -2184,6 +2375,7 @@ struct ChatAnsicht: View {
                 }
             }
             if umgebung.neu, text.isEmpty, !n.sprache, !bilder.isEmpty || !andere.isEmpty { zeitText(n) }
+            if let z = n.sende, let k = n.kennung { sendeLeiste(z, k) }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 48)
@@ -2196,6 +2388,29 @@ struct ChatAnsicht: View {
                 .accessibilityLabel("Gesendet um \(z)")
         }
     }
+
+    /// Ehrlicher Sendestatus unter der eigenen Blase; erneut gesendet wird nur auf Tippen (gleiche Kennung).
+    @ViewBuilder private func sendeLeiste(_ z: SendeZustand, _ k: String) -> some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            Text(z.text).font(.caption).foregroundColor(z == .sendet || z == .gesendet ? stil.leise : Color.orange)
+            if let hinweis = m.sendeMeldung(k), !hinweis.isEmpty, z != .sendet, z != .gesendet { Text(hinweis).font(.caption2).foregroundColor(stil.leise).multilineTextAlignment(.trailing) }
+            // Drei bis vier Knöpfe passen auf schmalen Geräten nicht nebeneinander.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { sendeKnoepfe(z, k) }
+                VStack(alignment: .trailing, spacing: 6) { sendeKnoepfe(z, k) }
+            }
+            .font(.footnote.weight(.semibold)).buttonStyle(.bordered).tint(akzent)
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder private func sendeKnoepfe(_ z: SendeZustand, _ k: String) -> some View {
+        if z.kannPruefen { Button { Task { await m.sendungPruefen(k) } } label: { sendeText("Status prüfen") } }
+        if z.kannErneut { Button { Task { await m.sendungErneut(k) } } label: { sendeText("Erneut senden") } }
+        if z.kannZurueck { Button { Task { await m.sendungZurueck(k) } } label: { sendeText("Zurück ins Feld") } }
+        if m.entwurfMoeglich(k) { Button { m.sendungAlsEntwurf(k) } label: { sendeText("Als Entwurf übernehmen") } }
+    }
+    private func sendeText(_ t: String) -> some View { Text(t).frame(minHeight: 30) } // mit dem Rand des Knopfs mindestens 44 Punkte
 
     private func hubaiAntwort(_ n: ChatNachricht, _ i: Int) -> some View {
         let (text, extra) = ChatText.antwortMedien(n.text, neu: umgebung.neu)
@@ -2312,7 +2527,7 @@ struct ChatAnsicht: View {
             return false
         }
         // wechselGesperrt berücksichtigt Entwürfe nur im neuen Aussehen.
-        guard !versand, !m.sendet, !entwurfAktiv, !fokus, entwurfFehler == nil, !ausSprache,
+        guard !m.offeneSendung, !m.sendet, !entwurfAktiv, !fokus, entwurfFehler == nil, !ausSprache,
               !druck.aktiv, !mikroBeruehrt, !sprachmodus, !m.laedtHoch,
               auswahl.isEmpty, !fotosAuf, !dateienAuf, !kameraAuf,
               !vorschlagSendet, !m.laeuft, m.entwurf.isEmpty else {
@@ -2623,7 +2838,6 @@ struct ChatAnsicht: View {
                         eingabeAktionen
                     }
                     .padding(.horizontal, -6)
-                    .disabled(versand)
                 } else {
                     TextField(mic.hoert ? (mic.bereit && !mic.prueft ? "Ich höre zu …" : aufnahmeHinweis) : "Nachricht an Hubai", text: $eingabe, axis: .vertical)
                         .lineLimit(1...8)
@@ -2706,7 +2920,7 @@ struct ChatAnsicht: View {
             Button { if hatAnhangplatz() { fotosAuf = true } } label: { Label("Fotos", systemImage: "photo.on.rectangle") }
             if umgebung.neu {
                 Button {
-                    guard !versand, !m.sendet, !wechselt else { return }
+                    guard !m.sendet, !wechselt else { return }
                     guard hatAnhangplatz() else { return }
                     // Erst auf ausdrücklichen Wunsch lesen. Text fügt das Textfeld selbst ein.
                     guard let bilder = UIPasteboard.general.images, !bilder.isEmpty else {
@@ -2793,7 +3007,7 @@ struct ChatAnsicht: View {
     }
 
     private var sendenKnopf: some View {
-        let aus = offeneAnhaenge || hochladend > 0 || m.sendet || m.laeuft || versand
+        let aus = offeneAnhaenge || hochladend > 0 || m.sendet || m.laeuft
         return Button { abschicken(sprache: ausSprache) } label: {
             Image(systemName: "arrow.up")
                 .font(.system(size: 16, weight: .bold))
@@ -2893,7 +3107,7 @@ struct ChatAnsicht: View {
         .accessibilityLabel(mic.hoert ? "Aufnahme stoppen" : "Diktieren")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction {
-            guard !druck.aktiv, !mikroBeruehrt, !mic.prueft, !versand, !verlassen, !wechselt else { return }
+            guard !druck.aktiv, !mikroBeruehrt, !mic.prueft, !verlassen, !wechselt else { return }
             if mic.hoert { mic.stop() }
             else if !m.laeuft && !m.sendet {
                 diktatStarten()
@@ -2931,7 +3145,7 @@ struct ChatAnsicht: View {
     }
 
     private var diktatStand: DiktatStand? {
-        guard !versand, !m.sendet, !m.laeuft, !wechselt, !m.laedtHoch, m.kiSperrhinweis == nil,
+        guard !m.offeneSendung, !m.sendet, !m.laeuft, !wechselt, !m.laedtHoch, m.kiSperrhinweis == nil,
               hochladend == 0, !offeneAnhaenge, !fotosAuf, !dateienAuf, !kameraAuf else { return nil }
         return DiktatStand(chat: m.id, ki: m.ki, text: eingabe, anhaenge: anhangEntwuerfe.map(\.id))
     }
@@ -2966,34 +3180,19 @@ struct ChatAnsicht: View {
         guard !(t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && mit.isEmpty), hochladend == 0 else { return }
         if let grund = m.kiSperrhinweis { m.melden(grund); return }
         if umgebung.neu {
-            guard !versand, !m.sendet, !m.laeuft, !offeneAnhaenge, !mic.hoert else { return }
+            guard !m.sendet, !m.laeuft, !offeneAnhaenge, !mic.hoert else { return }
             guard mit.count <= 10, t.utf16.count <= 20000 else {
                 entwurfFehler = "Bitte höchstens 10 Anhänge und 20.000 Zeichen pro Nachricht senden."
                 return
             }
-            let gesendet = Set(anhangEntwuerfe.map(\.id))
-            versand = true
             entwurfFehler = nil
-            Task {
-                defer { versand = false }
-                guard await m.senden(t, anhaenge: mit, sprache: sprache) else {
-                    entwurfFehler = "Versand nicht bestätigt. Bitte vor erneutem Senden den Verlauf prüfen."
-                    return
-                }
-                if eingabe == t { eingabe = ""; ausSprache = false }
-                anhangEntwuerfe.removeAll { gesendet.contains($0.id) }
-            }
-            return
         }
+        // Ab hier gehört der Inhalt der Sendeblase (feste Kennung): Feld leeren, nie zweimal dieselbe Nachricht im Feld und in der Blase.
+        guard let kennung = m.beginnen(t, anhaenge: mit, sprache: sprache) else { return }
         eingabe = ""
-        anhangEntwuerfe = []
         ausSprache = false
-        Task {
-            if !(await m.senden(t, anhaenge: mit, sprache: sprache)) {
-                if eingabe.isEmpty { eingabe = t }
-                if anhangEntwuerfe.isEmpty { anhangEntwuerfe = mit.map { AnhangEntwurf(pfad: $0) } }
-            }
-        }
+        anhangEntwuerfe = []
+        Task { _ = await m.ausfuehren(kennung) }
     }
 
     // Angehängt, aber noch nicht gesendet: kleine Vorschau mit x

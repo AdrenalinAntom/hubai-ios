@@ -1,0 +1,214 @@
+import Foundation
+
+// Idempotenter Versand im nativen Einzelchat (b1b734f4e7). Reine Logik ohne iOS, damit sie ohne Gerät getestet wird
+// (Tests/SendestatusTests.swift mit Attrappe). Gegenstück zum Web-Verhalten aus #292 und zur Server-Schnittstelle
+// chat-senden (mit kennung) und chat-senden-status.
+//
+// Regeln:
+// - Jedes logische Senden bekommt EINE Kennung; jede Wiederholung derselben Nachricht nutzt dieselbe.
+// - Nie automatisch neu senden. Nach Antwortverlust wird nur der Status gelesen.
+// - Nichts davon wird auf dem Gerät gespeichert: Auftrag und Text liegen nur im Arbeitsspeicher.
+// - Der Server (sendestatus.mjs) kennt eine Kennung nur 7 Tage; danach nähme er sie wie neu an. Darum nie erneut senden,
+//   wenn die ursprüngliche Sendung (fast) so alt oder das Alter unsicher ist.
+// - „unbekannt“ ist nie ein Beweis für „nicht angekommen“ (eine verspätete Anfrage kann noch eintreffen): immer „Status unklar“.
+// - „Zurück ins Feld“ gibt es nur, wenn der Server auf „verwerfen“ ausdrücklich „verworfen“ sagt. Ein Konflikt ist keine Sperre.
+
+/// Zustand einer Sendung, wie er in der Blase steht.
+enum SendeZustand: String, Equatable {
+    case sendet, arbeit, unklar, wiederholbar, konflikt, verworfen, gesendet
+
+    var text: String {
+        switch self {
+        case .sendet: return "Wird gesendet …"
+        case .arbeit: return "Wird noch verarbeitet"
+        case .unklar: return "Status unklar. Bitte Status prüfen."
+        case .wiederholbar: return "Nicht gesendet"
+        case .konflikt: return "Ungeklärt: Der Server hat die Sendung nicht angenommen. Ob sie angekommen ist, ist offen."
+        case .verworfen: return "Zurückgenommen. Der Server nimmt sie nicht mehr an."
+        case .gesendet: return "Gesendet"
+        }
+    }
+
+    var kannPruefen: Bool { self == .arbeit || self == .unklar || self == .konflikt || self == .verworfen }
+    var kannErneut: Bool { self == .unklar || self == .wiederholbar }
+    var kannZurueck: Bool { self != .sendet && self != .arbeit && self != .gesendet }
+}
+
+/// Alles, was zum (wiederholten) Senden einer Nachricht gehört. Nur im Arbeitsspeicher.
+struct SendeAuftrag: Equatable {
+    let kennung: String
+    let ziel: String          // Chat-ID oder "neu"
+    let text: String
+    let anhaenge: [String]
+    let sprache: Bool
+    let gespraech: Bool
+    let ki: String?           // nur für einen neuen Chat
+    var erstellt = Date()     // Zeitpunkt der ursprünglichen Sendung (für die 7-Tage-Frist des Servers)
+
+    func daten() -> [String: Any] {
+        var d: [String: Any] = ["id": ziel, "text": text, "anhaenge": anhaenge, "kennung": kennung]
+        if sprache { d["sprache"] = true }
+        if gespraech { d["sprachmodus"] = true }
+        if let k = ki { d["ki"] = k }
+        return d
+    }
+}
+
+struct SendeErgebnis: Equatable {
+    var zustand: SendeZustand
+    var chatID: String? = nil     // bei gesendet: bestätigter Chat
+    var meldung: String? = nil
+    var zurueck = false           // Server lehnt die Anfrage eindeutig vor jeder Verarbeitung ab (z. B. 400): Inhalt zurück ins Feld
+}
+
+/// Was der Server auf chat-senden-status ausdrücklich sagt.
+enum ServerStatus: Equatable {
+    case erfolg(String)
+    case arbeit, wiederholbar, unbekannt, verworfen
+}
+
+protocol SendeTransport {
+    func post(_ teil: String, _ daten: [String: Any]) async throws -> [String: Any]
+}
+
+enum SendeFehler {
+    static let domain = "Hubai"
+    static let artSchluessel = "art"
+}
+
+enum SendeKennung {
+    /// 32 Hexzeichen, passt zur Server-Prüfung ^[A-Za-z0-9_-]{16,64}$
+    static func neu() -> String { UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
+
+    static func gueltig(_ k: String) -> Bool {
+        (16...64).contains(k.count) && k.unicodeScalars.allSatisfy { s in
+            (s.value >= 48 && s.value <= 57) || (s.value >= 65 && s.value <= 90) || (s.value >= 97 && s.value <= 122) || s == "_" || s == "-"
+        }
+    }
+}
+
+enum SendeAblauf {
+    /// Der Server vergisst eine Kennung nach 7 Tagen (FRIST in sendestatus.mjs) und nähme sie dann wie neu an.
+    static let serverFrist: TimeInterval = 7 * 86400
+    /// Sicherheitsabstand: ab 6 Tagen wird nicht mehr mit dieser Kennung gesendet oder verworfen.
+    static let sendeFrist: TimeInterval = 6 * 86400
+
+    /// true = zu alt oder Alter unsicher (Uhr zurückgestellt): kein Erneut-Senden, kein Verwerfen mit dieser Kennung.
+    static func zuAlt(_ a: SendeAuftrag, jetzt: Date = Date()) -> Bool {
+        let alter = jetzt.timeIntervalSince(a.erstellt)
+        return alter < 0 || alter >= sendeFrist
+    }
+
+    /// Antwort von chat-senden nur dann als Erfolg, wenn der Server den richtigen Chat ausdrücklich bestätigt.
+    static func bestaetigteID(_ j: [String: Any], ziel: String) -> String? {
+        guard j["fehler"] == nil, let id = j["id"] as? String, !id.isEmpty, id != "neu", ziel == "neu" || id == ziel else { return nil }
+        return id
+    }
+
+    /// Fehler von chat-senden einordnen (Server: server.mjs „chat-senden“). Nie „nicht gesendet“ ohne ausdrückliche Aussage.
+    static func fehler(_ error: Error) -> SendeErgebnis {
+        let e = error as NSError
+        guard e.domain == SendeFehler.domain else { return SendeErgebnis(zustand: .unklar, meldung: "Keine klare Antwort") } // Netz, Abbruch, Zeitüberschreitung
+        let art = e.userInfo[SendeFehler.artSchluessel] as? String ?? ""
+        let meldung = e.localizedDescription
+        if art == "in_arbeit" { return SendeErgebnis(zustand: .arbeit, meldung: meldung) }
+        if art == "wiederholbar" { return SendeErgebnis(zustand: .wiederholbar, meldung: meldung) } // Server hat die Kennung ausdrücklich freigegeben
+        if art == "konflikt" { return SendeErgebnis(zustand: .konflikt, meldung: meldung) }          // keine gesicherte Ablehnung
+        // Server: „Nichts gesendet“, die Kennung ist wieder frei (z. B. Chat gelöscht, Anhang geändert).
+        if art == "abgelehnt" { return SendeErgebnis(zustand: .unklar, meldung: meldung, zurueck: true) }
+        if e.code == 409 { return SendeErgebnis(zustand: .konflikt, meldung: meldung) }              // 409 ohne art: ebenfalls ungeklärt
+        if e.code >= 500 { return SendeErgebnis(zustand: .unklar, meldung: meldung) }               // 5xx ohne Server-Aussage: unklar
+        // Nur eindeutige Ablehnungen vor jeder Verarbeitung gelten als „nichts gesendet“; 408/429/Proxy-Codes bleiben unklar.
+        if [400, 401, 403, 413, 422].contains(e.code) { return SendeErgebnis(zustand: .unklar, meldung: meldung, zurueck: true) }
+        return SendeErgebnis(zustand: .unklar, meldung: meldung)
+    }
+
+    /// Ein Sendeversuch ohne Statusprüfung.
+    static func einmal(_ a: SendeAuftrag, api: SendeTransport) async -> SendeErgebnis {
+        do {
+            let j = try await api.post("chat-senden", a.daten())
+            if let id = bestaetigteID(j, ziel: a.ziel) { return SendeErgebnis(zustand: .gesendet, chatID: id) }
+            return SendeErgebnis(zustand: .unklar, meldung: "Antwort unvollständig")
+        } catch {
+            return fehler(error)
+        }
+    }
+
+    /// Senden; bei unklarem Ausgang wird danach (nur lesend) der Status geprüft. Kein zweiter Sendeversuch.
+    static func versuchen(_ a: SendeAuftrag, api: SendeTransport) async -> SendeErgebnis {
+        let e = await einmal(a, api: api)
+        guard e.zustand == .unklar, !e.zurueck, let s = await abfragen(a, api: api), let z = anzeige(s, vorher: .unklar) else { return e }
+        return z
+    }
+
+    /// Status vom Server lesen. nil = keine klare Antwort (Zustand bleibt, wie er ist).
+    static func abfragen(_ a: SendeAuftrag, api: SendeTransport) async -> ServerStatus? {
+        guard let j = try? await api.post("chat-senden-status", ["kennung": a.kennung]) else { return nil }
+        return serverStatus(j, ziel: a.ziel)
+    }
+
+    /// Nur ausdrückliche Aussagen des Servers zählen.
+    static func serverStatus(_ j: [String: Any], ziel: String) -> ServerStatus? {
+        switch j["status"] as? String {
+        case "erfolg":
+            guard let id = (j["ergebnis"] as? [String: Any])?["id"] as? String, !id.isEmpty, id != "neu", ziel == "neu" || id == ziel else { return nil } // fremder Chat zählt nicht
+            return .erfolg(id)
+        case "arbeit": return .arbeit
+        case "wiederholbar": return .wiederholbar
+        case "unbekannt": return .unbekannt
+        case "verworfen": return .verworfen
+        default: return nil
+        }
+    }
+
+    /// Was die Blase zeigt. „unbekannt“ ist nie „nicht angekommen“. Nach einem Konflikt zählt weder Erfolg noch Arbeit
+    /// (der Server kann dabei eine ANDERE Sendung mit dieser Kennung meinen); nur „verworfen“ klärt ihn. nil = Zustand bleibt.
+    static func anzeige(_ s: ServerStatus, vorher: SendeZustand) -> SendeErgebnis? {
+        if vorher == .konflikt {
+            return s == .verworfen ? SendeErgebnis(zustand: .verworfen) : nil
+        }
+        switch s {
+        case .erfolg(let id): return SendeErgebnis(zustand: .gesendet, chatID: id)
+        case .arbeit: return SendeErgebnis(zustand: .arbeit)
+        case .wiederholbar: return SendeErgebnis(zustand: .wiederholbar)
+        case .unbekannt: return SendeErgebnis(zustand: .unklar, meldung: "Der Server hat dazu keine Aussage. Eine verspätete Anfrage kann noch eintreffen.")
+        case .verworfen: return SendeErgebnis(zustand: .verworfen)
+        }
+    }
+
+    /// „Status prüfen“ (nur lesend). nil = keine klare Antwort.
+    static func pruefen(_ a: SendeAuftrag, zustand: SendeZustand, api: SendeTransport) async -> SendeErgebnis? {
+        guard let s = await abfragen(a, api: api) else { return nil }
+        return anzeige(s, vorher: zustand)
+    }
+
+    /// „Erneut senden“ (nur auf Tippen): nur bei unklar/wiederholbar und jungem Auftrag, immer mit DERSELBEN Kennung.
+    /// Bei unklar wird vorher der Status gelesen; angekommen, in Arbeit oder zurückgenommen wird nicht noch einmal gesendet.
+    static func erneut(_ a: SendeAuftrag, zustand: SendeZustand, api: SendeTransport, jetzt: Date = Date()) async -> SendeErgebnis {
+        guard zustand.kannErneut else { return SendeErgebnis(zustand: zustand) }
+        if zuAlt(a, jetzt: jetzt) {
+            return SendeErgebnis(zustand: zustand, meldung: "Die Sendung ist zu alt, um sicher erneut gesendet zu werden. Bitte als Entwurf übernehmen und im Chat prüfen.")
+        }
+        if zustand == .unklar {
+            guard let s = await abfragen(a, api: api) else {
+                return SendeErgebnis(zustand: zustand, meldung: "Keine klare Antwort. Bitte später noch einmal prüfen.")
+            }
+            if s != .unbekannt && s != .wiederholbar { return anzeige(s, vorher: zustand) ?? SendeErgebnis(zustand: zustand) }
+        }
+        return await versuchen(a, api: api)
+    }
+
+    /// „Zurück ins Feld“: Der Server sperrt die Kennung, damit eine verspätete Erstanfrage nicht nachträglich ankommt.
+    /// Nur .verworfen erlaubt die Rückgabe. gesendet/arbeit = doch angekommen bzw. in Arbeit.
+    /// nil = nicht entscheidbar (nichts verwerfen, nichts zurückgeben), auch bei zu altem Auftrag oder nach einem Konflikt ohne „verworfen“.
+    static func verwerfen(_ a: SendeAuftrag, zustand: SendeZustand, api: SendeTransport, jetzt: Date = Date()) async -> SendeErgebnis? {
+        guard !zuAlt(a, jetzt: jetzt) else { return nil }
+        guard let j = try? await api.post("chat-senden-status", ["kennung": a.kennung, "verwerfen": true]),
+              let s = serverStatus(j, ziel: a.ziel) else { return nil }
+        switch s {
+        case .verworfen: return SendeErgebnis(zustand: .verworfen)
+        case .erfolg, .arbeit: return anzeige(s, vorher: zustand) // nach einem Konflikt: nil (andere Sendung möglich)
+        case .unbekannt, .wiederholbar: return nil               // keine Sperre bestätigt
+        }
+    }
+}

@@ -19,7 +19,7 @@ test('Vorlesen: lange Wörter in einem Durchgang, bei Fehler den aktuellen Absch
 });
 const modell = swift.slice(swift.indexOf('final class ChatModell:'));
 function methode(name) {
-  const block = modell.split('    func ' + name + '(')[1];
+  const block = modell.split(new RegExp('^    (?:private )?func ' + name + '\\(', 'm'))[1];
   assert.ok(block, name);
   return block.split('\n    }')[0];
 }
@@ -27,7 +27,7 @@ function methode(name) {
 test('Bilder auf iOS nur nach Antippen über das Anhangmenü einfügen', () => {
   assert.doesNotMatch(swift, /\.onPasteCommand\s*\(/);
   const menue = swift.slice(swift.indexOf('private var anhangMenue:'), swift.indexOf('private var eingabeAktionen:'));
-  assert.match(menue, /if umgebung\.neu\s*\{\s*Button\s*\{\s*guard !versand, !m\.sendet/);
+  assert.match(menue, /if umgebung\.neu\s*\{\s*Button\s*\{\s*guard !m\.sendet/);
   assert.match(menue, /UIPasteboard\.general\.images[\s\S]*bilder\.count <= 10[\s\S]*bildAnhaengen\(bild\)/);
   assert.equal(swift.match(/UIPasteboard\.general\.images/g)?.length, 1);
 });
@@ -42,7 +42,7 @@ test('Die Übergabe prüft verspätete Freigaben auch ohne iPhone', () => {
 
 test('Swift-Vertrag für Sperre, Fotoauswahl und wiederholtes Öffnen', () => {
   assert.match(app, /modell\.sperren\(\)[\s\S]*?vc\.viewIfLoaded/);
-  assert.match(methode('sperren'), /gesperrt = true\s+generation \+= 1\s+stopp\(\)/);
+  assert.match(methode('sperren'), /gesperrt = true\s+generation \+= 1\s+vorgaenge\.removeAll\(\)[\s\S]*stopp\(\)/);
   assert.match(methode('stopp'), /abfrage\?\.cancel\(\)\s+abfrage = nil\s+abruf \+= 1/);
   assert.doesNotMatch(methode('stopp'), /gesperrt = true/);
   assert.match(methode('start'), /!gesperrt, abfrage == nil[\s\S]*while !Task.isCancelled/);
@@ -50,11 +50,11 @@ test('Swift-Vertrag für Sperre, Fotoauswahl und wiederholtes Öffnen', () => {
 });
 
 test('Swift-Vertrag für Chatwechsel während Versand, Abo-Auswahl und Face ID', () => {
-  assert.match(methode('wechseln'), /generation \+= 1\s+sendet = false/);
-  for (const name of ['senden', 'erneut']) {
+  assert.match(methode('wechseln'), /generation \+= 1\s+if !vorgaenge\.contains[^\n]+neuToken \+= 1[^\n]*\s+sendet = false/);
+  for (const name of ['erneut']) {
     const code = methode(name);
     assert.match(code, /guard !gesperrt/);
-    assert.match(code, /defer \{ if gen == generation \{ sendet = false/);
+    assert.match(code, /defer \{ if gen == generation \{ erneutLaeuft = false; sendetAktualisieren\(\)/);
     assert.match(code, /await HubaiAPI.post[^\n]+\s+guard gen == generation/);
     assert.match(code, /catch \{\s+guard gen == generation/);
     assert.match(code, /generation \+= 1[^\n]*\s*gen = generation/);
@@ -125,6 +125,68 @@ test('Synthetische Chataktionen mit A → B → A, verzögerter Antwort und abge
     assert.deepEqual([m.id,m.an,m.titel],[art==='löschen'?'neu':'A',art==='anheften',art==='umbenennen'?'Neu':'Alt']);
   }
   for(const k of ['text','lauf']){const {m,start}=probe('löschen');m[k]=true;start();assert.equal(m.aufrufe,0)}
+});
+
+test('Idempotenter Versand im Einzelchat: feste Kennung, ehrliche Zustände, nie blind neu senden', () => {
+  const lib = lesen('../Gemeinsam/Sendestatus.swift');
+  // Eine Kennung je Auftrag, bei jedem Versuch mitgeschickt
+  assert.match(lib, /let kennung: String/);
+  assert.match(lib, /"kennung": kennung/);
+  assert.match(methode('beginnen'), /SendeKennung\.neu\(\)/);
+  assert.equal(modell.match(/SendeKennung\.neu\(\)/g)?.length, 1); // nur beim Anlegen, nie beim Wiederholen
+  // Der Wiederholungsweg erzeugt keine neue Kennung und legt keinen neuen Vorgang an
+  for (const name of ['ausfuehren', 'sendungErneut', 'sendungPruefen', 'sendungZurueck', 'anwenden']) assert.doesNotMatch(methode(name), /SendeKennung\.neu|beginnen\(|vorgaenge\.append/);
+  // Kein automatischer Neuversand: Senden nur aus beginnen/ausfuehren, Erneut nur auf Tippen (Knopf)
+  assert.doesNotMatch(methode('laden'), /ausfuehren|sendungErneut|HubaiAPI\.post\("chat-senden"/);
+  assert.doesNotMatch(modell, /HubaiAPI\.post\("chat-senden"/);
+  assert.match(swift, /Button \{ Task \{ await m\.sendungErneut\(k\) \} \} label: \{ sendeText\("Erneut senden"\) \}/);
+  // Unklarer Ausgang: erst Status lesen, dann höchstens mit derselben Kennung senden
+  const ablauf = lib.slice(lib.indexOf('static func versuchen'));
+  assert.match(ablauf, /guard e\.zustand == \.unklar, !e\.zurueck, let s = await abfragen\(a, api: api\)/);
+  // „unbekannt“ ist nie „nicht angekommen“; Konflikt und 409 ohne art sind ungeklärt; 7-Tage-Frist des Servers
+  assert.doesNotMatch(lib, /case [^\n]*\bunbekannt\b[^\n]*\n[^\n]*Nicht angekommen/);
+  assert.doesNotMatch(lib, /Nicht angekommen/);
+  assert.match(lib, /art == "konflikt" \{ return SendeErgebnis\(zustand: \.konflikt/);
+  assert.match(lib, /e\.code == 409 \{ return SendeErgebnis\(zustand: \.konflikt/);
+  assert.match(lib, /static let serverFrist: TimeInterval = 7 \* 86400/);
+  assert.match(lib, /guard zustand\.kannErneut else/);
+  assert.match(lib, /if zuAlt\(a, jetzt: jetzt\) \{/);
+  assert.match(lib, /guard !zuAlt\(a, jetzt: jetzt\) else \{ return nil \}/);
+  assert.match(lib, /case \.verworfen: return SendeErgebnis\(zustand: \.verworfen\)/);
+  assert.match(lib, /if vorher == \.konflikt \{\s+return s == \.verworfen/);
+  assert.match(methode('sendungZurueck'), /r\.zustand == \.verworfen/);
+  assert.match(swift, /Button \{ m\.sendungAlsEntwurf\(k\) \} label: \{ sendeText\("Als Entwurf übernehmen"\) \}/);
+  assert.match(lib, /e\.domain == SendeFehler\.domain else \{ return SendeErgebnis\(zustand: \.unklar/);
+  assert.match(lib, /e\.code >= 500 \{ return SendeErgebnis\(zustand: \.unklar/);
+  // Blase bleibt, auch wenn der Ausgang unklar ist; nur der Server oder ausdrückliche Rücknahme räumt sie ab
+  assert.doesNotMatch(modell, /nachrichten\.removeAll \{ \$0\.id == lokal \}/);
+  assert.match(methode('laden'), /neu \+ offeneBlasen\(\)/);
+  // Entwurf, Anhänge und Chat: Zuordnung über Ziel und Token, Sperre räumt den Speicher
+  assert.match(modell, /v\.chat == "neu" \? \(id == "neu" && v\.neuToken == neuToken\) : v\.chat == id/);
+  assert.match(methode('anwenden'), /guard !gesperrt else \{ return false \}/);
+  assert.match(methode('beginnen'), /guard !offeneSendung/);
+  // Nichts Dauerhaftes: keine Ablage von Nachrichtentext
+  assert.doesNotMatch(lib, /UserDefaults|FileManager|Keychain|\.write\(/);
+  assert.doesNotMatch(modell.slice(modell.indexOf('MARK: Idempotenter Versand'), modell.indexOf('func stoppen')), /UserDefaults|FileManager|\.write\(/);
+  // Die Eingabe wird erst geleert, wenn die Blase den Inhalt hält; Rücknahme legt ihn zurück
+  const abschicken = swift.slice(swift.indexOf('private func abschicken'), swift.indexOf('// Angehängt, aber noch nicht gesendet'));
+  assert.match(abschicken, /guard let kennung = m\.beginnen\([\s\S]*eingabe = ""[\s\S]*anhangEntwuerfe = \[\][\s\S]*m\.ausfuehren\(kennung\)/);
+  assert.doesNotMatch(abschicken, /if !\(await m\.senden/);
+  assert.match(swift, /onChange\(of: m\.rueckgabe\)[\s\S]*eingabe = \[r\.text, eingabe\]/);
+  // Der Empfänger sitzt am Rahmen, nicht im Verlauf: Der verschwindet im neuen Chat mit der letzten Blase.
+  assert.equal(swift.match(/onChange\(of: m\.rueckgabe\)/g).length, 1);
+  assert.match(swift, /\.onChange\(of: m\.rueckgabe\) \{ r in[\s\S]{0,700}?m\.rueckgabe = nil\s+\}\s+\.onChange\(of: vollbild\?\.id\)[\s\S]{0,200}?\.interactiveDismissDisabled/);
+  assert.match(lib, /art == "abgelehnt" \{ return SendeErgebnis\(zustand: \.unklar, meldung: meldung, zurueck: true\)/);
+});
+
+test('Eine unbestätigte Nachricht geht beim Schließen oder Seitenwechsel nicht ohne Rückfrage verloren', () => {
+  assert.match(swift, /interactiveDismissDisabled\(m\.loescht \|\| m\.ungeklaert \|\|/);
+  assert.match(swift, /if entwurfAktiv \|\| m\.ungeklaert \{ verlassen = true \} else \{ umgebung\.schliessen\(\) \}/);
+  assert.match(swift, /else if !entwurfAktiv && !m\.ungeklaert \{ reiterOeffnen\(reiter\) \}\s*else \{ wechselZiel = reiter \}/);
+  assert.match(swift, /func seiteOeffnen[^\n]+\s+guard !m\.ungeklaert else \{[^\n]+return \}\s+umgebung\.gehe\(z\)/);
+  assert.equal(swift.match(/umgebung\.gehe\(/g).length, 2, 'nur seiteOeffnen und der geprüfte Reiterwechsel');
+  assert.equal(swift.match(/confirmationDialog\(verlustFrage/g).length, 2);
+  assert.match(swift, /var ungeklaert: Bool \{ vorgaenge\.contains \{ \$0\.zustand != \.gesendet \} \}/);
 });
 
 test('Drei Hauptprojekte, fünf Bereiche und ein fehlendes Elternprojekt wie in der Webansicht', () => {
@@ -362,7 +424,7 @@ test('Nochmal prüft nach dem Task-Wechsel die Auswahl, auch bei A → B → A u
   assert.match(modell,/private\(set\) var antwortStand = UUID\(\)/);
   assert.match(modell,/var nachrichten: \[ChatNachricht\] = \[\] \{\s*didSet \{ antwortStand = UUID\(\) \}/);
   assert.match(methode('wechseln'), /nachrichten = \[\]/);
-  assert.match(methode('laden'), /if neuesAussehen && neu != nachrichten \{ nachrichten = neu \}/);
+  assert.match(methode('laden'), /if neuesAussehen && gemischt != nachrichten \{ nachrichten = gemischt \}/);
   const aktion=methode('nochmal');
   assert.match(aktion,/guard !gesperrt, !sendet, !laeuft else \{ return \}/);
   assert.match(aktion,/guard geladen, !istNeu, chat == id, stand == antwortStand,\s*nachrichten\.last == antwort,[\s\S]*let du = nachrichten\.last\(where: \{ \$0\.wer == "du" \}\) else \{\s*melden\("[^"]+"\)\s*return\s*\}\s*_ = await senden\(du\.text, anhaenge: du\.anhaenge\)/);

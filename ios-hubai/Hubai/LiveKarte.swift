@@ -18,12 +18,16 @@ struct LiveSchirm: Equatable {
 
     let id: String
     let pc: String          // Name des PCs, falls es mehrere gibt
+    let geraet: String      // genau dieses Gerät, nur im Live-Gespräch bekannt
+    let nr: Int             // Nummer der Karte im Live-Gespräch, sonst 0
     let schritte: [Schritt]
 
     init?(_ roh: Any?) {
         guard let j = roh as? [String: Any], let kennung = j["id"] as? String, LiveSchirm.namen[kennung] != nil else { return nil }
         id = kennung
         pc = j["pc"] as? String ?? ""
+        geraet = j["geraet"] as? String ?? ""
+        nr = (j["nr"] as? NSNumber)?.intValue ?? 0
         schritte = (j["schritte"] as? [[String: Any]] ?? []).map { s in
             Schritt(text: s["text"] as? String ?? "", jetzt: s["jetzt"] as? Bool ?? false, fehler: s["fehler"] as? Bool ?? false)
         }
@@ -371,12 +375,35 @@ final class LiveGeraet: ObservableObject {
     let id: String
     let bild = LiveBild()
     @Published private(set) var lage = Lage.ruht
-    @Published private(set) var live = false            // es kommt gerade ein Bild
+    @Published private(set) var live = false {          // es kommt gerade ein Bild
+        didSet { if live != oldValue { LiveGeraet.wachHalten() } }
+    }
+    /// Wer Hubai bei der Arbeit oder im Gespräch zusieht, tippt nicht: Der Bildschirm bleibt so lange an. Danach gilt wieder die normale Sperre.
+    private static func wachHalten() {
+        let an = alle.values.contains { $0.live && $0.platz?.art == .lauf }
+        if UIApplication.shared.isIdleTimerDisabled != an { UIApplication.shared.isIdleTimerDisabled = an }
+    }
     @Published private(set) var hinweis: String?        // steht über dem Bild, z. B. „Verbinde …“
     @Published private(set) var seiten: CGFloat = 16 / 9
     @Published private(set) var name = ""
     @Published private(set) var traeger: UUID?          // welche Karte das Bild gerade zeigt
     private(set) var ziel = ""
+
+    /// Alle Karten, die dieses Gerät gerade zeigen wollen. Das Bild hat immer nur eine.
+    private struct Karte {
+        let id: UUID
+        var platz: LivePlatz
+        let rang: Int           // 0 im Chat, 1 im Live-Gespräch darüber, 2 dort in „Groß“
+    }
+    private var karten: [Karte] = []
+    private var dran: Karte? {
+        let oben = karten.map(\.rang).max()
+        return karten.last { $0.rang == oben }
+    }
+    private var chatStand: (lage: Lage, lauf: String?, gestoppt: (um: Double, lauf: String?)?)?   // wie es im Chat stand, bevor das Gespräch das Bild nahm
+    /// Das Bild ist gerade im Live-Gespräch zu sehen
+    var imGespraech: Bool { live && traeger != nil && (dran?.rang ?? 0) > 0 }
+    var inGross: Bool { dran?.rang == 2 }
 
     private var platz: LivePlatz?
     private var lauf: String?
@@ -418,15 +445,55 @@ final class LiveGeraet: ObservableObject {
 
     // MARK: Karte kommt und geht
 
-    func da(_ karte: UUID, _ p: LivePlatz) {
-        traeger = karte
-        stand(p)
+    /// Die Karte im Live-Gespräch hat Vorrang vor der im Chat darunter. Diese wartet und bekommt das Bild danach zurück.
+    func da(_ karte: UUID, _ p: LivePlatz, rang: Int = 0) {
+        if let i = karten.firstIndex(where: { $0.id == karte }) { karten[i].platz = p }
+        else { karten.append(Karte(id: karte, platz: p, rang: rang)) }
+        guard let neu = dran, neu.id == karte else { return }
+        if rang > 0, chatStand == nil { chatStand = (lage, lauf, gestoppt) }
+        nehmen(neu)
     }
 
     func weg(_ karte: UUID) {
+        karten.removeAll { $0.id == karte }
         guard traeger == karte else { return }
+        let neu = dran
+        if (neu?.rang ?? 0) == 0, let v = chatStand {
+            chatStand = nil
+            lauf = v.lauf
+            if case .aus(let text) = v.lage {
+                // Im Chat war angehalten, das bleibt auch nach dem Gespräch so
+                gestoppt = v.gestoppt
+                anhalten(text)
+            } else if v.lage == .an || v.lage == .ruht, gestoppt == nil, lage != .an {
+                lage = .ruht   // was nur im Gespräch schiefging, bleibt nicht an der Karte im Chat stehen
+            }
+        }
+        if let neu { return nehmen(neu) }
         traeger = nil
         ruhenFalls { $0.traeger == nil }
+    }
+
+    /// Das Gespräch ist zu: Keine seiner Karten darf das Bild behalten
+    static func gespraechVorbei() {
+        for g in alle.values { for k in g.karten where k.rang > 0 { g.weg(k.id) } }
+    }
+
+    /// Neuer Stand für eine Karte. Wartet sie noch, zählt er erst, wenn sie das Bild bekommt.
+    func stand(_ karte: UUID, _ p: LivePlatz) {
+        if let i = karten.firstIndex(where: { $0.id == karte }) { karten[i].platz = p }
+        if traeger == karte { stand(p) }
+    }
+
+    private func nehmen(_ k: Karte) {
+        traeger = k.id
+        // Zuletzt war ein anderer PC zu sehen als der, um den es an dieser Stelle geht
+        let wunsch = LiveGeraet.wunsch(k.platz)
+        if lage == .an, !ziel.isEmpty, wunsch != gesucht, !passt(ziel, name, wunsch) {
+            platz = k.platz
+            starten(LiveGeraet.zahl(k.platz.beginn))
+        }
+        stand(k.platz)
     }
 
     /// Zusätzlich zur Karte zählt, ob die Bildfläche wirklich noch auf dem Bildschirm liegt
@@ -450,11 +517,12 @@ final class LiveGeraet: ObservableObject {
     /// Neuer Stand aus dem Chat
     func stand(_ p: LivePlatz) {
         platz = p
+        LiveGeraet.wachHalten()
         let neuerLauf = p.lauf != nil && p.lauf != lauf
         if let l = p.lauf { lauf = l }
         if let s = gestoppt, p.beginn > s.um, p.lauf == nil || p.lauf != s.lauf { gestoppt = nil }
         let darf = gestoppt == nil
-        let wunsch = p.schirm?.pc ?? ""
+        let wunsch = LiveGeraet.wunsch(p)
         switch lage {
         case .ruht:
             if darf { starten(LiveGeraet.zahl(p.beginn)) } else { anhalten("Angehalten") }
@@ -463,8 +531,11 @@ final class LiveGeraet: ObservableObject {
             if neuerLauf && darf { starten(LiveGeraet.zahl(p.beginn)) }
         case .an:
             // Hubai arbeitet an einem anderen PC als dem gezeigten
-            if p.art == .lauf, !ziel.isEmpty, wunsch != gesucht, !LiveGeraet.heisst(name, wunsch) { starten(LiveGeraet.zahl(p.beginn)) }
-            else if p.art == .lauf { ruheNeu() }
+            if p.art == .lauf, !ziel.isEmpty, wunsch != gesucht, !passt(ziel, name, wunsch) { starten(LiveGeraet.zahl(p.beginn)) }
+            else {
+                if ziel.isEmpty { gesucht = wunsch }   // wird noch gesucht: gleich nach dem richtigen
+                if p.art == .lauf { ruheNeu() }
+            }
         }
     }
 
@@ -486,7 +557,11 @@ final class LiveGeraet: ObservableObject {
     // MARK: Verbinden
 
     private static func zahl(_ d: Double) -> String { d.isFinite && d > 0 ? String(Int64(d)) : "0" }
-    private static func heisst(_ name: String, _ wunsch: String) -> Bool { wunsch.isEmpty || name.localizedCaseInsensitiveContains(wunsch) }
+    /// Im Live-Gespräch ist das Gerät genau bekannt, im Chat steht höchstens der Name des PCs
+    private static func wunsch(_ p: LivePlatz?) -> String { p?.schirm.map { $0.geraet.isEmpty ? $0.pc : $0.geraet } ?? "" }
+    private func passt(_ kennung: String, _ name: String, _ wunsch: String) -> Bool {
+        wunsch.isEmpty || (wunsch == id || wunsch.hasPrefix(id + ":") ? kennung == wunsch : name.localizedCaseInsensitiveContains(wunsch))
+    }
 
     private func trennen() {
         versuch += 1
@@ -521,7 +596,7 @@ final class LiveGeraet: ObservableObject {
         seit = warum
         fehlschlaege = 0
         ziel = ""
-        gesucht = platz?.schirm?.pc ?? ""
+        gesucht = LiveGeraet.wunsch(platz)
         guard LiveGeraet.frei else { return }   // geht nach der Freigabe weiter
         let nr = versuch
         Task { @MainActor [weak self] in
@@ -533,7 +608,7 @@ final class LiveGeraet: ObservableObject {
             let nein = fehlt ?? (antwort["nein"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let passend = (antwort["geraete"] as? [[String: Any]] ?? []).filter { ($0[self.id == "pc" ? "art" : "id"] as? String) == self.id }
             func laeuft(_ g: [String: Any]) -> Bool { g["live"] as? Bool ?? false }
-            let g = passend.first { laeuft($0) && LiveGeraet.heisst($0["name"] as? String ?? "", self.gesucht) } ?? passend.first(where: laeuft) ?? passend.first
+            let g = passend.first { laeuft($0) && self.passt($0["id"] as? String ?? "", $0["name"] as? String ?? "", self.gesucht) } ?? passend.first(where: laeuft) ?? passend.first
             guard nein == nil, let g, laeuft(g), let kennung = g["id"] as? String else {
                 self.lage = .nein(nein ?? g?["text"] as? String ?? "Hubai-Programm am PC starten")
                 self.hinweis = nil
@@ -618,7 +693,8 @@ struct LiveStelle: View {
     var body: some View {
         let geraet = LiveGeraet.von(platz.geraet)
         if neueste && (platz.frisch || geraet.laeuft(an: platz)) {
-            LiveKarte(platz: platz, stil: stil, aktionen: aktionen, aufgabeStoppen: aufgabeStoppen, neueHoehe: neueHoehe, geraet: geraet)
+            // Groß ansehen und steuern: dieselbe Seite wie im Web
+            LiveKarte(platz: platz, stil: stil, gross: { aktionen.gehe(["b": "schirme", "id": $0]) }, aufgabeStoppen: aufgabeStoppen, neueHoehe: neueHoehe, geraet: geraet)
         } else if platz.art == .text {
             Button { aktionen.gehe(["b": "schirme"]) } label: {
                 HStack(spacing: 14) {
@@ -644,21 +720,24 @@ struct LiveStelle: View {
 struct LiveKarte: View {
     let platz: LivePlatz
     let stil: ChatStil
-    let aktionen: ChatAktionen
+    let gross: (String) -> Void     // bekommt die Kennung des Geräts
     let aufgabeStoppen: () -> Void
-    let neueHoehe: () -> Void
+    var neueHoehe: () -> Void = {}
+    var imGespraech = false
+    var schritteHoechstens = 3      // im Gespräch ist weniger Platz
+    var bildHoehe: (CGFloat) -> Void = { _ in }
     @ObservedObject var geraet: LiveGeraet
     @State private var ich = UUID()
     @Environment(\.dynamicTypeSize) private var schrift
 
     private var titel: String { LiveSchirm.namen[platz.geraet] ?? "" }
-    private var gross: Bool { schrift.isAccessibilitySize }
+    private var grosseSchrift: Bool { schrift.isAccessibilitySize }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             flaeche
             VStack(alignment: .leading, spacing: 12) {
-                if let s = platz.schirm, !s.schritte.isEmpty { schritte(s.schritte) }
+                if let s = platz.schirm, !s.schritte.isEmpty, schritteHoechstens > 0 { schritte(Array(s.schritte.suffix(schritteHoechstens))) }
                 knoepfe
             }
             .padding(14)
@@ -668,10 +747,10 @@ struct LiveKarte: View {
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(platz.art == .lauf ? stil.akzent : stil.rand, lineWidth: platz.art == .lauf ? 2 : 1))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(titel + " live")
-        .onAppear { geraet.da(ich, platz) }
+        .onAppear { geraet.da(ich, platz, rang: imGespraech ? 1 : 0) }
         .onDisappear { geraet.weg(ich) }
         .onChange(of: geraet.seiten) { _ in neueHoehe() }
-        .onChange(of: platz) { neu in if geraet.traeger == ich { geraet.stand(neu) } }
+        .onChange(of: platz) { neu in geraet.stand(ich, neu) }
     }
 
     private var text: String? {
@@ -694,6 +773,11 @@ struct LiveKarte: View {
             }
         }
         .aspectRatio(geraet.seiten, contentMode: .fit)
+        .background(GeometryReader { p in
+            Color.clear
+                .onAppear { bildHoehe(p.size.height) }
+                .onChange(of: p.size.height) { neu in bildHoehe(neu) }
+        })
         .frame(maxWidth: .infinity)
         .overlay(alignment: .topTrailing) {
             if geraet.live {
@@ -733,13 +817,17 @@ struct LiveKarte: View {
         }
     }
 
-    @ViewBuilder private var knoepfe: some View {
-        switch geraet.lage {
-        case .aus: knopf("Live ansehen", "play.fill", voll: true) { geraet.ansehen() }
-        case .nein: knopf("Nochmal", "arrow.clockwise", voll: true) { geraet.ansehen() }
-        case .an, .ruht:
-            let reihe = gross ? AnyLayout(VStackLayout(spacing: 9)) : AnyLayout(HStackLayout(spacing: 9))
-            reihe {
+    private var knoepfe: some View {
+        let reihe = grosseSchrift ? AnyLayout(VStackLayout(spacing: 9)) : AnyLayout(HStackLayout(spacing: 9))
+        return reihe {
+            switch geraet.lage {
+            case .aus:
+                knopf("Live ansehen", "play.fill", voll: true) { geraet.ansehen() }
+                schliessen
+            case .nein:
+                knopf("Nochmal", "arrow.clockwise", voll: true) { geraet.ansehen() }
+                schliessen
+            case .an, .ruht:
                 knopf("Groß", "arrow.up.left.and.arrow.down.right", voll: true) { grossOeffnen() }.disabled(geraet.ziel.isEmpty)
                 knopf("Stopp", "stop.fill", voll: false) {
                     geraet.stopp()
@@ -747,6 +835,11 @@ struct LiveKarte: View {
                 }
             }
         }
+    }
+
+    /// Im Gespräch nimmt auch eine Karte ohne Bild Platz weg
+    @ViewBuilder private var schliessen: some View {
+        if imGespraech { knopf("Schließen", "xmark", voll: false, aufgabeStoppen) }
     }
 
     private func knopf(_ t: String, _ symbol: String, voll: Bool, _ tun: @escaping () -> Void) -> some View {
@@ -760,9 +853,118 @@ struct LiveKarte: View {
         .buttonStyle(DruckStil(ruhig: stil.wenigBewegung, skala: 0.97))
     }
 
-    /// Groß ansehen und steuern: dieselbe Seite wie im Web
     private func grossOeffnen() {
         guard !geraet.ziel.isEmpty else { return }
-        aktionen.gehe(["b": "schirme", "id": geraet.ziel])
+        gross(geraet.ziel)
+    }
+}
+
+// MARK: - Im Live-Gespräch (Entwurf G3)
+
+extension LivePlatz {
+    /// Der Bildschirm, den Hubai im Gespräch gerade zeigt. Jede neue Karte zählt als neue Aufgabe.
+    static func gespraech(_ s: LiveSchirm, beginn: Double) -> LivePlatz {
+        LivePlatz(geraet: s.id, art: .lauf, nachricht: nil, schirm: s, lauf: "gespraech-\(s.nr)", beginn: beginn, zeit: 0)
+    }
+}
+
+/// Die Live-Karte im Gespräch. Gesteuert wird mit der Stimme, und nur solange hier wirklich ein Bild zu sehen ist.
+struct GespraechsSchirm: View {
+    let schirm: LiveSchirm
+    let stil: ChatStil
+    let schritte: Int               // so viele passen höchstens darunter
+    let gross: () -> Void
+    let schliessen: () -> Void
+    let sieht: (Bool) -> Void
+    @ObservedObject var geraet: LiveGeraet
+    @State private var beginn = Date().timeIntervalSince1970 * 1000
+
+    @State private var erkennbar = false     // bei sehr großer Schrift bleibt für das Bild kaum Platz
+
+    private var zuSehen: Bool { geraet.imGespraech && (geraet.inGross || erkennbar) && (schirm.geraet.isEmpty || schirm.geraet == geraet.ziel) }
+
+    var body: some View {
+        LiveKarte(platz: LivePlatz.gespraech(schirm, beginn: beginn), stil: stil, gross: { _ in gross() }, aufgabeStoppen: schliessen,
+                  imGespraech: true, schritteHoechstens: schritte, bildHoehe: { erkennbar = $0 >= 80 }, geraet: geraet)
+            .onChange(of: zuSehen) { da in sieht(da) }
+            .task {
+                // Kommt eine neue Karte zum selben Bild, ändert sich hier nichts. Darum einmal von selbst melden, wenn alles steht.
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                if !Task.isCancelled { sieht(zuSehen) }
+            }
+    }
+}
+
+/// „Groß“ im Gespräch: nur ansehen. Hochkant liegt das Bild quer, damit es den Bildschirm füllt.
+struct GespraechsSchirmGross: View {
+    let schirm: LiveSchirm
+    let ruhig: Bool
+    let zurueck: (() -> Void)?      // nil: Er hat das iPhone quer, zurück geht es mit dem Drehen
+    let schliessen: () -> Void
+    @ObservedObject var geraet: LiveGeraet
+    @State private var ich = UUID()
+    @State private var beginn = Date().timeIntervalSince1970 * 1000
+
+    private var hinweis: String? {
+        switch geraet.lage {
+        case .ruht: return "Verbinde …"
+        case .an: return geraet.hinweis
+        case .nein(let t), .aus(let t): return t
+        }
+    }
+
+    var body: some View {
+        GeometryReader { platz in
+            let hochkant = platz.size.height > platz.size.width
+            quer
+                .frame(width: hochkant ? platz.size.height : platz.size.width, height: hochkant ? platz.size.width : platz.size.height)
+                .rotationEffect(.degrees(hochkant ? 90 : 0))
+                .frame(width: platz.size.width, height: platz.size.height)
+        }
+        .background(Color.black.ignoresSafeArea())
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape) { zurueck?() }
+        .onAppear { geraet.da(ich, LivePlatz.gespraech(schirm, beginn: beginn), rang: 2) }
+        .onDisappear { geraet.weg(ich) }
+        .onChange(of: schirm) { neu in geraet.stand(ich, LivePlatz.gespraech(neu, beginn: beginn)) }
+    }
+
+    private var quer: some View {
+        ZStack {
+            LiveBildAnsicht(bild: geraet.bild, dran: geraet.traeger == ich)
+                .aspectRatio(geraet.seiten, contentMode: .fit)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(hinweis ?? "Live-Bild von " + geraet.name)
+            VStack(spacing: 10) {
+                HStack(spacing: 10) {
+                    if let zurueck { knopf("Zurück", "arrow.down.right.and.arrow.up.left", zurueck) }
+                    Spacer(minLength: 0)
+                    knopf("Stopp", "stop.fill") {
+                        geraet.stopp()
+                        schliessen()
+                    }
+                }
+                Spacer(minLength: 0)
+                if let text = hinweis ?? schirm.schritte.last?.text, !text.isEmpty {
+                    Text(verbatim: text).font(.subheadline).foregroundColor(.white).multilineTextAlignment(.center).lineLimit(2)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(Color.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+            }
+            .padding(12)
+        }
+    }
+
+    private func knopf(_ t: String, _ symbol: String, _ tun: @escaping () -> Void) -> some View {
+        Button(action: tun) {
+            Label(t, systemImage: symbol).font(.subheadline.weight(.semibold)).foregroundColor(.white)
+                .padding(.horizontal, 16)
+                .frame(minHeight: 44)
+                .background(Color.black.opacity(0.7), in: Capsule())
+                .overlay(Capsule().stroke(Color.white.opacity(0.3), lineWidth: 1))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(DruckStil(ruhig: ruhig))
     }
 }

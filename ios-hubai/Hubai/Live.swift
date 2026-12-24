@@ -169,6 +169,8 @@ final class LiveSteuerung: ObservableObject {
     private(set) var antwort = LiveAbsatz()
     @Published private(set) var textStand = 0
     @Published var auftraege: [String: String] = [:]     // id → was Hubai gerade erledigt
+    @Published private(set) var schirm: LiveSchirm?      // der Bildschirm, den Hubai gerade im Gespräch zeigt
+    private var zuNr = 0                                 // diese Karte hat er geschlossen, Verspätetes dazu zählt nicht mehr
     @Published var bereit = false
     @Published var stumm = false
     @Published var meldung: String?
@@ -225,6 +227,7 @@ final class LiveSteuerung: ObservableObject {
         var k = URLComponents(url: Verbindung.basis.appendingPathComponent("z/live-gespraech"), resolvingAgainstBaseURL: false)
         let wsArt = k?.scheme == "http" ? "ws" : "wss"
         k?.scheme = wsArt
+        k?.queryItems = [URLQueryItem(name: "schirm", value: "1")]   // diese Fassung kann die Live-Karte im Gespräch zeigen
         guard let u = k?.url else { aufgeben("Adresse fehlt"); return }
         var r = URLRequest(url: u)
         r.setValue("1", forHTTPHeaderField: "x-zentrale")
@@ -332,6 +335,11 @@ final class LiveSteuerung: ObservableObject {
         case "auftrag_fertig":
             if let id = j["id"] as? String { auftraege[id] = nil }
             if j["status"] as? String == "fehler" { UINotificationFeedbackGenerator().notificationOccurred(.warning) } else { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+        case "schirm":
+            let neu = LiveSchirm(j["schirm"])
+            if let neu, neu.nr <= zuNr { break }
+            if let neu, neu.nr != schirm?.nr { UISelectionFeedbackGenerator().selectionChanged() }
+            if neu != schirm { schirm = neu }
         case "fehler":
             let t = j["text"] as? String ?? "Live ging nicht."
             aufgeben(t)
@@ -421,9 +429,24 @@ final class LiveSteuerung: ObservableObject {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
+    /// „Stopp“ auf der Live-Karte: Hubai arbeitet dort nicht weiter, das Gespräch läuft normal
+    func schirmZu() {
+        guard let s = schirm else { return }
+        zuNr = s.nr
+        schirm = nil
+        senden(["art": "schirm_zu", "nr": s.nr])
+    }
+
+    /// Hubai bedient den Bildschirm nur, solange er das Bild hier auch sieht
+    func schirmDa(_ nr: Int, _ da: Bool) {
+        guard schirm?.nr == nr else { return }
+        senden(["art": "schirm_da", "nr": nr, "an": da])
+    }
+
     func ende() {
         guard aktiv else { return }
         aktiv = false
+        schirm = nil
         senden(["art": "ende"])
         task?.cancel(with: .normalClosure, reason: nil)
         task = nil

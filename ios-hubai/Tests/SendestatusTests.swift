@@ -258,6 +258,25 @@ struct SendestatusTests {
         let ganz = roh.mitText("Hallo")
         precondition(ganz.kennung == roh.kennung && ganz.text == "Hallo" && ganz.ziel == "neu" && ganz.anhaenge == ["a.png"] && ganz.sprache && ganz.ki == "claude")
 
+        // 14. Antwort aus einer Fragekarte: Hat ein anderes Gerät schon geantwortet, ist hier sicher nichts gesendet.
+        //     Ohne „gesehen“ oder ohne diese ausdrückliche Aussage bleibt ein 409 ungeklärt.
+        do {
+            let schon = "Darauf hast du schon geantwortet, vielleicht auf deinem anderen Gerät. Nichts gesendet."
+            func antwort(_ gesehen: Double?) -> SendeAuftrag {
+                SendeAuftrag(kennung: SendeKennung.neu(), ziel: "chat1", text: "Blau", anhaenge: [], sprache: false, gespraech: false, ki: nil, gesehen: gesehen)
+            }
+            precondition(antwort(5000).daten()["gesehen"] as? Double == 5000 && antwort(nil).daten()["gesehen"] == nil)
+            let s = AttrappeServer()
+            s.vorherFehler = [hubaiFehler(409, schon), hubaiFehler(409, schon), hubaiFehler(409, "Der Plan hat sich geändert."), hubaiFehler(409, schon, art: "konflikt")]
+            let e = await SendeAblauf.versuchen(antwort(5000), api: s)
+            precondition(e.ueberholt && e.zurueck && e.meldung == schon && s.statusAufrufe == 0 && s.nachrichten == 0)
+            for a in [antwort(nil), antwort(5000), antwort(5000)] {
+                let u = await SendeAblauf.versuchen(a, api: s)
+                precondition(u.zustand == .konflikt && !u.ueberholt && !u.zurueck)
+            }
+            precondition(s.vorherFehler.isEmpty)
+        }
+
         print("Sendestatus-Tests ok")
     }
 }

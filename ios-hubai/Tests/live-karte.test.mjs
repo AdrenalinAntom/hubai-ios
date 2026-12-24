@@ -52,3 +52,32 @@ test('„Stopp“ in der großen Ansicht hält auch die Karte im Chat an', () =>
   assert.match(web, /if \(t === 'stopp'\) \{ stoppMerken\(id\); k\.gestoppt\?\.\(karteZu\(id\)\);/);
   assert.match(app, /case "live-stopp":[\s\S]{0,200}?LiveGeraet\.von\(g\)\.stopp\(\) \}\s+antwort\(id, \[:\]\)/);
 });
+
+const live = lesen('Live.swift'), extras = lesen('ChatExtras.swift');
+const sitzung = readFileSync(new URL('../../homeserver/hausmeister/live.mjs', import.meta.url), 'utf8');
+
+test('Live-Gespräch: Das iPhone meldet sich mit „schirm=1“ und spricht dieselben Nachrichten wie hubai', () => {
+  assert.match(live, /URLQueryItem\(name: "schirm", value: "1"\)/); assert.match(server, /schirm=1/);
+  assert.match(server, /ws\.senden\(\{ art: 'schirm', schirm \}\)/); assert.match(live, /case "schirm":\s+let neu = LiveSchirm\(j\["schirm"\]\)/);
+  for (const art of ['schirm_zu', 'schirm_da']) { assert.ok(sitzung.includes(`n.art === '${art}'`), art); assert.ok(live.includes(`["art": "${art}", "nr": `), art); }
+  assert.match(sitzung, /schirm\?\.sieht\(n\.nr, n\.an === true\)/); assert.match(live, /"schirm_da", "nr": nr, "an": da\]/);
+});
+
+test('Live-Gespräch: Eine geschlossene Karte kommt nicht verspätet zurück, das Ende räumt sie weg', () => {
+  assert.match(live, /if let neu, neu\.nr <= zuNr \{ break \}/);
+  assert.match(teil(live, 'func schirmZu()', 'func schirmDa('), /zuNr = s\.nr\s+schirm = nil\s+senden\(/);
+  assert.match(teil(live, 'func schirmDa(', 'func ende()'), /guard schirm\?\.nr == nr else \{ return \}/);
+  assert.match(live, /func ende\(\) \{\s+guard aktiv else \{ return \}\s+aktiv = false\s+schirm = nil/);
+});
+
+test('Live-Gespräch: Hubai darf nur bedienen, was hier wirklich zu sehen ist', () => {
+  assert.match(karte, /var imGespraech: Bool \{ live && traeger != nil && \(dran\?\.rang \?\? 0\) > 0 \}/);
+  const g = teil(karte, 'struct GespraechsSchirm: View', 'struct GespraechsSchirmGross');
+  assert.match(g, /geraet\.imGespraech && \(geraet\.inGross \|\| erkennbar\) && \(schirm\.geraet\.isEmpty \|\| schirm\.geraet == geraet\.ziel\)/);
+  assert.match(g, /\.onChange\(of: zuSehen\) \{ da in sieht\(da\) \}\s+\.task \{[\s\S]*?if !Task\.isCancelled \{ sieht\(zuSehen\) \}/);
+  // Nach dem Gespräch gehört das Bild wieder dem Chat, auch wenn eine Karte hängen bleibt
+  assert.match(extras, /live\.ende\(\); s\.ende\(\); LiveGeraet\.gespraechVorbei\(\)/);
+  // Beide Ansichten des Gesprächs, jede neue Karte zählt neu
+  assert.equal(extras.match(/schirmKarte\(schirm, hoehe:/g).length, 2);
+  assert.equal(extras.match(/\.id\(schirm\.nr\)/g).length, 2);
+});

@@ -312,7 +312,10 @@ final class TeilenModell: ObservableObject {
         var abgeschickt = false
         await verbinden()
         let schluessel = Verbindung.schluessel
+        var erreicht = schluessel != nil
         do {
+            // Ohne Schlüssel geht es nur über Tailscale. Erst nachsehen, ob hubai da ist, dann senden.
+            if !erreicht { _ = try await anfrage("einstellungen"); erreicht = true }
             let projekt = ziel.hasPrefix("projekt:")
             var neu = false
             if (projekt && !bilder.isEmpty) || text.count > 4000 {
@@ -372,12 +375,11 @@ final class TeilenModell: ObservableObject {
             }
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch {
-            // Mit 401 hat hubai sicher nichts angenommen. Ohne Schlüssel war hubai ohne Tailscale gar nicht zu erreichen.
-            let unerreicht = schluessel == nil && [.cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .notConnectedToInternet].contains((error as? URLError)?.code)
-            var ohne = unerreicht
+            // Nicht erreicht oder 401: In beiden Fällen hat hubai sicher nichts angenommen.
+            var ohne = !erreicht && error is URLError
             if !ohne { ohne = await abgemeldet(error, mit: schluessel) }
             if ohne {
-                fehler = Self.ohneSchluessel
+                fehler = (error as? URLError)?.code == .notConnectedToInternet ? "Gerade kein Internet. Bitte gleich noch einmal senden." : Self.ohneSchluessel
             } else {
                 fehler = abgeschickt ? "Versand nicht bestätigt. Bitte vor erneutem Senden den Verlauf prüfen. " + error.localizedDescription : error.localizedDescription
             }

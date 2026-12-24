@@ -44,6 +44,7 @@ struct SendeAuftrag: Equatable {
     let sprache: Bool
     let gespraech: Bool
     let ki: String?           // nur für einen neuen Chat
+    var gesehen: Double? = nil // Antwort aus einer Fragekarte: Zeit der letzten Nachricht, die dabei dastand
     var erstellt = Date()     // Zeitpunkt der ursprünglichen Sendung (für die 7-Tage-Frist des Servers)
 
     /// Nur vor dem ersten Senden: Der Text einer Sprachnachricht steht erst nach dem Mitschreiben fest.
@@ -56,6 +57,7 @@ struct SendeAuftrag: Equatable {
         if sprache { d["sprache"] = true }
         if gespraech { d["sprachmodus"] = true }
         if let k = ki { d["ki"] = k }
+        if let g = gesehen { d["gesehen"] = g }
         return d
     }
 }
@@ -64,6 +66,7 @@ struct SendeErgebnis: Equatable {
     var zustand: SendeZustand
     var chatID: String? = nil     // bei gesendet: bestätigter Chat
     var meldung: String? = nil
+    var ueberholt = false         // auf einem anderen Gerät schon beantwortet, hier ausdrücklich nichts gesendet
     var zurueck = false           // Server lehnt die Anfrage eindeutig vor jeder Verarbeitung ab (z. B. 400): Inhalt zurück ins Feld
 }
 
@@ -136,7 +139,14 @@ enum SendeAblauf {
             if let id = bestaetigteID(j, ziel: a.ziel) { return SendeErgebnis(zustand: .gesendet, chatID: id) }
             return SendeErgebnis(zustand: .unklar, meldung: "Antwort unvollständig")
         } catch {
-            return fehler(error)
+            var e = fehler(error)
+            // Mit „gesehen“ lehnt hubai eine zweite Antwort auf dieselbe Frage ab. Nur diese ausdrückliche Aussage zählt.
+            let f = error as NSError
+            if a.gesehen != nil, f.domain == SendeFehler.domain, f.code == 409, (f.userInfo[SendeFehler.artSchluessel] as? String ?? "").isEmpty,
+               f.localizedDescription.contains("schon geantwortet"), f.localizedDescription.contains("Nichts gesendet") {
+                e = SendeErgebnis(zustand: .unklar, meldung: f.localizedDescription, ueberholt: true, zurueck: true)
+            }
+            return e
         }
     }
 

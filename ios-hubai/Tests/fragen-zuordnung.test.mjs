@@ -82,17 +82,26 @@ test('Angeheftete Frage und fertige Karte verwenden dieselbe Gruppe, Technik und
   assert.match(verlauf,/t\.rest,[^\n]*nachrichtID: n\.id \+ "-rest"/);
   assert.match(gruppe,/\.id\(FrageZiel\(nachricht: nachrichtID, nr: n\)\)/);
   assert.match(gruppe,/FrageKarte\([^\n]*gruppe: fragenGruppe\)/);
-  assert.match(karte,/if anzahl <= 1 \|\| sammler\.antworten\.count >= anzahl \{[^]*\(0\.\.<anzahl\)\.compactMap/);
+  assert.match(karte,/if anzahl <= 1 \|\| sammler\.antworten\.count >= anzahl \{\s+let text = gesammelt\s/);
 });
 
 test('Geht eine Antwort nicht hinaus, bleibt ihre Karte offen, auch die Zahlung', () => {
   // Es gibt nur einen Weg hinaus, und er sagt, ob etwas angelegt wurde
   assert.equal(inhalt.match(/aktionen\.senden\(/g).length,1);
-  assert.match(inhalt,/var senden: \(String\) -> Bool = \{ _ in false \}/);
-  assert.match(karte,/guard aktionen\.senden\(text\) else \{ sammler\.antworten\[nr\] = nil; return \}\s+\}\s+if stil\.neu && t != eigen \{ eigen = "" \}/);
-  assert.match(app,/a\.senden = \{ t in m\.antworten\(t\) \}/);
+  assert.match(inhalt,/var senden: \(String, @escaping \(Bool\) -> Bool\) -> Bool = \{ _, _ in false \}/);
+  assert.match(karte,/let oeffnen = \{ \[sammler, nr\] \(ueberholt: Bool\) -> Bool in\s+if ueberholt \{ sammler\.antworten = \[:\] \} else \{ sammler\.antworten\[nr\] = nil \}\s+return ueberholt && selbst\s+\}\s+guard aktionen\.senden\(text, oeffnen\) else \{ _ = oeffnen\(false\); return \}\s+\}\s+if stil\.neu && t != eigen \{ eigen = "" \}/);
+  assert.match(app,/a\.senden = \{ t, abgelehnt in m\.antworten\(t, abgelehnt: abgelehnt\) \}/);
   const antworten = app.slice(app.indexOf('func antworten('), app.indexOf('/// Stopp-Knopf (H5)'));
-  assert.match(antworten,/guard let k = beginnen\(text\) else \{\s+if sendet && !schreibtMit \{ melden\([^\n]*\) \}\s+return false\s+\}\s+Task \{ _ = await ausfuehren\(k\) \}\s+return true/);
+  assert.match(antworten,/let gesehen = vorgaenge\.contains \{ sichtbar\(\$0\) \} \? nil : nachrichten\.compactMap\(\\\.zeit\)\.max\(\)\s+guard let k = beginnen\(text, gesehen: gesehen\) else \{\s+if sendet && !schreibtMit \{ melden\([^\n]*\) \}\s+return false\s+\}\s+if let i = index\(k\) \{ vorgaenge\[i\]\.karteOeffnen = abgelehnt \}\s+Task \{ _ = await ausfuehren\(k\) \}\s+return true/);
+  // Lehnt hubai ausdrücklich ab, geht die Karte wieder auf. Der Text kommt dann nicht zusätzlich ins Feld.
+  assert.equal(app.match(/karteOeffnen/g).length,3);
+  assert.match(app,/let insFeld = e\.zurueck && \(hier \|\| e\.ueberholt\) \? vorgaenge\[i\]\.karteOeffnen\?\(e\.ueberholt\) \?\? true : true\s+if e\.zurueck && \(hier \|\| \(e\.ueberholt && !insFeld\)\) \{[^]*?if hier && !insFeld \{ melden\([^\n]*\) \}\s+if hier && e\.ueberholt \{ Task \{ await laden\(\) \} \}[^\n]*\s+if hier && insFeld \{\s+rueckgabe = /);
+  // „Schon geantwortet“ klärt auch einen wiederholten Versuch, alles andere bleibt dann unklar
+  assert.match(app,/if e\.zurueck && !e\.ueberholt && \(erneut \|\| alt != \.sendet\) \{ e = SendeErgebnis\(zustand: \.unklar/);
+  // Steht im Verlauf eine andere Antwort, geht sie vor. Die eigene, gerade verschickte zeigt jede Karte wie angetippt.
+  assert.match(karte,/if vonHier, let a = sammler\.antworten\[nr\] \{ return a\.1\.lowercased\(\) \}/);
+  assert.match(karte,/var vonHier: Bool \{\s+guard let antwort else \{ return true \}\s+return antwort\.trimmingCharacters\([^\n]*\) == gesammelt\.trimmingCharacters\(/);
+  assert.match(karte,/var gesammelt: String \{\s+anzahl <= 1 \? sammler\.antworten\[nr\]\?\.1 \?\? "" : \(0\.\.<anzahl\)\.compactMap/);
 });
 
 test('Ändern geht nur, solange von mehreren Fragen noch nichts gesendet ist', () => {

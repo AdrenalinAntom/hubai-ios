@@ -869,6 +869,7 @@ struct SendeVorgang {
     let sprache: Bool
     var sekunden: Int? = nil             // Länge der Sprachnachricht
     var getippt: String? = nil           // was vor der Aufnahme im Feld stand; nil = darin war schon Gesprochenes
+    var karteOeffnen: ((Bool) -> Bool)? = nil // Antwort aus einer Frage-Karte: öffnet sie wieder, wenn hubai ausdrücklich ablehnt
 }
 
 struct HubaiTransport: SendeTransport {
@@ -901,13 +902,18 @@ struct ChatSchritt: Identifiable, Equatable {
     let text: String
     let jetzt: String
     let fehler: Bool
+    var wartet = false      // auf sein Ja: Es ist noch nichts geschehen
 
     static func liste(_ roh: Any?) -> [ChatSchritt] {
         (roh as? [[String: Any]] ?? []).enumerated().map { i, s in
             let z = s["zeit"] as? Double ?? 0
-            return ChatSchritt(id: "\(i)-\(Int(z))", zeit: z, text: s["text"] as? String ?? "", jetzt: s["jetzt"] as? String ?? "", fehler: s["fehler"] as? Bool ?? false)
+            return ChatSchritt(id: "\(i)-\(Int(z))", zeit: z, text: s["text"] as? String ?? "", jetzt: s["jetzt"] as? String ?? "", fehler: s["fehler"] as? Bool ?? false, wartet: s["wartet"] as? Bool ?? false)
         }
     }
+
+    /// Zeichen und Farbe, sobald der Schritt vorbei ist. Ein Haken heißt: Das ist wirklich geschehen.
+    var zeichen: String { fehler ? "xmark" : wartet ? "clock" : "checkmark" }
+    var farbe: Color { fehler ? .red : wartet ? .orange : .green }
 
     /// Passendes SF-Symbol zum Schritt
     var symbol: String {
@@ -925,13 +931,6 @@ struct ChatSchritt: Identifiable, Equatable {
     }
 }
 
-struct ChatFreigabe: Identifiable, Equatable {
-    let id: String
-    let aufgabe: String
-    let status: String
-    /// "entsperren" = Ja mit Face ID, "iphone" = von einem anderen Gerät gefragt, sonst leer
-    var braucht: String = ""
-}
 struct ChatStand: Equatable {
     let id: String
     let generation: Int
@@ -957,6 +956,9 @@ final class ChatModell: ObservableObject {
         didSet { antwortStand = UUID() }
     }
     @Published var freigaben: [ChatFreigabe] = []
+    @Published private(set) var freigabeFehler: [String: String] = [:]     // je Karte, warum das Ja oder Nein nicht ankam
+    @Published private(set) var freigabeUnterwegs: Set<String> = []
+    private var kartenSeit = Date.distantPast     // seit wann die Ja-Karten so dastehen
     @Published var laeuft = false
     @Published var schritte: [ChatSchritt] = []
     @Published var laufStart: Double?
@@ -1005,7 +1007,7 @@ final class ChatModell: ObservableObject {
         abfrage = Task { [weak self] in
             while !Task.isCancelled, let s = self {
                 await s.laden()
-                let pause: UInt64 = s.laeuft ? 700_000_000 : s.freigaben.contains(where: { $0.status == "wartet" }) ? 1_200_000_000 : 6_000_000_000
+                let pause: UInt64 = s.laeuft ? 700_000_000 : s.freigaben.contains(where: \.offen) ? 1_200_000_000 : 6_000_000_000
                 try? await Task.sleep(nanoseconds: pause)
             }
         }
@@ -1053,7 +1055,7 @@ final class ChatModell: ObservableObject {
         projekt = nil
         rueckgabe = nil
         frischVergessen()
-        id = neu; titel = t; nachrichten = []; freigaben = []; schritte = []; entwurf = ""; laeuft = false; fehler = nil; angeheftet = false
+        id = neu; titel = t; nachrichten = []; freigaben = []; freigabeFehler = [:]; schritte = []; entwurf = ""; laeuft = false; fehler = nil; angeheftet = false
         geladen = neu == "neu"
         sendetAktualisieren()
         blasenMischen()
@@ -1097,8 +1099,17 @@ final class ChatModell: ObservableObject {
             if neuesAussehen && gemischt != nachrichten { nachrichten = gemischt }
             else if gemischt != nachrichten { withAnimation(.easeOut(duration: 0.25)) { nachrichten = gemischt } }
             if e != entwurf { entwurf = e }
-            let f = (j["freigaben"] as? [[String: Any]] ?? []).map { ChatFreigabe(id: $0["id"] as? String ?? "", aufgabe: $0["aufgabe"] as? String ?? "", status: $0["status"] as? String ?? "", braucht: $0["braucht"] as? String ?? "") }
-            if f != freigaben { freigaben = f }
+            let f = (j["freigaben"] as? [[String: Any]] ?? []).map(ChatFreigabe.init)
+            if f != freigaben {
+                kartenSeit = Date()
+                // Dauerte es länger als eine Anfrage, etwa mit pushTAN, oder riss sie ab, kam das Ergebnis nicht als Antwort auf sein Ja
+                let laufend = Set(freigaben.filter { $0.status == "ja" || ($0.status == "wartet" && freigabeFehler[$0.id] != nil) }.map(\.id)).subtracting(freigabeUnterwegs)
+                if f.contains(where: { laufend.contains($0.id) && $0.status == "erledigt" && $0.gut }) {
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    melden("Erledigt")
+                }
+                freigaben = f
+            }
             let l = j["laeuft"] as? Bool ?? false
             if l != laeuft {
                 if laeuft && !l { UINotificationFeedbackGenerator().notificationOccurred(.success); entwurf = "" }
@@ -1180,7 +1191,7 @@ final class ChatModell: ObservableObject {
     }
 
     /// Legt die Sendung an und zeigt die Blase. nil = es wurde nichts angelegt (Eingabe bleibt im Feld).
-    func beginnen(_ text: String, anhaenge: [String] = [], sprache: Bool = false, gespraech: Bool = false) -> String? {
+    func beginnen(_ text: String, anhaenge: [String] = [], sprache: Bool = false, gespraech: Bool = false, gesehen: Double? = nil) -> String? {
         if schreibtMit { melden(Self.mitschriftHinweis); return nil }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : text
         guard !gesperrt, !t.isEmpty || !anhaenge.isEmpty, !sendet else { return nil }
@@ -1190,7 +1201,7 @@ final class ChatModell: ObservableObject {
             return nil
         }
         Vorleser.shared.stopp()
-        let a = SendeAuftrag(kennung: SendeKennung.neu(), ziel: id, text: t, anhaenge: anhaenge, sprache: sprache, gespraech: gespraech, ki: istNeu ? ki : nil)
+        let a = SendeAuftrag(kennung: SendeKennung.neu(), ziel: id, text: t, anhaenge: anhaenge, sprache: sprache, gespraech: gespraech, ki: istNeu ? ki : nil, gesehen: gesehen)
         vorgaenge.append(SendeVorgang(auftrag: a, chat: id, neuToken: neuToken, sprache: sprache))
         eigeneFrisch(a.kennung)
         blasenMischen()
@@ -1273,7 +1284,8 @@ final class ChatModell: ObservableObject {
         if erneut { e = await SendeAblauf.erneut(a, zustand: alt, api: transport) }
         else { e = await SendeAblauf.versuchen(a, api: transport) }
         // Ein früherer Versuch kann noch unterwegs sein: nur der erste Versuch darf den Inhalt ohne Serversperre zurückgeben.
-        if e.zurueck && (erneut || alt != .sendet) { e = SendeErgebnis(zustand: .unklar, meldung: e.meldung) }
+        // „Schon geantwortet“ gilt immer: Auch ein verspäteter erster Versuch würde ebenso abgelehnt.
+        if e.zurueck && !e.ueberholt && (erneut || alt != .sendet) { e = SendeErgebnis(zustand: .unklar, meldung: e.meldung) }
         return await anwenden(kennung, e)
     }
 
@@ -1303,11 +1315,19 @@ final class ChatModell: ObservableObject {
             return true
         }
         guard let i = fundstelle else { return true } // Der Verlauf zeigt die Nachricht schon: angekommen
-        if e.zurueck && sichtbar(vorgaenge[i]) {
+        let hier = sichtbar(vorgaenge[i])
+        // Entweder Karte oder Feld, sonst ginge dieselbe Antwort leicht zweimal hinaus.
+        // Selbst Geschriebenes kommt ins Feld, wenn die Karte wegen einer anderen Antwort zu bleibt.
+        // Ist gerade ein anderer Chat offen, bleibt dafür die Blase stehen.
+        let insFeld = e.zurueck && (hier || e.ueberholt) ? vorgaenge[i].karteOeffnen?(e.ueberholt) ?? true : true
+        if e.zurueck && (hier || (e.ueberholt && !insFeld)) {
             // Der Server sagt ausdrücklich „nichts gesendet“: Inhalt zurück ins Feld, Grund zeigen.
-            let a = vorgaenge[i].auftrag
-            vorgaenge.remove(at: i)
-            rueckgabe = SendeRueckgabe(text: a.text, anhaenge: a.anhaenge, grund: e.meldung, sprache: a.sprache)
+            let a = vorgaenge.remove(at: i).auftrag
+            if hier && !insFeld { melden(e.meldung ?? "Nicht gesendet. Bitte noch einmal antworten.") }
+            if hier && e.ueberholt { Task { await laden() } } // zeigt, welche Antwort gilt
+            if hier && insFeld {
+                rueckgabe = SendeRueckgabe(text: a.text, anhaenge: a.anhaenge, grund: e.meldung, sprache: a.sprache)
+            }
         } else {
             vorgaenge[i].laeuft = false
             vorgaenge[i].zustand = e.zustand
@@ -1386,11 +1406,14 @@ final class ChatModell: ObservableObject {
     }
 
     /// Antwort aus einer Frage-Karte. false: Es wurde nichts angelegt, die Karte bleibt offen.
-    func antworten(_ text: String) -> Bool {
-        guard let k = beginnen(text) else {
+    func antworten(_ text: String, abgelehnt: @escaping (Bool) -> Bool) -> Bool {
+        // Solange eine eigene Nachricht noch nicht im Verlauf steht, kennt das iPhone deren Zeit nicht
+        let gesehen = vorgaenge.contains { sichtbar($0) } ? nil : nachrichten.compactMap(\.zeit).max()
+        guard let k = beginnen(text, gesehen: gesehen) else {
             if sendet && !schreibtMit { melden("Eine Nachricht geht gerade hinaus. Tippe danach noch einmal.") }
             return false
         }
+        if let i = index(k) { vorgaenge[i].karteOeffnen = abgelehnt }
         Task { _ = await ausfuehren(k) }
         return true
     }
@@ -1533,32 +1556,58 @@ final class ChatModell: ObservableObject {
     }
 
     func freigabe(_ f: ChatFreigabe, ja: Bool) async {
-        guard !gesperrt else { return }
+        guard !gesperrt, !freigabeUnterwegs.contains(f.id) else { return }
+        // Gerade ist eine Karte dazugekommen oder verrutscht: Dieser Tipp galt vielleicht noch der anderen
+        if ja, (0..<0.6).contains(Date().timeIntervalSince(kartenSeit)) { return }
         let gen = generation
+        freigabeUnterwegs.insert(f.id)
+        defer { freigabeUnterwegs.remove(f.id) }
+        freigabeFehler[f.id] = nil
+        var grund: String?
         do {
+            var r: [String: Any]
             do {
-                _ = try await HubaiAPI.post("freigabe", ["id": f.id, "ja": ja])
+                r = try await HubaiAPI.post("freigabe", ["id": f.id, "ja": ja])
             } catch {
                 let e = error as NSError
                 guard gen == generation, ja, e.code == 403,
                       e.localizedDescription.contains("entsperren"),
-                      await HubaiAPI.entsperren(grund: "„\(f.aufgabe)“ bestätigen") else { throw error }
+                      await HubaiAPI.entsperren(grund: String(f.satz.prefix(200))) else { throw error }
                 guard gen == generation, freigaben.contains(where: { $0.id == f.id && $0.status == "wartet" }) else { return }
-                _ = try await HubaiAPI.post("freigabe", ["id": f.id, "ja": true])
+                r = try await HubaiAPI.post("freigabe", ["id": f.id, "ja": true])
             }
             guard gen == generation else { return }
-            UINotificationFeedbackGenerator().notificationOccurred(ja ? .success : .warning)
+            // Schon am anderen Gerät entschieden, oder die Antwort auf den ersten Tipp ging verloren: Dann gilt, was hubai sagt
+            let stand = r["status"] as? String ?? ""
+            let schon = stand == "abgelaufen" ? "Diese Anfrage war schon abgelaufen. Es ist nichts passiert."
+                : ja && stand == "nein" ? "Das hast du schon abgelehnt."
+                : !ja && ["ja", "erledigt", "fehler"].contains(stand) ? "Das hast du schon bestätigt." : nil
+            UINotificationFeedbackGenerator().notificationOccurred(stand == "fehler" ? .error : ja && schon == nil ? .success : .warning)
+            if let schon { melden(schon, 4) }
         } catch {
             guard gen == generation else { return }
-            fehler = error.localizedDescription
+            grund = error.localizedDescription
         }
         await laden()
+        // Das Nachladen räumt `fehler` auf. Was schiefging, steht darum an der Karte selbst.
+        guard gen == generation, let grund else { return }
+        let karte = freigaben.first(where: { $0.id == f.id })
+        switch karte?.status {
+        case "wartet": freigabeFehler[f.id] = grund
+        case "erledigt" where !ja: melden("Das hast du schon bestätigt.", 4)
+        case "erledigt" where karte?.gut == true:
+            // Nur die Antwort ging verloren. Die Karte ist damit weg, also sagt es ein Hinweis.
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            melden("Erledigt")
+        case nil: melden(grund, 4)
+        default: break   // die Karte zeigt jetzt selbst, was daraus wurde
+        }
     }
 
-    func melden(_ t: String) {
+    func melden(_ t: String, _ sekunden: Double = 1.8) {
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { hinweis = t }
         let jetzt = t
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in if self?.hinweis == jetzt { withAnimation(.easeOut(duration: 0.25)) { self?.hinweis = nil } } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + sekunden) { [weak self] in if self?.hinweis == jetzt { withAnimation(.easeOut(duration: 0.25)) { self?.hinweis = nil } } }
     }
 
     /// Ganzer Chat als Text (Teilen)
@@ -2183,7 +2232,7 @@ struct ChatAnsicht: View {
                 return
             }
             var z = z; if z["b"] as? String == "hubai" { z["id"] = mid }; seiteOeffnen(z) }
-        a.senden = { t in m.antworten(t) }
+        a.senden = { t, abgelehnt in m.antworten(t, abgelehnt: abgelehnt) }
         a.fragen = { p in
             if !anhaenge.contains(p) {
                 guard hatAnhangplatz() else { return }
@@ -2581,6 +2630,18 @@ struct ChatAnsicht: View {
         }
     }
 
+    private var offeneKarte: String? { m.freigaben.last(where: \.wartet)?.id }
+
+    /// Eine neue Ja-Karte zeigt zuerst ihren Anfang: Bei langen Angaben stünde sonst nur das „Ja“ auf dem Schirm.
+    private func zurKarte(_ id: String?, _ leser: ScrollViewProxy) {
+        guard let id, amEnde else { return }
+        // Noch geplante Sprünge ans Ende verwerfen
+        fokusFolge &+= 1
+        sprungFolge &+= 1
+        let stand = sprungFolge
+        DispatchQueue.main.async { if sprungFolge == stand { leser.scrollTo(id, anchor: .top) } }
+    }
+
     private var mitschriftText: String? { m.schreibtMit ? m.nachrichten.last?.text : nil }
 
     private func verlaufListe(_ leser: ScrollViewProxy) -> some View {
@@ -2604,7 +2665,7 @@ struct ChatAnsicht: View {
                         nachricht(n, i).id(n.id)
                     }
                     ForEach(live.filter { $0.nachricht == nil }) { p in liveStelle(p, live, leser) }
-                    ForEach(m.freigaben.filter { $0.status == "wartet" }) { f in freigabeKarte(f) }
+                    ForEach(m.freigaben.filter(\.zeigen)) { f in freigabeKarte(f).id(f.id) }
                     if m.laeuft || (m.sendet && !m.schreibtMit) { liveTeil.id("denkt").transition(umgebung.neu ? .identity : .opacity) }
                     if let f = m.fehler {
                         Label(f, systemImage: "wifi.exclamationmark").font(.footnote)
@@ -2672,6 +2733,8 @@ struct ChatAnsicht: View {
                 if VerlaufFolgen.folgt(neu: umgebung.neu, amEnde: amEnde) { withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) } }
             }
             .onChange(of: m.schirm) { _ in if amEnde { leser.scrollTo("ende", anchor: .bottom) } }
+            .onChange(of: offeneKarte) { id in zurKarte(id, leser) }
+            .onChange(of: m.freigabeFehler) { _ in if amEnde { leser.scrollTo("ende", anchor: .bottom) } }
             .onChange(of: m.schritte.count) { _ in if amEnde { withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) } } }
             .onChange(of: m.entwurf.count / 40) { _ in if amEnde { withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.2)) { leser.scrollTo("ende", anchor: .bottom) } } }
             .onChange(of: m.sendet) { an in if an { withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) } } }
@@ -3089,17 +3152,9 @@ struct ChatAnsicht: View {
     }
 
     private func freigabeKarte(_ f: ChatFreigabe) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("Hubai fragt: Darf ich „\(f.aufgabe)“ ausführen?", systemImage: "checkmark.shield").font(.subheadline.weight(.semibold)).foregroundColor(stil.text)
-            HStack {
-                Button("Nein") { Task { await m.freigabe(f, ja: false) } }.buttonStyle(.bordered)
-                Button(f.braucht == "entsperren" ? "Ja, mit Face ID" : "Ja") { Task { await m.freigabe(f, ja: true) } }.buttonStyle(.borderedProminent).tint(stil.sendefarbe)
-            }
+        FreigabeKarte(f: f, stil: stil, unterwegs: m.freigabeUnterwegs.contains(f.id), meldung: m.freigabeFehler[f.id]) { ja in
+            Task { await m.freigabe(f, ja: ja) }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(stil.fl))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
     }
 
     // MARK: Eingabe (H2/H5)
@@ -4395,7 +4450,7 @@ private struct SchrittVerlauf: View {
                 let jetzt = laufend && i == schritte.count - 1
                 HStack(alignment: .top, spacing: 10) {
                     ZStack {
-                        Circle().fill(jetzt ? akzent.opacity(0.18) : (s.fehler ? Color.red.opacity(0.15) : Color.green.opacity(0.15)))
+                        Circle().fill((jetzt ? akzent : s.farbe).opacity(jetzt ? 0.18 : 0.15))
                         if jetzt && ruhig {
                             Circle().fill(akzent).frame(width: 8, height: 8)
                         } else if jetzt {
@@ -4403,7 +4458,7 @@ private struct SchrittVerlauf: View {
                                 .animation(.easeInOut(duration: 0.8).repeatForever(), value: puls)
                                 .onAppear { puls = true }
                         } else {
-                            Image(systemName: s.fehler ? "xmark" : "checkmark").font(.system(size: 10, weight: .bold)).foregroundColor(s.fehler ? .red : .green)
+                            Image(systemName: s.zeichen).font(.system(size: 10, weight: .bold)).foregroundColor(s.farbe)
                         }
                     }
                     .frame(width: 22, height: 22)
@@ -4534,9 +4589,9 @@ struct LiveSchritte: View {
                 VStack(alignment: .leading, spacing: 5) {
                     ForEach(fertige.suffix(3)) { f in
                         HStack(spacing: 8) {
-                            Image(systemName: f.fehler ? "xmark" : "checkmark").font(.system(size: 9, weight: .bold)).foregroundColor(f.fehler ? .red : .green)
+                            Image(systemName: f.zeichen).font(.system(size: 9, weight: .bold)).foregroundColor(f.farbe)
                                 .frame(width: 26)
-                            Text(f.text.isEmpty ? f.jetzt : f.text).font(.footnote).foregroundColor(.secondary).lineLimit(1)
+                            Text(f.text.isEmpty ? f.jetzt : f.text).font(.footnote).foregroundColor(.secondary).lineLimit(f.wartet ? nil : 1)
                         }
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
@@ -4666,6 +4721,7 @@ struct FertigSchritte: View {
 // Der geschützte Bildschirm bleibt sichtbar. Die echte Taste pulsiert
 // auch dann an der richtigen Stelle, wenn die Leiste umsortiert wurde.
 final class KugelGespräch: UIHostingController<SprachModus> {
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .portrait }   // wie die Seite darunter
     init(leiste: HubaiLeiste, stil: ChatStil, schliessen: @escaping () -> Void) {
         let chat = ChatModell(id: "neu", titel: "Live-Gespräch")
         chat.neuesAussehen = true

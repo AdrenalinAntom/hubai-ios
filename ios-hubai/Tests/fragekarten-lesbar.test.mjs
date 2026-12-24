@@ -16,12 +16,12 @@ const mass = (text, re) => Number(text?.match(re)?.[1]);
 
 test('Eigene Antworten bleiben beim Sammeln sichtbar, die Vorschau bleibt schreibgeschützt', () => {
   const antwort = teil('private var eigeneAntwort:', '// MARK: Neues Aussehen');
-  assert.match(antwort, /guard !vorschau, eigenOpt != nil, let auswahl = sammler\.antworten\[nr\]\?\.1,[^]*else \{ return nil \}/);
+  assert.match(antwort, /guard !vorschau, vonHier, eigenOpt != nil, let auswahl = sammler\.antworten\[nr\]\?\.1,[^]*else \{ return nil \}/);
   assert.match(antwort, /let ganz = jaNein[^]*wahl\.contains[^]*ganz \? option :[^]*return angeboten \? nil : auswahl[^]*Text\(verbatim: text\)/);
   assert.doesNotMatch(antwort, /waehlen\(|\.senden\(|\.prefix\(/);
   assert.match(frage, /if anzahl > 1, antwort == nil, let auswahl = eigeneAntwort \{ deineAntwort\(auswahl\) \}/);
   assert.match(eigen, /let eigene = eigeneAntwort[^]*if let eigene \{ deineAntwort\(eigene\) \}/);
-  assert.match(swift, /anzahl > 1 && \(!fertig \|\| aenderbar \|\| \(art != "zahlung" && \(antwort == nil \|\| stil\.neu\)\)\)/);
+  assert.match(swift, /anzahl > 1 && \(!fertig \|\| stil\.neu \|\| \(art != "zahlung" && antwort == nil\)\)/);
 });
 
 test('Beide Layouts behalten Erklärungen mit weiteren Gedankenstrichen bei', () => {

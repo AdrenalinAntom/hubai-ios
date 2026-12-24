@@ -33,6 +33,9 @@ enum Verbindung {
         }
     }
 
+    /// Sicher kein Schlüssel da. Vor dem ersten Entsperren nach einem Neustart ist er nur nicht lesbar, dann false.
+    static var ohneSchluessel: Bool { SecItemCopyMatching(abfrage as CFDictionary, nil) == errSecItemNotFound }
+
     /// Ersatzweg: true, wenn die öffentliche Adresse gerade nicht ging (bis zum nächsten „Nochmal versuchen“ oder Neustart)
     static var ueberTailscale = false
     static var basis: URL { (schluessel != nil && !ueberTailscale) ? oeffentlich : tailnet }
@@ -87,7 +90,8 @@ enum Verbindung {
     }
 
     /// Einmal von selbst koppeln, solange Tailscale noch geht: Code über Tailscale holen, damit bei der öffentlichen Adresse koppeln.
-    static func automatischKoppeln(name: String) async -> Bool {
+    /// codeDa läuft, bevor der Code eingelöst wird: Ab da kann hubai das Gerät eingetragen haben, auch wenn die Antwort ausbleibt.
+    static func automatischKoppeln(name: String, codeDa: () -> Void = {}) async -> Bool {
         if schluessel != nil { return true }
         func post(_ url: URL, _ body: [String: Any], zentrale: Bool) async -> [String: Any]? {
             var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
@@ -100,8 +104,9 @@ enum Verbindung {
             return (try? JSONSerialization.jsonObject(with: antwort.0)) as? [String: Any]
         }
         guard let k = await post(tailnet.appendingPathComponent("z/geraet-koppeln"), [:], zentrale: true),
-              let code = k["code"] as? String,
-              let g = await post(oeffentlich.appendingPathComponent("z/koppeln"), ["code": code, "name": name, "art": "iPhone"], zentrale: false),
+              let code = k["code"] as? String else { return false }
+        codeDa()
+        guard let g = await post(oeffentlich.appendingPathComponent("z/koppeln"), ["code": code, "name": name, "art": "iPhone"], zentrale: false),
               let s = g["token"] as? String, !s.isEmpty else { return false }
         schluessel = s
         cookieSetzen()

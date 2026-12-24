@@ -1221,6 +1221,9 @@ struct SprachModus: View {
     // Live über hubai (Antonius 13.12.), sonst der bisherige Weg (Erkennen → Hubai-Chat → Vorlesen)
     @StateObject private var live = LiveSteuerung()
     @State private var mitLive = true
+    @State private var schirmGross = false
+    @State private var quer = false          // iPhone im Querformat: Da passt nur das Bild
+    @Environment(\.dynamicTypeSize) private var schrift
 
     private var zustand: KugelZustand { mitLive ? live.zustand : s.zustand }
     private var pegel: Double { mitLive ? live.pegel : s.pegel }
@@ -1258,6 +1261,23 @@ struct SprachModus: View {
             live.bereit && live.mikroLiefert && !live.stumm && live.meldung == nil
     }
 
+    /// Was Hubai gerade am PC oder Home-Server zeigt und tut (Entwurf G3)
+    private func schirmKarte(_ schirm: LiveSchirm, hoehe: CGFloat) -> some View {
+        // Der Chat dahinter kann hell sein, das Vollbild ist immer dunkel: Farben, die sich selbst anpassen
+        var farben = stil
+        farben.akzent = .accentColor
+        farben.fl = Color(uiColor: .secondarySystemBackground)
+        farben.rand = Color(uiColor: .separator)
+        farben.text = Color(uiColor: .label)
+        farben.leise = Color(uiColor: .secondaryLabel)
+        return GespraechsSchirm(schirm: schirm, stil: farben, schritte: schrift.isAccessibilitySize ? 0 : hoehe < 700 ? 1 : 3,
+                                gross: { schirmGross = true }, schliessen: { live.schirmZu() },
+                                sieht: { live.schirmDa(schirm.nr, $0) }, geraet: LiveGeraet.von(schirm.id))
+            .frame(maxWidth: 560)
+            .auftritt(ruhig: stil.wenigBewegung, anker: .top)
+            .id(schirm.nr)
+    }
+
     // Nur der Aufruf über die Startleiste lässt die bisherige Seite sichtbar.
     // Fehler und der alternative Sprachmodus behalten ihre vollständige Ansicht.
     private var gespraechskarte: some View {
@@ -1265,6 +1285,7 @@ struct SprachModus: View {
             ZStack(alignment: .bottom) {
                 Color.black.opacity(0.18).ignoresSafeArea()
                 VStack(spacing: 10) {
+                    if let schirm = live.schirm { schirmKarte(schirm, hoehe: platz.size.height).layoutPriority(0.5) }
                     if liveTextVorhanden {
                         LiveMitschrift(live: live, hoehe: platz.size.height, kompakt: true, neuesAussehen: m.neuesAussehen, wenigBewegung: stil.wenigBewegung)
                     }
@@ -1315,6 +1336,10 @@ struct SprachModus: View {
     private func vollbildInhalt(hoehe: CGFloat) -> some View {
         let zeigtLive = mitLive && live.meldung == nil
         let eng = zeigtLive && hoehe < 680
+        // Mit Live-Karte gehört der Platz dem Bild: Kugel und Mitschrift werden kleiner
+        let schirm = zeigtLive ? live.schirm : nil
+        let kugel: CGFloat = schirm != nil ? (eng ? 52 : 72) : eng ? 96 : 190
+        let luft: CGFloat = schirm != nil ? 12 : eng ? 22 : m.neuesAussehen ? 30 : 44
         return ZStack {
             RadialGradient(colors: m.neuesAussehen
                            ? [Color(red: 0.14, green: 0.20, blue: 0.35), Color(red: 0.055, green: 0.078, blue: 0.125)]
@@ -1329,27 +1354,30 @@ struct SprachModus: View {
                     Spacer()
                 }
                 .padding(.horizontal, 24).padding(.top, 14)
+                if let schirm {
+                    schirmKarte(schirm, hoehe: hoehe).padding(.horizontal, 16).padding(.top, 12).layoutPriority(1)
+                }
                 Spacer()
-                HubaiKugel(groesse: eng ? 96 : 190, zustand: zustand, pegel: pegel, ruhig: m.neuesAussehen, wenigBewegung: stil.wenigBewegung)
+                HubaiKugel(groesse: kugel, zustand: zustand, pegel: pegel, ruhig: m.neuesAussehen, wenigBewegung: stil.wenigBewegung)
                     .onTapGesture { if mitLive { live.kugelTippen() } else { s.kugelTippen() } }
                     .accessibilityLabel("Hubai-Kugel")
                     .accessibilityAddTraits(.isButton)
                     .background {
                         if m.neuesAussehen {
-                            Wellenringe(groesse: eng ? 96 : 190, zustand: zustand, pegel: lautstaerke, still: ruhe || phase != .active)
+                            Wellenringe(groesse: kugel, zustand: zustand, pegel: lautstaerke, still: ruhe || phase != .active)
                         }
                     }
                 if m.neuesAussehen {
                     Zustandstext(text: zustandText, ruhig: ruhe)
                         .font(.footnote.weight(.medium)).foregroundColor(.white.opacity(0.86))
-                        .padding(.horizontal, 16).padding(.top, eng ? 22 : 30)
+                        .padding(.horizontal, 16).padding(.top, luft)
                 } else {
                     Text(zustandText).font(.footnote.weight(.medium)).foregroundColor(.white.opacity(0.6))
                         .multilineTextAlignment(.center).padding(.horizontal, 16)
-                        .padding(.top, eng ? 22 : 44).animation(.easeOut, value: zustand)
+                        .padding(.top, luft).animation(.easeOut, value: zustand)
                 }
                 if zeigtLive {
-                    LiveMitschrift(live: live, hoehe: hoehe, kompakt: false, neuesAussehen: m.neuesAussehen, wenigBewegung: stil.wenigBewegung)
+                    LiveMitschrift(live: live, hoehe: schirm != nil ? hoehe * 0.6 : hoehe, kompakt: false, neuesAussehen: m.neuesAussehen, wenigBewegung: stil.wenigBewegung)
                         .padding(.horizontal, 24).padding(.vertical, 12)
                 } else {
                     weitereSprache
@@ -1360,7 +1388,7 @@ struct SprachModus: View {
                         .disabled(mitLive && !live.bereit)
                     knopf("xmark", hinter: Color(red: 1, green: 0.27, blue: 0.23), name: "Beenden") { beenden() }
                 }
-                .padding(.bottom, eng ? 16 : 40)
+                .padding(.bottom, eng || schirm != nil ? 16 : 40)
             }
         }
     }
@@ -1393,7 +1421,18 @@ struct SprachModus: View {
         ZStack {
             if ausKugel && mitLive && live.meldung == nil { gespraechskarte }
             else { vollbild }
+            if schirmGross || quer, mitLive, let schirm = live.schirm {
+                GespraechsSchirmGross(schirm: schirm, ruhig: stil.wenigBewegung, zurueck: quer ? nil : { schirmGross = false },
+                                      schliessen: { live.schirmZu() }, geraet: LiveGeraet.von(schirm.id))
+                    .id(schirm.nr)
+            }
         }
+        .background(GeometryReader { platz in
+            Color.clear
+                .onAppear { gedreht(platz.size) }
+                .onChange(of: platz.size) { neu in gedreht(neu) }
+        })
+        .onChange(of: live.schirm == nil) { zu in if zu { schirmGross = false; LiveGeraet.gespraechVorbei() } }
         .onChange(of: pulsAktiv) { aktiv in puls?(aktiv) }
         .onAppear {
             Weckwort.shared.pause()
@@ -1401,7 +1440,13 @@ struct SprachModus: View {
             mitLive = true
             live.start()
         }
-        .onDisappear { puls?(false); live.ende(); s.ende(); Weckwort.shared.weiter() }
+        .onDisappear { puls?(false); live.ende(); s.ende(); LiveGeraet.gespraechVorbei(); Weckwort.shared.weiter() }
+    }
+
+    /// Quer zeigt gleich „Groß“, zurückgedreht steht wieder das Gespräch da. Ein iPad hat auch quer Platz für beides.
+    private func gedreht(_ g: CGSize) {
+        quer = g.width > g.height && g.height < 500
+        if quer { schirmGross = false }
     }
 
     /// Nach einem Live-Gespräch steht die Mitschrift als Chat „Live-Gespräch …“ da: den zeigen

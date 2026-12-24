@@ -95,7 +95,10 @@ struct ChatAktionen {
     var teilen: (URL, String?) -> Void = { _, _ in }      // Datei laden und Teilen-Menü
     var gehe: ([String: Any]) -> Void = { _ in }          // Seite der App öffnen (Dateien, Vorgänge …)
     var web: (URL) -> Void = { _ in }                     // Webseite in der App öffnen
-    var senden: (String) -> Bool = { _ in false }         // Antwort auf eine Frage-Karte. false: nichts angelegt, die Karte bleibt offen
+    /// Antwort auf eine Frage-Karte. false: nichts angelegt, die Karte bleibt offen.
+    /// Das zweite Stück läuft, wenn hubai die Antwort später ausdrücklich ablehnt. true: auf einem anderen Gerät schon beantwortet.
+    /// Es sagt, ob der Text ins Eingabefeld soll, weil er sonst verloren wäre.
+    var senden: (String, @escaping (Bool) -> Bool) -> Bool = { _, _ in false }
     var fragen: (String) -> Void = { _ in }               // Datei an die nächste Nachricht hängen
     var vollbild: ([String], Int) -> Void = { _, _ in }   // Bilder im Vollbild
     var melden: (String) -> Void = { _ in }               // kurzer Hinweis oben („Gesichert“)
@@ -1664,8 +1667,17 @@ struct FrageKarte: View {
         if art == "zahlung" { let t = teile; return (t.count > 3 ? t[3] : "Soll ich das jetzt schicken?") + " (" + (t.count > 2 ? t[2] : "") + " an " + (t.count > 1 ? t[1] : "") + ")" }
         return teile.first ?? ""
     }
+    /// Was diese Karte oder ihre Gruppe verschickt: eine Antwort allein, mehrere als „Frage → Antwort“ je Zeile
+    private var gesammelt: String {
+        anzahl <= 1 ? sammler.antworten[nr]?.1 ?? "" : (0..<anzahl).compactMap { sammler.antworten[$0] }.map { "\($0.0) → \($0.1)" }.joined(separator: "\n")
+    }
+    /// Die Auswahl hier gilt, bis im Verlauf eine andere Antwort steht, etwa vom Laptop.
+    private var vonHier: Bool {
+        guard let antwort else { return true }
+        return antwort.trimmingCharacters(in: .whitespacesAndNewlines) == gesammelt.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
     private var gewaehlt: String? {
-        if let a = sammler.antworten[nr] { return a.1.lowercased() }
+        if vonHier, let a = sammler.antworten[nr] { return a.1.lowercased() }
         guard var a = antwort?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
         if anzahl > 1 {
             let z = a.components(separatedBy: "\n").first { $0.lowercased().hasPrefix(frageText.lowercased() + " →") }
@@ -1686,12 +1698,13 @@ struct FrageKarte: View {
                         .font(.caption).foregroundColor(stil.leise)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-            } else if anzahl > 1 && (!fertig || aenderbar || (art != "zahlung" && (antwort == nil || stil.neu))) {
+            } else if anzahl > 1 && (!fertig || stil.neu || (art != "zahlung" && antwort == nil)) {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text("Frage \(nr + 1) von \(anzahl)").font(.caption.weight(.semibold)).foregroundColor(stil.leise)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if aenderbar { aendernTaste }
                 }
+                .zIndex(1) // Die Tippfläche von „Ändern“ ragt ein Stück über den Fragetext
             }
             if art == "zahlung" { zahlung } else if stil.neu { neueFrage } else { frage }
         }
@@ -1708,9 +1721,15 @@ struct FrageKarte: View {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         sammler.antworten[nr] = (frageText, t)
         if anzahl <= 1 || sammler.antworten.count >= anzahl {
-            let text = anzahl <= 1 ? t : (0..<anzahl).compactMap { sammler.antworten[$0] }.map { "\($0.0) → \($0.1)" }.joined(separator: "\n")
+            let text = gesammelt
             // Ging nichts hinaus, etwa weil noch eine andere Nachricht offen ist, bleibt diese Karte offen
-            guard aktionen.senden(text) else { sammler.antworten[nr] = nil; return }
+            // Gilt schon eine andere Antwort, zeigt die Karte diese und keine Auswahl von hier
+            let selbst = anzahl <= 1 && eigeneAntwort != nil
+            let oeffnen = { [sammler, nr] (ueberholt: Bool) -> Bool in
+                if ueberholt { sammler.antworten = [:] } else { sammler.antworten[nr] = nil }
+                return ueberholt && selbst
+            }
+            guard aktionen.senden(text, oeffnen) else { _ = oeffnen(false); return }
         }
         if stil.neu && t != eigen { eigen = "" }   // angefangener Text gehört nicht zur gewählten Antwort
     }
@@ -1729,6 +1748,7 @@ struct FrageKarte: View {
         } label: {
             // Große Tippfläche, ohne dass die Zeile höher wird
             Text("Ändern").font(.caption.weight(.semibold)).foregroundColor(stil.akzent)
+                .lineLimit(1).fixedSize()
                 .padding(14).contentShape(Rectangle()).padding(-14)
         }
         .buttonStyle(DruckStil(ruhig: stil.wenigBewegung))
@@ -1761,7 +1781,7 @@ struct FrageKarte: View {
     }
     /// Selbst geschriebene Antwort dieser Karte, also keine der angebotenen
     private var eigeneAntwort: String? {
-        guard !vorschau, eigenOpt != nil, let auswahl = sammler.antworten[nr]?.1,
+        guard !vorschau, vonHier, eigenOpt != nil, let auswahl = sammler.antworten[nr]?.1,
               !auswahl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let ganz = jaNein
         let angeboten = wahl.contains(where: { option in

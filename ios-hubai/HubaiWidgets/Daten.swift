@@ -1,5 +1,6 @@
 // Daten für alle Widgets: ein Abruf POST /z/widget (homeserver/hausmeister/server.mjs widgetDaten), Schalten über /z/widget-tun.
-// Wie die App nur im Tailnet erreichbar; ohne bestätigten Zugang bleiben Inhalte verborgen.
+// Die Widgets sind ein eigenes Gerät „iPhone · Widgets“: einmal über Tailscale gekoppelt, danach geht es überall
+// (Antonius 24.12.2026). Ohne bestätigten Zugang bleiben Inhalte verborgen.
 import Foundation
 import SwiftUI
 import WidgetKit
@@ -206,13 +207,52 @@ enum Hubai {
     static var basis: URL { Verbindung.zentrale }
     private static let speicher = "hubai.widget.daten"
 
-    private static func anfrage(_ teil: String, _ body: [String: Any]) -> URLRequest {
-        var r = URLRequest(url: basis.appendingPathComponent(teil), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+    private static func anfrage(_ teil: String, _ body: [String: Any], zeit: TimeInterval = 15) -> URLRequest {
+        var r = URLRequest(url: basis.appendingPathComponent(teil), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: zeit)
         r.httpMethod = "POST"
         r.setValue("1", forHTTPHeaderField: "x-zentrale")
         r.setValue("application/json", forHTTPHeaderField: "content-type")
+        if let s = Verbindung.schluessel, !Verbindung.ueberTailscale { r.setValue("hubai_geraet=\(s)", forHTTPHeaderField: "Cookie") }
         r.httpBody = try? JSONSerialization.data(withJSONObject: body)
         return r
+    }
+
+    /// Nur lesen. Ein Ausfall unterwegs oder ein abgemeldetes Gerät ist ein Netzfehler, keine Sperre.
+    private static func holen(_ teil: String, zeit: TimeInterval = 15) async throws -> (daten: Data, ok: Bool) {
+        let (daten, antwort) = try await URLSession.shared.data(for: anfrage(teil, [:], zeit: zeit))
+        let code = (antwort as? HTTPURLResponse)?.statusCode ?? 0
+        if code >= 500 { throw URLError(.badServerResponse) }
+        if code == 401, await entkoppelt() { throw URLError(.userAuthenticationRequired) }
+        return (daten, code == 200)
+    }
+
+    /// Höchstens einmal am Tag: Meldet Antonius die Widgets ab oder lässt sich der Schlüssel nicht speichern, steht nicht
+    /// bei jedem Abruf ein neues Gerät in der Liste. Über Tailscale laden sie bis dahin weiter.
+    private static func koppeln() async {
+        guard Verbindung.ohneSchluessel else { return }
+        // Verwirft eine Aktion den laufenden Abruf, wartet der nächste auf dasselbe Koppeln
+        if let koppelLauf { return await koppelLauf.value }
+        if let d = UserDefaults.standard.object(forKey: koppelFach) as? Date, (0..<86400).contains(Date().timeIntervalSince(d)) { return }
+        let lauf = Task {
+            // Bleibt nur die Antwort aus, in einer Stunde noch einmal
+            let da = await Verbindung.automatischKoppeln(name: "iPhone · Widgets") { UserDefaults.standard.set(Date().addingTimeInterval(-82800), forKey: koppelFach) }
+            if da { UserDefaults.standard.set(Date(), forKey: koppelFach) }
+        }
+        koppelLauf = lauf
+        await lauf.value
+        koppelLauf = nil
+    }
+    private static let koppelFach = "hubai.widget.gekoppelt"
+    private static var koppelLauf: Task<Void, Never>?
+
+    /// Wie in App und Teilen: Erst die zweite klare Antwort zählt. Danach geht es wie beim ersten Mal über Tailscale los.
+    private static func entkoppelt() async -> Bool {
+        guard await Verbindung.abgemeldet() else { return false }
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        guard await Verbindung.abgemeldet(nachfrage: true) else { return false }
+        Verbindung.schluessel = nil
+        UserDefaults.standard.set(Date(), forKey: koppelFach)
+        return true
     }
 
     private static let zeit = speicher + ".zeit"
@@ -230,9 +270,22 @@ enum Hubai {
     }
 
     private static func zugelassen() async throws -> Bool {
-        let (daten, antwort) = try await URLSession.shared.data(for: anfrage("einstellungen", [:]))
-        guard (antwort as? HTTPURLResponse)?.statusCode == 200 else { return false }
+        // Hängt die öffentliche Adresse nur, bleibt so noch Zeit für den Weg über Tailscale
+        let (daten, ok) = try await holen("einstellungen", zeit: Verbindung.schluessel != nil && !Verbindung.ueberTailscale ? 6 : 15)
+        guard ok else { return false }
         return try JSONDecoder().decode(WidgetSchutz.Einstellungen.self, from: daten).erlaubt
+    }
+
+    /// Vor einer Aktion: Geht der eine Weg gerade nicht, einmal auf dem anderen fragen. Die Aktion selbst geht nie zweimal hinaus.
+    /// Antwort ist der Weg (true = Tailscale), nil heißt gesperrt. Ein Abruf nebenher stellt den gemeinsamen Schalter um.
+    private static func freigabe() async throws -> Bool? {
+        var weg = Verbindung.ueberTailscale
+        do { return try await zugelassen() ? weg : nil } catch {
+            guard Verbindung.schluessel != nil || (error as? URLError)?.code == .userAuthenticationRequired else { throw error }
+            weg.toggle()
+            Verbindung.ueberTailscale = weg
+            return try await zugelassen() ? weg : nil
+        }
     }
 
     // Gleichzeitige Widgets teilen genau eine Anfrage und damit dasselbe Ergebnis.
@@ -242,34 +295,47 @@ enum Hubai {
     }
 
     private static func abrufen(_ stand: UUID) async -> WDaten {
+        let beginn = Date()
+        Verbindung.ueberTailscale = false
+        await koppeln()
         do {
-            guard try await zugelassen(), stand == abruf.stand else {
-                if stand == abruf.stand { verwerfen() }
-                return WDaten(gesperrt: true)
-            }
-            let (data, antwort) = try await URLSession.shared.data(for: anfrage("widget", [:]))
-            guard stand == abruf.stand else { return WDaten(gesperrt: true) }
-            guard (antwort as? HTTPURLResponse)?.statusCode == 200,
-                  let w = try? JSONDecoder().decode(WDaten.self, from: data),
-                  w.heute?.isEmpty == false, w.gesperrt != true, w.alt != true,
-                  let datum = w.stand, WidgetSchutz.gueltig(datum) else {
-                verwerfen()
-                return WDaten(gesperrt: true)
-            }
-            // Auch während des Datenabrufs kann die App-Sperre eingeschaltet werden.
-            guard try await zugelassen(), stand == abruf.stand, WidgetSchutz.gueltig(datum) else {
-                if stand == abruf.stand { verwerfen() }
-                return WDaten(gesperrt: true)
-            }
-            UserDefaults.standard.set(false, forKey: offline)
-            UserDefaults.standard.removeObject(forKey: speicher)
-            UserDefaults.standard.set(datum, forKey: zeit)
-            return w
+            return try await einAbruf(stand)
         } catch {
             guard stand == abruf.stand else { return WDaten(gesperrt: true) }
+            // Geht die öffentliche Adresse gerade nicht, einmal wie früher über Tailscale. iOS lässt Widgets nur kurz laufen.
+            let oeffentlich = Verbindung.schluessel != nil || (error as? URLError)?.code == .userAuthenticationRequired
+            if oeffentlich, Date().timeIntervalSince(beginn) < 8 {
+                Verbindung.ueberTailscale = true
+                if let w = try? await einAbruf(stand) { return w }
+                guard stand == abruf.stand else { return WDaten(gesperrt: true) }
+            }
             cacheEntfernen()
             return WDaten(alt: true)
         }
+    }
+
+    private static func einAbruf(_ stand: UUID) async throws -> WDaten {
+        guard try await zugelassen(), stand == abruf.stand else {
+            if stand == abruf.stand { verwerfen() }
+            return WDaten(gesperrt: true)
+        }
+        let (data, ok) = try await holen("widget")
+        guard stand == abruf.stand else { return WDaten(gesperrt: true) }
+        guard ok, let w = try? JSONDecoder().decode(WDaten.self, from: data),
+              w.heute?.isEmpty == false, w.gesperrt != true, w.alt != true,
+              let datum = w.stand, WidgetSchutz.gueltig(datum) else {
+            verwerfen()
+            return WDaten(gesperrt: true)
+        }
+        // Auch während des Datenabrufs kann die App-Sperre eingeschaltet werden.
+        guard try await zugelassen(), stand == abruf.stand, WidgetSchutz.gueltig(datum) else {
+            if stand == abruf.stand { verwerfen() }
+            return WDaten(gesperrt: true)
+        }
+        UserDefaults.standard.set(false, forKey: offline)
+        UserDefaults.standard.removeObject(forKey: speicher)
+        UserDefaults.standard.set(datum, forKey: zeit)
+        return w
     }
 
     static func tun(_ body: [String: Any]) async throws {
@@ -316,9 +382,10 @@ enum Hubai {
         }
         try await abruf.aktion({
             let vorher = abruf.stand
-            guard try await zugelassen(), vorher == abruf.stand, WidgetSchutz.gueltig(datum) else {
+            guard let weg = try await freigabe(), vorher == abruf.stand, WidgetSchutz.gueltig(datum) else {
                 throw URLError(.resourceUnavailable)
             }
+            Verbindung.ueberTailscale = weg
             try await ausfuehren()
         }, verwerfen: cacheEntfernen)
     }

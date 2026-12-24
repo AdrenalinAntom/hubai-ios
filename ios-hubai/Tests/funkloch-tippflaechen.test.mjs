@@ -67,6 +67,9 @@ test('Teilen: im Funkloch von selbst weiter, abgemeldet sagt klar, was hilft', (
   assert.match(t, /if let koppeln \{ _ = await koppeln\.value; return \}\s+let lauf = Task \{ await Verbindung\.automatischKoppeln/);
   assert.match(t, /if let nachfrage \{\s+await nachfrage\.value\s+\} else if Verbindung\.schluessel == schluessel \{/);
   assert.equal(t.match(/await abgemeldet\(error, mit: schluessel\)/g).length, 2);
+  // Ohne Schlüssel sieht das Senden erst nach, ob hubai da ist. Nur dann heißt ein Netzfehler sicher: nichts gesendet
+  assert.match(t, /var erreicht = schluessel != nil\s+do \{[^{}]*if !erreicht \{ _ = try await anfrage\("einstellungen"\); erreicht = true \}/);
+  assert.match(t, /var ohne = !erreicht && error is URLError\s/);
   assert.match(t, /!neu\.contains\(where: \{ \$0\.id == ziel \}\) \{ neu\.insert\(g, at: 1\) \}\s+ziele = neu/, 'die Auswahl bleibt');
   assert.equal(t.match(/Verbindung\.schluessel = /g).length, 1);
   // Ein Ladehinweis verdeckt nie einen Fehler beim Senden

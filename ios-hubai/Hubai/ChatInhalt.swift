@@ -23,6 +23,12 @@ struct ChatStil {
     let neu: Bool
     let eckig: Bool
     let faktor: CGFloat?
+    // Farben der Codex-Simulation (24.12.): eigene Blase, Kopf/Fuß wie Milchglas, Schein oben links
+    let blase: Color
+    let blasenText: Color
+    let blasenLeise: Color
+    let frost: Color
+    let schein: Color
 
     // Der Web-Akzent ist für Text auf der Oberfläche optimiert. Eigene
     // Nachrichten und Sendetasten tragen dagegen immer weiße Schrift.
@@ -50,10 +56,14 @@ struct ChatStil {
         let neu = (d["neu"] as? NSNumber).map { CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue } ?? false
         let groesse = neu ? d["chat_groesse"] as? String : nil
         let blau = d["chat_blau"] as? Bool == true
-        let senden = blau ? UIColor(hubaiHex: hell ? "#425DBD" : "#455FC4") ?? akzent : akzent
+        let senden = blau ? UIColor(hubaiHex: hell ? "#2261DE" : "#2866EE") ?? akzent : akzent
+        let sendefarbe = neu ? mitWeisserSchrift(senden) : Color(uiColor: akzent)
+        // Blaue Gestaltung: ruhige Blase der Simulation. Andere Akzente behalten die gefüllte Blase mit weißer Schrift.
+        let sanft = neu && blau
+        func fest(_ h: String, _ d: String) -> Color { Color(uiColor: UIColor(hubaiHex: hell ? h : d) ?? akzent) }
         return ChatStil(
             akzent: Color(uiColor: akzent),
-            sendefarbe: neu ? mitWeisserSchrift(senden) : Color(uiColor: akzent),
+            sendefarbe: sendefarbe,
             wenigBewegung: neu && d["chat_ruhig"] as? Bool == true,
             bg: Color(uiColor: hintergrund),
             fl: f("fl", hell ? .white : UIColor(hubaiHex: "#161A22")!),
@@ -64,7 +74,12 @@ struct ChatStil {
             hell: hell,
             neu: neu,
             eckig: neu && d["chat_stil"] as? String == "eckig",
-            faktor: groesse == "klein" ? 0.9 : groesse == "gross" ? 1.17 : nil)
+            faktor: groesse == "klein" ? 0.9 : groesse == "gross" ? 1.17 : nil,
+            blase: sanft ? fest("#D9E8FF", "#203E6B") : sendefarbe,
+            blasenText: sanft ? fest("#131829", "#F7F8FF") : .white,
+            blasenLeise: sanft ? fest("#4B5870", "#C3D3EE") : .white,
+            frost: sanft ? fest("#FAFBFF", "#191B25").opacity(0.95) : Color(uiColor: hintergrund).opacity(0.92),
+            schein: sanft ? fest("#D7E5FF", "#29324D") : Color(uiColor: akzent).opacity(hell ? 0.14 : 0.18))
     }
 }
 
@@ -471,7 +486,8 @@ private struct ChatBildInhalt: View {
                 }
             } else {
                 ZStack {
-                    Rectangle().fill(Color(uiColor: .tertiarySystemFill))
+                    // Die kompakte Kachel hat schon ihre eigene Fläche.
+                    Rectangle().fill(kompakteVorschau ? Color.clear : Color(uiColor: .tertiarySystemFill))
                     if fehler {
                         Image(systemName: "exclamationmark.triangle")
                             .font(.title2).foregroundColor(.secondary)
@@ -491,6 +507,62 @@ private struct ChatBildInhalt: View {
                 if let b { withAnimation(.easeOut(duration: 0.2)) { bild = b } }
                 else { fehler = true }
             }
+        }
+    }
+}
+
+// MARK: - Bewegung der Karten (nur neues Aussehen)
+
+extension View {
+    /// Tippbare Karten geben beim Drücken weich nach. Die alte Ansicht behält ihren bisherigen Knopf.
+    @ViewBuilder fileprivate func weicherDruck(_ stil: ChatStil) -> some View {
+        if stil.neu {
+            buttonStyle(DruckStil(ruhig: stil.wenigBewegung, skala: 0.97))
+        } else {
+            buttonStyle(.plain)
+        }
+    }
+}
+
+/// Einmal weich einblenden, Platz und Lage bleiben gleich. `aktiv: false` steht sofort da, etwa bei Bildern aus dem Zwischenspeicher.
+private struct Einblenden: ViewModifier {
+    let aktiv: Bool
+    let ruhig: Bool
+    @Environment(\.accessibilityReduceMotion) private var systemRuhe
+    @State private var da = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(aktiv && !ruhig && !systemRuhe && !da ? 0 : 1)
+            .onAppear { withAnimation(Bewegung.blende) { da = true } }
+    }
+}
+
+/// Bilder geben wie DruckStil nach und behalten dabei ihr eigenes VoiceOver-Element.
+/// Die Taste darüber ist unsichtbar. Ein Kontextmenü gehört außen darum.
+private struct BildDruck: ViewModifier {
+    let ruhig: Bool
+    let tippen: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var systemRuhe
+    @State private var gedrueckt = false
+    private var still: Bool { ruhig || systemRuhe }
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(gedrueckt && !still ? 0.95 : 1)
+            .opacity(gedrueckt ? 0.75 : 1)
+            .animation(still ? nil : .spring(response: 0.25, dampingFraction: 0.7), value: gedrueckt)
+            .overlay {
+                Button(action: tippen) { Color.clear.contentShape(Rectangle()) }
+                    .buttonStyle(Melder(gedrueckt: $gedrueckt))
+                    .accessibilityHidden(true)
+            }
+    }
+
+    private struct Melder: ButtonStyle {
+        @Binding var gedrueckt: Bool
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.onChange(of: configuration.isPressed) { gedrueckt = $0 }
         }
     }
 }
@@ -965,16 +1037,16 @@ struct BilderAnsicht: View {
                 HubaiBild(pfad: p, kompakteVorschau: true)
                     .id(p)
                     .frame(width: seite, height: seite)
-                    .contentShape(Rectangle())
-                    .onTapGesture { UIImpactFeedbackGenerator(style: .light).impactOccurred(); aktionen.vollbild(pfade, i) }
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(stil.fl2))
                     .accessibilityLabel("Bild \(i + 1) von \(pfade.count)")
                     .accessibilityHint("Öffnet das Bild im Vollbild")
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAction { aktionen.vollbild(pfade, i) }
+                    .contentShape(Rectangle())
+                    .modifier(BildDruck(ruhig: stil.wenigBewegung, tippen: { UIImpactFeedbackGenerator(style: .light).impactOccurred(); aktionen.vollbild(pfade, i) }))
                     .contextMenu { BildMenue(pfad: p, aktionen: aktionen) } preview: {
                         HubaiBild(pfad: p).frame(width: UIScreen.main.bounds.width - 32)
                     }
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(stil.fl2))
             }
         }
         .frame(width: CGFloat(spalten) * seite + CGFloat(spalten - 1) * 8)
@@ -1167,7 +1239,7 @@ struct DateiKarte: View {
             .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(stil.fl))
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
         }
-        .buttonStyle(.plain)
+        .weicherDruck(stil)
         .contextMenu {
             if stil.neu {
                 Button {
@@ -1211,6 +1283,9 @@ final class LinkVorschau {
 
     private let fertig = NSCache<NSURL, Eintrag>()
     private let pause = NSCache<NSURL, NSDate>()
+
+    /// Schon geholte Vorschau, ohne Warten und ohne Abruf
+    func sofort(_ u: URL) -> Eintrag? { fertig.object(forKey: u as NSURL) }
 
     private init() {
         fertig.countLimit = 64
@@ -1273,16 +1348,20 @@ struct LinkKarte: View {
         // Eine Live-URL kann beim nächsten Textstück noch wachsen. Ein Block kann
         // seine Position behalten, obwohl sich sein Link bereits geändert hat.
         let ziel: URL? = live ? nil : url
-        let meta = vorschau?.url == ziel ? vorschau : nil
+        let geladen = vorschau?.url == ziel ? vorschau : nil
+        let meta = geladen ?? (stil.neu ? ziel.flatMap { LinkVorschau.shared.sofort($0) } : nil)
+        let einblenden = Einblenden(aktiv: stil.neu && geladen != nil, ruhig: stil.wenigBewegung)
         let host = url.host?.replacingOccurrences(of: "www.", with: "") ?? url.absoluteString
         Button { aktionen.web(url) } label: {
             VStack(alignment: .leading, spacing: 0) {
                 if let b = meta?.bild, b.size.width > 200 {
                     Image(uiImage: b).resizable().scaledToFit().frame(maxHeight: 130).frame(maxWidth: .infinity)
+                        .modifier(einblenden)
                 }
                 HStack(spacing: 10) {
                     if let b = meta?.bild, b.size.width <= 200 {
                         Image(uiImage: b).resizable().scaledToFit().frame(width: 28, height: 28).clipShape(RoundedRectangle(cornerRadius: 6))
+                            .modifier(einblenden)
                     } else if meta?.bild == nil {
                         Image(systemName: "globe").font(.title3).foregroundColor(stil.akzent).frame(width: 28, height: 28)
                     }
@@ -1298,7 +1377,7 @@ struct LinkKarte: View {
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
         }
-        .buttonStyle(.plain)
+        .weicherDruck(stil)
         .contextMenu {
             Button { aktionen.web(url) } label: { Label("Öffnen", systemImage: "safari") }
             Button { UIPasteboard.general.url = url; aktionen.melden("Link kopiert") } label: { Label("Link kopieren", systemImage: "link") }
@@ -1358,13 +1437,21 @@ struct KartenAnsicht: View {
             .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(stil.fl))
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
         }
-        .buttonStyle(.plain)
+        .weicherDruck(stil)
     }
 }
 
 struct BalkenAnsicht: View {
     let wert: String
     let stil: ChatStil
+    /// Schon gezeigte Balken stehen beim Zurückscrollen und nach dem Schreiben sofort in voller Länge da.
+    private static var gezeigt: Set<String> = []
+    @Environment(\.accessibilityReduceMotion) private var systemRuhe
+    @State private var gewachsen = false
+    /// Ohne Überschwingen, denn der längste Balken darf nicht in die Zahl ragen
+    private static func wachsen(_ nr: Int) -> Animation {
+        Animation.spring(response: 0.35, dampingFraction: 1).delay(Double(min(nr, 7)) * 0.03)
+    }
     static let farben: [Color] = [Color(red: 0.48, green: 0.67, blue: 1), Color(red: 0.24, green: 0.84, blue: 0.55), Color(red: 0.96, green: 0.65, blue: 0.14), Color(red: 0.72, green: 0.58, blue: 1), Color(red: 1, green: 0.42, blue: 0.42), Color(red: 0.35, green: 0.82, blue: 0.9)]
 
     var body: some View {
@@ -1377,13 +1464,15 @@ struct BalkenAnsicht: View {
             return (String(p[..<i]).trimmingCharacters(in: .whitespaces), t, w)
         }
         let maxW = max(l.map { abs($0.2) }.max() ?? 1, 0.0001)
+        let voll = gewachsen || !stil.neu || stil.wenigBewegung || systemRuhe || Self.gezeigt.contains(wert)
         VStack(alignment: .leading, spacing: 8) {
             if !titel.isEmpty { Text(titel).font(.caption.weight(.semibold)).foregroundColor(stil.leise) }
             ForEach(Array(l.prefix(20).enumerated()), id: \.offset) { i, x in
                 HStack(spacing: 8) {
                     Text(x.0).font(.footnote).foregroundColor(stil.text).frame(width: 84, alignment: .leading).lineLimit(1)
                     GeometryReader { g in
-                        Capsule().fill(Self.farben[i % Self.farben.count]).frame(width: max(6, g.size.width * CGFloat(abs(x.2) / maxW)), height: 10).frame(maxHeight: .infinity, alignment: .center)
+                        Capsule().fill(Self.farben[i % Self.farben.count]).frame(width: voll ? max(6, g.size.width * CGFloat(abs(x.2) / maxW)) : 6, height: 10).frame(maxHeight: .infinity, alignment: .center)
+                            .animation(Self.wachsen(i), value: voll)
                     }
                     .frame(height: 14)
                     Text(x.1).font(.footnote.monospacedDigit()).foregroundColor(stil.text).frame(minWidth: 56, alignment: .trailing)
@@ -1393,6 +1482,7 @@ struct BalkenAnsicht: View {
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(stil.fl))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
+        .onAppear { gewachsen = true; Self.gezeigt.insert(wert) }
     }
 }
 
@@ -1435,7 +1525,7 @@ struct QuellenChips: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(minHeight: 44).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .weicherDruck(stil)
                 .sheet(isPresented: $zeigtAlle) {
                     NavigationStack {
                         List(urls.indices, id: \.self) { i in
@@ -1474,7 +1564,7 @@ struct QuellenChips: View {
             .frame(minWidth: 44, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .weicherDruck(stil)
         .accessibilityLabel(Text("Quelle \(nr), \(host)"))
         .accessibilityHint("Öffnet die Webseite")
     }
@@ -1538,6 +1628,7 @@ struct FrageKarte: View {
     private let vorschau: Bool
     @State private var eigen = ""
     @State private var eigenAuf = false
+    private var schrift = ChatSchrift()
     @ObservedObject private var sammler: FragenSammler
 
     init(art: String, wert: String, nr: Int, anzahl: Int, antwort: String?, stil: ChatStil, aktionen: ChatAktionen, gruppe: FragenGruppe?) {
@@ -1563,22 +1654,25 @@ struct FrageKarte: View {
     private var fertig: Bool { antwort != nil || sammler.antworten[nr] != nil }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        // Im neuen Aussehen sitzt die Frage schon in Hubais Blase. Nur die Zahlung behält ihren eigenen Kasten.
+        let kasten = !stil.neu || art == "zahlung"
+        VStack(alignment: .leading, spacing: kasten ? 12 : 8) {
+            if !kasten && nr > 0 { trennlinie }
             if vorschau {
                 if nr == 0 {
                     Text("Antworten, sobald Hubai fertig ist")
                         .font(.caption).foregroundColor(stil.leise)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-            } else if anzahl > 1 && (!fertig || (art != "zahlung" && antwort == nil)) {
+            } else if anzahl > 1 && (!fertig || (art != "zahlung" && (antwort == nil || stil.neu))) {
                 Text("Frage \(nr + 1) von \(anzahl)").font(.caption.weight(.semibold)).foregroundColor(stil.leise)
             }
-            if art == "zahlung" { zahlung } else { frage }
+            if art == "zahlung" { zahlung } else if stil.neu { neueFrage } else { frage }
         }
-        .padding(14)
+        .padding(kasten ? 14 : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(stil.fl))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(kasten ? stil.fl : Color.clear))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(kasten ? stil.rand : Color.clear, lineWidth: 0.5))
         .opacity(fertig && gewaehlt == nil ? 0.6 : 1)
         .disabled(vorschau)
     }
@@ -1586,6 +1680,7 @@ struct FrageKarte: View {
     private func waehlen(_ t: String) {
         guard !vorschau, !fertig else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        if stil.neu && t != eigen { eigen = "" }   // angefangener Text gehört nicht zur gewählten Antwort
         if anzahl <= 1 { sammler.antworten[nr] = (frageText, t); aktionen.senden(t); return }
         sammler.antworten[nr] = (frageText, t)
         if sammler.antworten.count >= anzahl {
@@ -1612,104 +1707,208 @@ struct FrageKarte: View {
 
     @Environment(\.self) private var umgebung
 
-    private func antwortZeile(_ t: String) -> some View {
-        let an = gewaehlt == t.lowercased()
-        return Button { waehlen(t) } label: {
-            HStack(spacing: 8) {
-                Text(t).font(.subheadline.weight(.semibold))
-                    .lineLimit(nil)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .multilineTextAlignment(.leading)
-                if an { Image(systemName: "checkmark").font(.footnote.bold()).fixedSize() }
-            }
-            .foregroundColor(stil.text)
-            .padding(.horizontal, umgebung.dynamicTypeSize.isAccessibilitySize ? 8 : 12)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(stil.fl2))
-            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(an ? stil.akzent : stil.rand, lineWidth: an ? 2 : 0.5))
-            .contentShape(Rectangle())
+    private var eigenOpt: String? { teile.dropFirst().first { $0.lowercased().hasPrefix("eigen:") } }
+    private var wahl: [String] { teile.dropFirst().filter { !$0.lowercased().hasPrefix("eigen:") } }
+    private var jaNein: Bool {
+        let wahl = self.wahl
+        return wahl.count == 2 && wahl[0].lowercased().hasPrefix("ja") && wahl[1].lowercased().hasPrefix("nein")
+    }
+    /// Selbst geschriebene Antwort dieser Karte, also keine der angebotenen
+    private var eigeneAntwort: String? {
+        guard !vorschau, eigenOpt != nil, let auswahl = sammler.antworten[nr]?.1,
+              !auswahl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let ganz = jaNein
+        let angeboten = wahl.contains(where: { option in
+            let titel = ganz ? option : (option.components(separatedBy: " – ").first ?? option)
+            return titel.lowercased() == auswahl.lowercased()
+        })
+        return angeboten ? nil : auswahl
+    }
+
+    private func deineAntwort(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Deine Antwort").font(.caption).foregroundColor(stil.leise)
+            Text(verbatim: text).font(.subheadline).foregroundColor(stil.text)
+                .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
         }
-        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: Neues Aussehen: wie in der Codex-Simulation ohne Kasten im Kasten, nur mit zarten Linien
+
+    private var still: Bool { stil.wenigBewegung || umgebung.accessibilityReduceMotion }
+
+    private var antwortSchrift: Font {
+        schrift.punkte(stil).map { Font.system(size: $0 * 0.9, weight: .semibold) } ?? .subheadline.weight(.semibold)
+    }
+
+    private var trennlinie: some View {
+        Rectangle().fill(stil.rand).frame(height: 0.5)
+    }
+
+    @ViewBuilder private var neueFrage: some View {
+        Text(ChatParser.inline(teile.first ?? "")).font(schrift.text(stil).weight(.semibold)).foregroundColor(stil.text)
+            .fixedSize(horizontal: false, vertical: true)
+        VStack(spacing: 0) {
+            if jaNein {
+                trennlinie
+                jaNeinTasten(ja: wahl[0], nein: wahl[1])
+            } else {
+                ForEach(wahl, id: \.self) { o in
+                    let tt = o.components(separatedBy: " – ")
+                    trennlinie
+                    antwortZeile(tt[0], dazu: tt.dropFirst().joined(separator: " – "))
+                }
+            }
+        }
+        // Der Platz des Feldes bleibt nach der Wahl stehen, damit die nächste Frage nicht unter dem Finger wegrutscht.
+        if let e = eigenOpt, !fertig || sammler.antworten[nr] != nil {
+            eigenesFeld(String(e.dropFirst(6)))
+        }
+    }
+
+    /// Gleich breit nebeneinander. Passt eine Antwort nicht in ihre Hälfte, stehen beide ungekürzt untereinander.
+    private func jaNeinTasten(ja: String, nein: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) {
+                halbeTaste(nein, neben: ja)
+                halbeTaste(ja, neben: nein)
+            }
+            .overlay { Rectangle().fill(stil.rand).frame(width: 0.5).allowsHitTesting(false) }
+            VStack(spacing: 0) {
+                antwortZeile(nein)
+                trennlinie
+                antwortZeile(ja)
+            }
+        }
+    }
+
+    private func halbeTaste(_ t: String, neben: String) -> some View {
+        antwortTaste(t, skala: 0.95) { an in
+            ZStack {
+                // Unsichtbar mitgemessen, damit beide Hälften denselben Platz verlangen
+                halberInhalt(neben, an: false).hidden()
+                halberInhalt(t, an: an)
+            }
+            .padding(.horizontal, 4)
+        }
+    }
+
+    private func halberInhalt(_ t: String, an: Bool) -> some View {
+        HStack(spacing: 6) {
+            haken(an)
+            Text(t).font(antwortSchrift).foregroundColor(stil.akzent)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+            haken(false) // Gegengewicht, damit die Schrift mittig steht
+        }
+    }
+
+    private func antwortZeile(_ t: String, dazu: String = "") -> some View {
+        antwortTaste(t, dazu: dazu, skala: 0.98) { an in
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(t).font(antwortSchrift).foregroundColor(stil.akzent)
+                    if !dazu.isEmpty {
+                        Text(verbatim: dazu).font(.footnote).foregroundColor(stil.leise)
+                    }
+                }
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                haken(an)
+            }
+        }
+    }
+
+    /// Nach der Wahl treten die übrigen Antworten zurück. Nur Deckkraft und Größe ändern sich, nie die Höhe.
+    private func antwortTaste<Inhalt: View>(_ t: String, dazu: String = "", skala: CGFloat, @ViewBuilder inhalt: (Bool) -> Inhalt) -> some View {
+        let an = gewaehlt == t.lowercased()
+        let ansicht = inhalt(an)
+        return Button { waehlen(t) } label: {
+            ansicht
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(DruckStil(ruhig: stil.wenigBewegung, skala: skala, blass: vorschau))
         .disabled(fertig)
-        .accessibilityLabel(Text(t))
+        .opacity(fertig && !an ? 0.5 : 1)
+        .animation(still ? nil : Bewegung.blende, value: fertig)
+        .accessibilityLabel(Text(dazu.isEmpty ? t : t + ", " + dazu))
         .accessibilityAddTraits(an ? .isSelected : [])
     }
 
+    /// Der Platz ist auch ohne Wahl vergeben, damit die Antwort danach nicht anders umbricht.
+    private func haken(_ an: Bool) -> some View {
+        Image(systemName: "checkmark").font(.footnote.weight(.bold)).foregroundColor(stil.akzent)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            .scaleEffect(an ? 1 : 0.4)
+            .opacity(an ? 1 : 0)
+            .animation(still ? nil : .spring(response: 0.35, dampingFraction: 0.55), value: an)
+            .accessibilityHidden(true)
+    }
+
+    private func eigenesFeld(_ hinweis: String) -> some View {
+        let eigene = eigeneAntwort
+        return ZStack(alignment: .topLeading) {
+            VStack(alignment: .trailing, spacing: 8) {
+                TextField(hinweis.isEmpty ? "Eigene Antwort" : hinweis, text: $eigen)
+                    .padding(.horizontal, 12).padding(.vertical, 9)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(stil.fl2))
+                    .submitLabel(.send)
+                    .onSubmit { if !eigen.isEmpty { waehlen(eigen) } }
+                Button { if !eigen.isEmpty { waehlen(eigen) } } label: {
+                    Text("OK").font(antwortSchrift).foregroundColor(stil.akzent)
+                        .padding(.horizontal, 12)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .background(Capsule().fill(stil.fl2))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(DruckStil(ruhig: stil.wenigBewegung, blass: vorschau))
+            }
+            .disabled(fertig)
+            .opacity(eigene != nil ? 0 : fertig ? 0.5 : 1)
+            .accessibilityHidden(fertig)
+            if let eigene { deineAntwort(eigene) }
+        }
+        .animation(still ? nil : Bewegung.blende, value: fertig)
+    }
+
+    // MARK: Bisherige Ansicht
+
     @ViewBuilder private var frage: some View {
         let t = teile
-        let opt = Array(t.dropFirst())
-        let eigenOpt = opt.first { $0.lowercased().hasPrefix("eigen:") }
-        let wahl = opt.filter { !$0.lowercased().hasPrefix("eigen:") }
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: wahl.contains { ChatParser.zahl($0) != nil && $0.contains("€") } ? "eurosign.circle.fill" : "questionmark.circle.fill").foregroundColor(stil.akzent)
             Text(ChatParser.inline(t.first ?? "")).font(.subheadline.weight(.semibold)).foregroundColor(stil.text).fixedSize(horizontal: false, vertical: true)
         }
-        let jaNein = wahl.count == 2 && wahl[0].lowercased().hasPrefix("ja") && wahl[1].lowercased().hasPrefix("nein")
-        if umgebung.antwortUmbruch && (jaNein || !wahl.contains(where: { $0.contains(" – ") })) {
-            VStack(spacing: 8) {
-                if jaNein {
-                    antwortZeile(wahl[1])
-                    antwortZeile(wahl[0])
-                } else {
-                    ForEach(wahl, id: \.self) { o in antwortZeile(o) }
-                }
-            }
-        } else if jaNein {
+        if jaNein {
             HStack(spacing: 8) { knopf(wahl[1], haupt: false); knopf(wahl[0], haupt: true) }
         } else if wahl.count > 4 || wahl.contains(where: { $0.contains(" – ") }) {
             VStack(spacing: 6) {
                 ForEach(wahl, id: \.self) { o in
                     let tt = o.components(separatedBy: " – ")
                     let an = gewaehlt == tt[0].lowercased()
-                    if umgebung.antwortUmbruch {
-                        Button { waehlen(tt[0]) } label: {
-                            HStack(spacing: 8) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(tt[0]).font(.subheadline.weight(.semibold)).foregroundColor(stil.text)
-                                    if tt.count > 2 {
-                                        Text(verbatim: tt.dropFirst().joined(separator: " – "))
-                                            .font(.footnote).foregroundColor(stil.leise)
-                                    } else if tt.count > 1 {
-                                        Text(tt[1]).font(.footnote).foregroundColor(stil.leise)
-                                    }
+                    Button { waehlen(tt[0]) } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(tt[0]).font(.subheadline.weight(.semibold)).foregroundColor(stil.text)
+                                if tt.count > 1 {
+                                    Text(verbatim: tt.dropFirst().joined(separator: " – "))
+                                        .font(.caption).foregroundColor(stil.leise)
                                 }
-                                .lineLimit(nil)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .multilineTextAlignment(.leading)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                Image(systemName: an ? "checkmark.circle.fill" : "chevron.right")
-                                    .foregroundColor(an ? stil.akzent : stil.leise)
-                                    .fixedSize()
-                                    .accessibilityHidden(true)
                             }
-                            .padding(.horizontal, 12).padding(.vertical, 10)
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(stil.fl2))
-                            .contentShape(Rectangle())
+                            Spacer()
+                            Image(systemName: an ? "checkmark.circle.fill" : "chevron.right").foregroundColor(an ? stil.akzent : stil.leise)
                         }
-                        .buttonStyle(.plain)
-                        .disabled(fertig)
-                        .accessibilityAddTraits(an ? .isSelected : [])
-                    } else {
-                        Button { waehlen(tt[0]) } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(tt[0]).font(.subheadline.weight(.semibold)).foregroundColor(stil.text)
-                                    if tt.count > 1 {
-                                        Text(verbatim: tt.dropFirst().joined(separator: " – "))
-                                            .font(.caption).foregroundColor(stil.leise)
-                                    }
-                                }
-                                Spacer()
-                                Image(systemName: an ? "checkmark.circle.fill" : "chevron.right").foregroundColor(an ? stil.akzent : stil.leise)
-                            }
-                            .padding(.horizontal, 12).padding(.vertical, 10)
-                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(stil.fl2))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(fertig)
+                        .padding(.horizontal, 12).padding(.vertical, 10)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(stil.fl2))
                     }
+                    .buttonStyle(.plain)
+                    .disabled(fertig)
                 }
             }
         } else {
@@ -1726,47 +1925,15 @@ struct FrageKarte: View {
                 }
             }
         }
-        if eigenOpt != nil, anzahl > 1, !vorschau, antwort == nil,
-           let auswahl = sammler.antworten[nr]?.1,
-           !auswahl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           !wahl.contains(where: { option in
-               let titel = jaNein ? option : (option.components(separatedBy: " – ").first ?? option)
-               return titel.lowercased() == auswahl.lowercased()
-           }) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Deine Antwort").font(.caption).foregroundColor(stil.leise)
-                Text(verbatim: auswahl).font(.subheadline).foregroundColor(stil.text)
-                    .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
-            }
-            .accessibilityElement(children: .combine)
-        }
+        if anzahl > 1, antwort == nil, let auswahl = eigeneAntwort { deineAntwort(auswahl) }
         if let e = eigenOpt, !fertig {
-            if umgebung.antwortUmbruch {
-                VStack(alignment: .trailing, spacing: 8) {
-                    TextField(String(e.dropFirst(6)).isEmpty ? "Eigene Antwort" : String(e.dropFirst(6)), text: $eigen)
-                        .padding(.horizontal, 12).padding(.vertical, 9)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(RoundedRectangle(cornerRadius: 12).fill(stil.fl2))
-                        .submitLabel(.send)
-                        .onSubmit { if !eigen.isEmpty { waehlen(eigen) } }
-                    Button { if !eigen.isEmpty { waehlen(eigen) } } label: {
-                        Text("OK").font(.subheadline.weight(.semibold)).foregroundColor(stil.akzent)
-                            .padding(.horizontal, 12)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .background(Capsule().fill(stil.fl2))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            } else {
-                HStack(spacing: 8) {
-                    TextField(String(e.dropFirst(6)).isEmpty ? "Eigene Antwort" : String(e.dropFirst(6)), text: $eigen)
-                        .padding(.horizontal, 12).padding(.vertical, 9)
-                        .background(RoundedRectangle(cornerRadius: 12).fill(stil.fl2))
-                        .submitLabel(.send)
-                        .onSubmit { if !eigen.isEmpty { waehlen(eigen) } }
-                    Button("OK") { if !eigen.isEmpty { waehlen(eigen) } }.font(.subheadline.weight(.semibold)).foregroundColor(stil.akzent)
-                }
+            HStack(spacing: 8) {
+                TextField(String(e.dropFirst(6)).isEmpty ? "Eigene Antwort" : String(e.dropFirst(6)), text: $eigen)
+                    .padding(.horizontal, 12).padding(.vertical, 9)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(stil.fl2))
+                    .submitLabel(.send)
+                    .onSubmit { if !eigen.isEmpty { waehlen(eigen) } }
+                Button("OK") { if !eigen.isEmpty { waehlen(eigen) } }.font(.subheadline.weight(.semibold)).foregroundColor(stil.akzent)
             }
         }
     }
@@ -1795,7 +1962,9 @@ struct BildVollbild: View {
     let auswahl: VollbildAuswahl
     let aktionen: ChatAktionen
     let schliessen: () -> Void
+    let stil: ChatStil?                           // nur im neuen Aussehen: Bedienung und Bilder blenden weich
     @Environment(\.dynamicTypeSize) private var schrift
+    @Environment(\.accessibilityReduceMotion) private var systemRuhe
     @State private var seite: Int
     @State private var versatz: CGFloat = 0
     @State private var gezoomt = false            // herangezoomt oder zwei Finger drauf: Ziehen verschiebt dann nur das Bild
@@ -1803,12 +1972,20 @@ struct BildVollbild: View {
     @State private var schliesst = false
     @State private var zoomZug: CGPoint?          // Zug, in dem gezoomt wurde: Er schließt auch nach dem Rauszoomen nichts mehr
 
-    init(auswahl: VollbildAuswahl, aktionen: ChatAktionen, schliessen: @escaping () -> Void) {
+    init(auswahl: VollbildAuswahl, aktionen: ChatAktionen, stil: ChatStil? = nil, schliessen: @escaping () -> Void) {
         self.auswahl = auswahl
         self.aktionen = aktionen
+        self.stil = stil
         self.schliessen = schliessen
         // Auswahl und Aktionen müssen schon vor dem ersten Zeichnen zusammenpassen.
         _seite = State(initialValue: auswahl.start)
+    }
+
+    private var neu: Bool { stil?.neu == true }
+    private var still: Bool { systemRuhe || stil?.wenigBewegung == true }
+    private var blende: Animation? {
+        if !neu { return Animation.easeOut(duration: 0.15) }
+        return still ? nil : Bewegung.blende
     }
 
     var body: some View {
@@ -1816,7 +1993,7 @@ struct BildVollbild: View {
             Color.black.opacity(1.0 - min(0.6, Double(abs(versatz)) / 500.0)).ignoresSafeArea()
             TabView(selection: $seite) {
                 ForEach(Array(auswahl.pfade.enumerated()), id: \.offset) { i, p in
-                    ZoomBild(url: HubaiAPI.dateiURL(p), aktiv: i == seite, zoom: { if i == seite && gezoomt != $0 { gezoomt = $0 } }).tag(i).ignoresSafeArea()
+                    ZoomBild(url: HubaiAPI.dateiURL(p), aktiv: i == seite, weich: neu && !still, zoom: { if i == seite && gezoomt != $0 { gezoomt = $0 } }).tag(i).ignoresSafeArea()
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
@@ -1838,7 +2015,7 @@ struct BildVollbild: View {
             .onChange(of: zieht) { if !$0 && !schliesst { zuruecksetzen() } }
             .onChange(of: seite) { _ in gezoomt = false }
             if auswahl.pfade.indices.contains(seite) {
-                bedienung
+                bedienung.modifier(Einblenden(aktiv: neu, ruhig: still))
             } else {
                 schliessenKnopf
             }
@@ -1893,7 +2070,8 @@ struct BildVollbild: View {
             .padding(.horizontal, 8).padding(.bottom, 6)
         }
         .opacity(abs(versatz) > 20 ? 0 : 1)
-        .animation(.easeOut(duration: 0.15), value: versatz == 0)
+        // Genau an der Schwelle blenden, sonst springt die Bedienung beim Ziehen weg.
+        .animation(blende, value: neu ? abs(versatz) > 20 : versatz == 0)
     }
 
     private var schliessenKnopf: some View {
@@ -1925,6 +2103,7 @@ struct ZoomBild: UIViewRepresentable {
     let url: URL?
     var lokal: UIImage? = nil
     var aktiv = true
+    var weich = false                       // frisch geladenes Bild einblenden
     var zoom: (Bool) -> Void = { _ in }     // herangezoomt oder gerade mit zwei Fingern dran
     func makeCoordinator() -> Helfer { Helfer() }
     func makeUIView(context: Context) -> UIScrollView {
@@ -1946,7 +2125,16 @@ struct ZoomBild: UIViewRepresentable {
         s.addGestureRecognizer(d)
         let c = context.coordinator
         if let lokal { iv.image = lokal }
-        else if let url { BildLader.shared.laden(url) { [weak s] b in iv.image = b; if let s { s.zoomScale = 1; c.anpassen(s) } } }
+        else if let url {
+            let einblenden = weich && BildLader.shared.sofort(url) == nil
+            BildLader.shared.laden(url) { [weak s] b in
+                iv.image = b
+                if let s { s.zoomScale = 1; c.anpassen(s) }
+                guard einblenden else { return }
+                iv.alpha = 0
+                UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { iv.alpha = 1 }
+            }
+        }
         return s
     }
     func updateUIView(_ s: UIScrollView, context: Context) {
@@ -2333,10 +2521,21 @@ final class Vorleser: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, A
 struct VorleseLeiste: View {
     @ObservedObject var v = Vorleser.shared
     let stil: ChatStil
+    @Environment(\.accessibilityReduceMotion) private var systemRuhe
+    @State private var geht = false
+
+    /// Der Ton hält an (iPhone-Stimme am Wortende), dann blendet die Leiste aus. Erst danach fällt ihr Platz weg.
+    private func beenden() {
+        guard stil.neu, !stil.wenigBewegung, !systemRuhe, let id = v.aktiv, !geht else { return v.stopp() }
+        if !v.pausiert { v.lesen("", id: id) }
+        withAnimation(Bewegung.blende) { geht = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { if v.aktiv == id { v.stopp() } }
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             Button { if let a = v.aktiv { v.lesen("", id: a) } } label: {
-                Image(systemName: v.pausiert ? "play.fill" : "pause.fill").font(.system(size: 12, weight: .bold)).foregroundColor(.white)
+                Image(systemName: v.pausiert && !geht ? "play.fill" : "pause.fill").font(.system(size: 12, weight: .bold)).foregroundColor(.white)
                     .frame(width: 30, height: 30).background(Circle().fill(stil.akzent))
             }
             HStack(spacing: 2) {
@@ -2348,11 +2547,14 @@ struct VorleseLeiste: View {
             Button { v.tempoWechseln() } label: {
                 Text(String(format: "%g", v.tempo).replacingOccurrences(of: ".", with: ",") + "×").font(.caption.weight(.semibold).monospacedDigit()).foregroundColor(stil.leise)
             }
-            Button { v.stopp() } label: { Image(systemName: "xmark").font(.caption.weight(.bold)).foregroundColor(stil.leise) }
+            Button(action: beenden) { Image(systemName: "xmark").font(.caption.weight(.bold)).foregroundColor(stil.leise) }
         }
         .padding(.leading, 6).padding(.trailing, 12).padding(.vertical, 6)
         .background(Capsule().fill(stil.fl))
         .overlay(Capsule().stroke(stil.rand, lineWidth: 0.5))
+        .opacity(geht ? 0 : 1)
+        // Beim Zurückscrollen mitten im Vorlesen steht die Leiste sofort da.
+        .modifier(Einblenden(aktiv: stil.neu && v.fortschritt == 0 && !v.pausiert, ruhig: stil.wenigBewegung))
     }
 }
 

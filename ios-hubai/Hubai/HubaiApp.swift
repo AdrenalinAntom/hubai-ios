@@ -543,6 +543,10 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         leiste.hubai = { [weak self] in self?.uebergabe("fab") }
         leiste.lang = { [weak self] in self?.uebergabe("lang") }
         leiste.fabMenue = { [weak self] art in self?.uebergabe("fab", art) }
+        leiste.verdeckt = { [weak self] in
+            guard let chat = self?.presentedViewController as? ChatController else { return false }
+            return !chat.isBeingPresented && !chat.isBeingDismissed
+        }
         view.addSubview(leiste)
         offlineBauen()
         lade.translatesAutoresizingMaskIntoConstraints = false
@@ -993,7 +997,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             let grund = neu ? d["fl"] : d["bg"]
             leiste.setzen(k, akzent: UIColor(hubaiHex: d["akzent"] as? String),
                           hintergrund: UIColor(hubaiHex: grund as? String), hubai: d["hubai"] as? Int,
-                          neu: neu, ziel: d["ziel"] as? Int)
+                          neu: neu, ruhig: d["ruhig"] as? Bool == true, ziel: d["ziel"] as? Int)
             leisteLegen()
             let sichtbar = (d["sichtbar"] as? Bool ?? true) && (neu || !k.isEmpty)
             if sichtbar != leisteAn {
@@ -1200,7 +1204,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             guard ok, self.leiste.neu, self.leisteAn, self.nimmtWeitereZieleAn,
                   self.presentedViewController == nil else { self.weitergeben(); return }
             self.view.endEditing(true)
-            let stil = ChatStil.aus([:], akzent: AKZENT, hintergrund: HINTERGRUND, hell: false)
+            let stil = ChatStil.aus(["neu": true, "chat_ruhig": self.leiste.ruhig], akzent: AKZENT, hintergrund: HINTERGRUND, hell: false)
             let vc = KugelGespräch(leiste: self.leiste, stil: stil) { [weak self] in
                 guard let self, let live = self.presentedViewController as? KugelGespräch else { return }
                 live.dismiss(animated: !UIAccessibility.isReduceMotionEnabled) { self.weitergeben() }

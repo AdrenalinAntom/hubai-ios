@@ -461,24 +461,24 @@ test('Chatblasen neu: Form, Seiten, keine leere Blase, alte Ansicht unverändert
   assert.match(du, /if !text\.isEmpty \|\| n\.sprache \{/, 'keine leere Blase bei reinen Medien');
   assert.match(du, /\.contextMenu \{[\s\S]*Kopieren[\s\S]*Bearbeiten[\s\S]*Text auswählen/);
   const an = swift.slice(swift.indexOf('private func hubaiAntwort'), swift.indexOf('/// Unter jeder Antwort'));
-  assert.match(an, /if !text\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\.isEmpty \{\s+antwortKern\(text, n, i\)\.antwortBlase\(stil\)/);
+  assert.match(an, /if !text\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\.isEmpty \{\s+antwortKern\(text, n, i\)\.antwortBlase\(stil, kugel: letzte && !m\.laeuft \? \.ruhe : nil\)/);
   assert.match(an, /\} else \{\s+antwortKern\(text, n, i\)\s+\}/, 'alte Ansicht ohne Blase');
   // Aktionszeile, Medien, Vorlesen, Status bleiben außerhalb der Blase
-  const nachBlase = an.slice(an.indexOf('.antwortBlase(stil)'));
+  const nachBlase = an.slice(an.indexOf('.antwortBlase(stil,'));
   for (const w of ['BilderAnsicht', 'Gestoppt', 'VorleseLeiste', 'aktionsZeileNeu', 'aktionsZeile(n, letzte: letzte)']) assert.ok(nachBlase.includes(w), w);
-  assert.doesNotMatch(an.slice(0, an.indexOf('.antwortBlase(stil)')), /aktionsZeile/);
+  assert.doesNotMatch(an.slice(0, an.indexOf('.antwortBlase(stil,')), /aktionsZeile/);
   const kern = swift.slice(swift.indexOf('private func antwortKern'), swift.indexOf('/// Unter jeder Antwort'));
   assert.equal(kern.match(/antwort: naechsteDu\(i\)/g).length, 4, 'Fragekarten, Technik-Aufklappen bleiben');
   assert.match(kern, /TechnikEinklapper/);
   const form = swift.slice(swift.indexOf('struct ChatBlasenForm'));
-  assert.match(form, /min\(eckig \? 8 : 20, min\(breite, hoehe\) \/ 2\)/);
+  assert.match(form, /min\(eckig \? 8 : 16, min\(breite, hoehe\) \/ 2\)/);
   assert.match(form, /kleineEcke\.contains\(\.bottomLeft\) \? klein : gross/);
   assert.match(form, /kleineEcke\.contains\(\.bottomRight\) \? klein : gross/);
   assert.match(form, /let form = ChatBlasenForm\(kleineEcke: \.bottomLeft, eckig: stil\.eckig\)/);
   assert.match(form, /\.background\(form\.fill\(stil\.fl\)\)\s+\.overlay\(form\.stroke\(stil\.rand, lineWidth: 0\.5\)\)/);
   assert.match(form, /stroke\(stil\.rand/);
   assert.doesNotMatch(form, /GeometryReader|Timer|onAppear|PreferenceKey/, 'keine Messung/Timer');
-  assert.match(swift, /AntwortInhalt\(text: m\.entwurf, stil: stil, aktionen: aktionen, live: true\)\.antwortBlase\(stil\)/, 'Live-Antwort gleiche Blase, kein Sprung');
+  assert.match(swift, /AntwortInhalt\(text: m\.entwurf, stil: stil, aktionen: aktionen, live: true\)\.antwortBlase\(stil, kugel: \.denkt\)/, 'Live-Antwort gleiche Blase, kein Sprung');
 });
 
 test('Chatblasen: genau eine Fläche für alle Teile, Live-Leerraum, kleine Blasen', () => {
@@ -487,20 +487,20 @@ test('Chatblasen: genau eine Fläche für alle Teile, Live-Leerraum, kleine Blas
   assert.match(kern, /-> some View \{\s+VStack\(alignment: \.trailing, spacing: 3\) \{\s+VStack\(alignment: \.leading, spacing: 10\) \{\s+if umgebung\.neu, let t = ChatText\.technikTeile\(text\)/);
   assert.doesNotMatch(kern, /@ViewBuilder/, 'ein Container statt loser Teile');
   assert.ok(kern.indexOf('TechnikEinklapper') > kern.indexOf('VStack(alignment: .leading'));
-  assert.equal((swift.match(/\.antwortBlase\(stil\)/g) || []).length, 2, 'fertig + live, je einmal um den ganzen Kern');
+  assert.equal((swift.match(/\.antwortBlase\(stil, kugel: /g) || []).length, 2, 'fertig + live, je einmal um den ganzen Kern');
   // 2) Live: Leerraum zählt als leer, im neuen Aussehen nie der alte LiveAntwort-Zweig
   const live = swift.slice(swift.indexOf('private var liveTeil'), swift.indexOf('private func naechsteDu'));
-  assert.match(live, /if umgebung\.neu \{[\s\S]*if !m\.entwurf\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\.isEmpty \{\s+AntwortInhalt\([^\n]*live: true\)\.antwortBlase\(stil\)\s+\}\s+\} else if !m\.entwurf\.isEmpty \{ LiveAntwort/);
+  assert.match(live, /if umgebung\.neu \{[\s\S]*if !m\.entwurf\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\.isEmpty \{\s+AntwortInhalt\([^\n]*live: true\)\.antwortBlase\(stil, kugel: \.denkt\)\s+\.auftritt\([^\n]*\{ m\.gesehen\(ChatModell\.liveKennung\) \}\s+\}\s+\} else if !m\.entwurf\.isEmpty \{ LiveAntwort/);
   assert.doesNotMatch(live, /umgebung\.neu && !m\.entwurf\.isEmpty/, 'Leerraum würde isEmpty passieren und in LiveAntwort fallen');
   // 3) Radien: höchstens halbe kleinere Abmessung, auch die kleine Ecke – Formel aus dem Quelltext ausgewertet
-  const g = swift.match(/let g = (max\(0, min\(eckig \? 8 : 20, min\(breite, hoehe\) \/ 2\)\))/);
-  const k = swift.match(/let k = (min\(6, g\))/);
+  const g = swift.match(/let g = (max\(0, min\(eckig \? 8 : 16, min\(breite, hoehe\) \/ 2\)\))/);
+  const k = swift.match(/let k = (min\(5, g\))/);
   assert.ok(g && k, 'Radienformel vorhanden');
   const radien = new Function('b', 'h', 'eckig', `const min=Math.min,max=Math.max,breite=b,hoehe=h; const g=${g[1]}; const k=${k[1]}; return [g,k];`);
   for (const eckig of [false, true]) {
     for (const [b, h] of [[32, 39], [20, 20], [10, 10], [4, 60], [0, 0], [320, 600], [390, 44], [24, 1000], [11, 11]]) {
       const [gr, kl] = radien(b, h, eckig);
-      assert.deepEqual([gr, kl], [Math.min(eckig ? 8 : 20, b / 2, h / 2), Math.min(6, b / 2, h / 2)]);
+      assert.deepEqual([gr, kl], [Math.min(eckig ? 8 : 16, b / 2, h / 2), Math.min(5, b / 2, h / 2)]);
       const m = Math.min(b, h);
       assert.ok(gr >= 0 && kl >= 0 && kl <= gr, `${b}x${h} Radien gültig`);
       assert.ok(gr <= m / 2, `${b}x${h}: Ecke ${gr} ≤ halbe kleinere Seite ${m / 2}`);
@@ -508,10 +508,10 @@ test('Chatblasen: genau eine Fläche für alle Teile, Live-Leerraum, kleine Blas
       assert.ok(gr + kl <= Math.max(b, h) && gr + kl <= m + 1e-9 || m < 12, `${b}x${h}: gemischte Kante passt`);
     }
   }
-  assert.deepEqual(radien(32, 39), [16, 6], '32×39: 20 würde sich überschneiden (40>32), jetzt 16');
-  assert.deepEqual(radien(320, 600), [20, 6], 'normale Blase unverändert');
+  assert.deepEqual(radien(28, 39), [14, 5], '28×39: 16 würde sich überschneiden (32>28), jetzt 14');
+  assert.deepEqual(radien(320, 600), [16, 5], 'normale Blase wie in der Simulation');
   assert.deepEqual(radien(10, 10), [5, 5], 'winzig: auch kleine Ecke begrenzt');
   const pfad = swift.slice(swift.indexOf('func path(in rect'), swift.indexOf('extension View'));
   assert.match(pfad, /Self\.radien\(rect\.width, rect\.height, eckig: eckig\)/);
-  assert.doesNotMatch(pfad, /CGFloat = 20/, 'keine feste 20 mehr im Pfad');
+  assert.doesNotMatch(pfad, /CGFloat = \d/, 'kein fester Radius im Pfad');
 });

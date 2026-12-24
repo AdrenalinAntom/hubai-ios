@@ -48,7 +48,7 @@ test('Live aus der Leiste nutzt die geschützte Übergabe und lässt Entwürfe s
 
 test('Nur echte aktive Audiodaten lassen die echte Taste pulsieren', () => {
   assert.match(swift,/modalPresentationStyle = \.overFullScreen/);
-  assert.match(swift,/fab\.layer\.removeAnimation\(forKey: name\)[\s\S]*?isReduceMotionEnabled[\s\S]*?fab\.layer\.add\(puls/);
+  assert.match(swift,/fab\.layer\.removeAnimation\(forKey: name\)[\s\S]*?guard aktiv, neu, !still else \{ return \}[\s\S]*?fab\.layer\.add\(puls/);
   assert.match(extras,/phase == \.active && !wenigerBewegung && mitLive &&\s+live.bereit && live.mikroLiefert && !live.stumm && live.meldung == nil/);
   assert.match(extras,/\.onDisappear \{ puls\?\(false\); live\.ende\(\)/);
   assert.match(extras,/if ausKugel && mitLive && live.meldung == nil \{ gespraechskarte \}\s+else \{ vollbild \}/);

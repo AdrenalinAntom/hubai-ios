@@ -20,13 +20,15 @@ test('Nur neue eigene Code-Nachrichten zeigen den ganzen Text wörtlich', () => 
   for (const text of ['**Hallo**', link, '[Link](' + link + ')', '  Hallo\n    \nWelt', 'ein ` allein', '~~alt~~'])
     assert.doesNotMatch(text, code);
   assert.match(du, /if umgebung\.neu && text\.range\(of: codeMuster, options: \.regularExpression\) != nil \{\s*Text\(verbatim: text\)/);
-  assert.match(du, /else \{\s*Text\(ChatParser\.inline\(text\)\)\.font\(schrift\.text\(stil\)\)\.foregroundColor\(\.white\)\.tint\(\.white\)/);
+  assert.match(du, /else \{\s*Text\(ChatParser\.inline\(text\)\)\.font\(schrift\.text\(stil\)\)\.foregroundColor\(schriftfarbe\)\.tint\(schriftfarbe\)/);
+  // Alte Ansicht weiter weiß, neues Aussehen mit der Schriftfarbe seiner Blase.
+  assert.match(du, /let schriftfarbe = umgebung\.neu \? stil\.blasenText : Color\.white\s/);
 });
 
 test('Platz für lange Zeilen bei normaler und großer Schrift, ohne Querbewegung', () => {
   const feld = du.match(/Text\(verbatim: text\)([^}]+)/)?.[1] ?? '';
   assert.match(feld, /\.font\(schrift\.text\(stil\)\.monospaced\(\)\)/);
-  assert.match(feld, /\.foregroundColor\(\.white\)/);
+  assert.match(feld, /\.foregroundColor\(schriftfarbe\)/);
   assert.match(feld, /\.lineLimit\(nil\)\s*\.fixedSize\(horizontal: false, vertical: true\)/);
   assert.doesNotMatch(du, /ScrollView|minimumScaleFactor|\.clipped\(/);
   const verlauf = swift.slice(swift.indexOf('nachricht(n, i).id(n.id)'));

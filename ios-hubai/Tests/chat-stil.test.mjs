@@ -32,7 +32,7 @@ test('Öffnungswerte je Feld, nur im neuen Chat', () => {
 });
 
 test('Eigener Text, Live-Absatz, beide Listen, Zitat und fertiger Text teilen die Skalierung', () => {
-  assert.match(nativ, /Text\(ChatParser.inline\(text\)\).font\(schrift.text\(stil\)\).foregroundColor\(.white\)/);
+  assert.match(nativ, /Text\(ChatParser.inline\(text\)\).font\(schrift.text\(stil\)\).foregroundColor\(schriftfarbe\)/);
   assert.match(inhalt, /@ScaledMetric\(relativeTo: .body\) private var basis: CGFloat = 17/);
   assert.match(inhalt, /return stil.faktor.map \{ basis \* \$0 \}/);
   assert.match(inhalt, /return punkte\(stil\).map \{ Font.system\(size: \$0\) \} \?\? .body/);

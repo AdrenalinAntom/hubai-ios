@@ -65,7 +65,7 @@ test('Sendepfeil bleibt beim Mitschreiben antippbar und sagt, worauf die Nachric
 
 test('Während des Mitschreibens stört nichts das Mikrofon, Schließen beendet es', () => {
   assert.match(block(nativ, 'private func diktatStarten()'), /^[^\n]+\n\s+guard !mic\.abgegeben else/);
-  assert.match(nativ, /guard !mic\.abgegeben else \{[^\n]+return \}\s+fokus = false; sprachmodus = true/);
+  assert.match(nativ, /guard !mic\.abgegeben else \{[^\n]+return \}\s+guard !geradeGesendet else \{ return \}\s+fokus = false; sprachmodus = true/);
   assert.match(block(mikro, 'func abbrechen('), /guard hoert \|\| \(auchAbgabe && abgegeben\) else \{ return \}/);
   assert.match(block(mikro, 'private func empfang('), /if abgegeben \{ zwischenstand\?\(text\) \}\s+else if d\["prueft"\]/);
   assert.match(block(nativ, 'override func viewDidDisappear'), /modell\.sperren\(\); mikro\.abbrechen\(auchAbgabe: true\)/);

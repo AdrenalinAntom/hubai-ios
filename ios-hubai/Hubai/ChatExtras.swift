@@ -5,58 +5,6 @@ import UIKit
 import SwiftUI
 import Combine
 
-// MARK: - Hubai-Kugel (Knopf, neuer Chat, Sprachmodus)
-
-enum KugelZustand { case ruhe, hoert, denkt, spricht, stumm }
-
-struct HubaiKugel: View {
-    let groesse: CGFloat
-    var zustand: KugelZustand = .ruhe
-    var pegel: Double = 0
-    @Environment(\.accessibilityReduceMotion) private var systemRuhe
-
-    var ruhig = false
-    var wenigBewegung = false
-    private var ohneAnimation: Bool { systemRuhe || wenigBewegung }
-    private func atmen(_ t: Double) -> Double {
-        switch zustand {
-        case .spricht: return 0.06 * sin(t * 7) + 0.04 * sin(t * 11.3)
-        case .ruhe: return 0.025 * sin(t * 1.6)
-        case .denkt: return 0.03 * sin(t * 3)
-        default: return 0
-        }
-    }
-
-    var body: some View {
-        TimelineView(.animation(paused: ohneAnimation || (ruhig && zustand != .spricht))) { kontext in
-            let t = kontext.date.timeIntervalSinceReferenceDate
-            let skala: CGFloat = 1 + CGFloat(ruhig && zustand != .spricht ? 0 : atmen(t)) + (zustand == .hoert ? CGFloat(pegel) * 0.28 : 0)
-            ZStack {
-                if ruhig {
-                    Image("HubaiKugel").resizable().scaledToFit()
-                } else {
-                    Circle()
-                        .fill(RadialGradient(colors: [Color(red: 0.72, green: 0.83, blue: 1), Color(red: 0.3, green: 0.55, blue: 1), Color(red: 0.48, green: 0.3, blue: 1), Color(red: 0.16, green: 0.1, blue: 0.36)], center: UnitPoint(x: 0.35, y: 0.3), startRadius: 0, endRadius: groesse * 0.75))
-                }
-                if zustand == .denkt && !ruhig {
-                    Circle().trim(from: 0, to: 0.3)
-                        .stroke(Color.white.opacity(0.7), style: StrokeStyle(lineWidth: max(2, groesse * 0.025), lineCap: .round))
-                        .rotationEffect(.degrees(t.truncatingRemainder(dividingBy: 1.2) / 1.2 * 360))
-                        .padding(-groesse * 0.06)
-                }
-                if !ruhig {
-                    Circle().fill(RadialGradient(colors: [Color.white.opacity(0.35), Color.clear], center: UnitPoint(x: 0.3, y: 0.25), startRadius: 0, endRadius: groesse * 0.35))
-                }
-            }
-            .frame(width: groesse, height: groesse)
-            .scaleEffect(ohneAnimation ? 1 : skala)
-            .shadow(color: Color(red: 0.42, green: 0.45, blue: 1).opacity(zustand == .stumm ? 0.15 : 0.55), radius: groesse * 0.35)
-            .opacity(zustand == .stumm ? 0.55 : 1)
-            .animation(ohneAnimation ? nil : .easeOut(duration: 0.12), value: pegel)
-        }
-    }
-}
-
 // MARK: - Seitenleiste (H3)
 
 struct ChatEintrag: Identifiable, Equatable {
@@ -283,6 +231,33 @@ final class ChatListe: ObservableObject {
 
 }
 
+private extension View {
+    /// Gibt im neuen Aussehen beim Drücken weich nach. Bisher waren Zeilen schlicht, andere Knöpfe im Standardstil.
+    @ViewBuilder func nachgeben(_ neu: Bool, ruhig: Bool, zeile: Bool = false) -> some View {
+        if neu { buttonStyle(DruckStil(ruhig: ruhig, skala: zeile ? 0.98 : 0.95)) }
+        else if zeile { buttonStyle(.plain) }
+        else { self }
+    }
+}
+
+/// Balken der Checkliste: wächst weich mit jedem erledigten Punkt.
+private struct Fortschrittsbalken: View {
+    let anteil: Double
+    let farbe: Color
+    let grund: Color
+    let ruhig: Bool
+    @Environment(\.accessibilityReduceMotion) private var systemRuhe
+
+    var body: some View {
+        Rectangle().fill(farbe)
+            .scaleEffect(x: CGFloat(min(1, max(0.001, anteil))), anchor: .leading)
+            .frame(height: 4)
+            .background(grund)
+            .clipShape(Capsule())
+            .animation(ruhig || systemRuhe ? nil : Animation.easeOut(duration: 0.5), value: anteil)
+    }
+}
+
 struct ChatSeitenleiste: View {
     let stil: ChatStil
     let neu: Bool
@@ -301,6 +276,10 @@ struct ChatSeitenleiste: View {
     @FocusState private var suchFokus: Bool
     @Environment(\.dynamicTypeSize) private var schriftgrad
     @State private var titelDetails: TitelDetails?
+    // Nur beim Öffnen gleiten die ersten Zeilen herein
+    @State private var aufgetreten = false
+    // Links in jeder Zeile gleich viel Platz, damit beim Wechsel nichts verrutscht
+    private static let spalte: CGFloat = 28
 
     private struct TitelDetails: Identifiable {
         let id = UUID()
@@ -313,17 +292,37 @@ struct ChatSeitenleiste: View {
         let l = liste.chats
         var g: [(String, [ChatEintrag])] = []
         let an = l.filter { $0.angeheftet }
-        if !an.isEmpty { g.append(("ANGEHEFTET", an)) }
+        if !an.isEmpty { g.append(("Angeheftet", an)) }
         let rest = l.filter { !$0.angeheftet }
         let heute = rest.filter { k.isDateInToday($0.zeit) }
         let gestern = rest.filter { k.isDateInYesterday($0.zeit) }
         let woche = rest.filter { !k.isDateInToday($0.zeit) && !k.isDateInYesterday($0.zeit) && $0.zeit > Date().addingTimeInterval(-7 * 86400) }
         let frueher = rest.filter { $0.zeit <= Date().addingTimeInterval(-7 * 86400) && !k.isDateInYesterday($0.zeit) }
-        if !heute.isEmpty { g.append(("HEUTE", heute)) }
-        if !gestern.isEmpty { g.append(("GESTERN", gestern)) }
-        if !woche.isEmpty { g.append(("LETZTE 7 TAGE", woche)) }
-        if !frueher.isEmpty { g.append(("FRÜHER", frueher)) }
+        if !heute.isEmpty { g.append(("Heute", heute)) }
+        if !gestern.isEmpty { g.append(("Gestern", gestern)) }
+        if !woche.isEmpty { g.append(("Letzte 7 Tage", woche)) }
+        if !frueher.isEmpty { g.append(("Früher", frueher)) }
         return g
+    }
+
+    /// Die ersten acht Zeilen von oben, in der Reihenfolge der Anzeige
+    private func ersteZeilen(mitLaeufen: Bool) -> [String] {
+        var zeilen: [String] = ["neu", "sprache", "live"]
+        if mitLaeufen {
+            for gruppe in liste.gruppiert {
+                if let info = gruppe.projekt { zeilen.append("a-" + info.id) }
+                zeilen += gruppe.laeufe.map { "l-" + $0.id }
+            }
+        }
+        zeilen += liste.hauptprojekte.map { "p-" + $0.id }
+        for g in gruppen { zeilen += g.1.map { "c-" + $0.id } }
+        return Array(zeilen.prefix(8))
+    }
+
+    /// Beim Öffnen gestaffelt herein, ab der achten Zeile gemeinsam. Danach (`erste` leer) steht alles sofort.
+    private func gleitend<Zeile: View>(_ zeile: Zeile, _ name: String?, _ erste: [String]) -> some View {
+        let nr = name.flatMap { n in erste.firstIndex(of: n) }
+        return zeile.auftritt(nr ?? 7, aktiv: !erste.isEmpty, ruhig: stil.wenigBewegung)
     }
 
     @ViewBuilder private func listenTitel(_ titel: String, schrift: Font = .body) -> some View {
@@ -380,6 +379,7 @@ struct ChatSeitenleiste: View {
         let suchlauf = liste.suchlauf
         let treffer = liste.treffer
         let laufSichtbar = phase == .active && treffer == nil && titelDetails == nil
+        let erste: [String] = neu && !aufgetreten && treffer == nil ? ersteZeilen(mitLaeufen: laufSichtbar) : []
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundColor(stil.leise)
@@ -389,48 +389,49 @@ struct ChatSeitenleiste: View {
                 if !liste.suchtext.isEmpty {
                     Button { liste.suchen("") } label: { seitenSymbol("xmark.circle.fill") }
                         .accessibilityLabel("Suche löschen")
+                        .nachgeben(neu, ruhig: stil.wenigBewegung)
                 }
             }
             .padding(.leading, 12).padding(.trailing, neu && !liste.suchtext.isEmpty ? 0 : 12)
             .padding(.vertical, neu ? 0 : 10)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(stil.fl2))
+            .background(RoundedRectangle(cornerRadius: neu ? 14 : 12, style: .continuous).fill(stil.fl2))
             .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 8)
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if let t = treffer {
-                        abschnitt("TREFFER")
+                        abschnitt("Treffer")
                         suchhinweis(leer: t.isEmpty)
                         ForEach(t) { c in chatZeile(c) }
                     } else {
-                        aktion("square.and.pencil", "Neuer Chat", Color(red: 0.3, green: 0.55, blue: 1)) { waehlen("neu", "") }
-                        aktion("waveform", "Sprachmodus", Color(red: 0.96, green: 0.65, blue: 0.14)) { sprachmodus() }
-                        aktion("bolt.fill", "Live & Verlauf", Color(red: 0.24, green: 0.84, blue: 0.55)) { gehe(["b": "live", "hb": 1]) }
+                        gleitend(aktion("square.and.pencil", "Neuer Chat", Color(red: 0.3, green: 0.55, blue: 1)) { waehlen("neu", "") }, "neu", erste)
+                        gleitend(aktion("waveform", "Sprachmodus", Color(red: 0.96, green: 0.65, blue: 0.14)) { sprachmodus() }, "sprache", erste)
+                        gleitend(aktion("bolt.fill", "Live & Verlauf", Color(red: 0.24, green: 0.84, blue: 0.55)) { gehe(["b": "live", "hb": 1]) }, "live", erste)
                         if laufSichtbar && liste.liveFehler {
                             Text("Aktivität nicht verfügbar").font(.caption).foregroundColor(stil.leise)
                                 .padding(.horizontal, 18).padding(.vertical, 8)
                         }
                         if laufSichtbar && !liste.laeufe.isEmpty {
-                            abschnitt("AKTIVITÄT")
+                            gleitend(abschnitt("Aktivität"), erste.dropFirst(3).first, erste)
                             if neu {
                                 ForEach(liste.gruppiert) { gruppe in
-                                    if let info = gruppe.projekt { projektZeile(info) }
+                                    if let info = gruppe.projekt { gleitend(projektZeile(info), "a-" + info.id, erste) }
                                     ForEach(gruppe.laeufe) { l in
-                                        gruppenLauf(l, projekt: gruppe.projekt)
+                                        gleitend(gruppenLauf(l, projekt: gruppe.projekt), "l-" + l.id, erste)
                                     }
                                 }
                             } else { ForEach(liste.laeufe) { l in laufZeile(l) } }
                         }
                         if !liste.projekte.isEmpty {
-                            abschnitt("PROJEKTE")
+                            gleitend(abschnitt("Projekte"), liste.hauptprojekte.first.map { "p-" + $0.id }, erste)
                             ForEach(Array(liste.hauptprojekte.enumerated()), id: \.element.id) { i, p in
-                                if neu { projektZeile(p) }
+                                if neu { gleitend(projektZeile(p), "p-" + p.id, erste) }
                                 else { aktion("folder.fill", p.name, BalkenAnsicht.farben[(i + 1) % BalkenAnsicht.farben.count]) { gehe(["b": "projekte", "pid": p.id]) } }
                             }
                         }
                         ForEach(gruppen, id: \.0) { g in
-                            abschnitt(g.0)
-                            ForEach(g.1) { c in chatZeile(c) }
+                            gleitend(abschnitt(g.0), g.1.first.map { "c-" + $0.id }, erste)
+                            ForEach(g.1) { c in gleitend(chatZeile(c), "c-" + c.id, erste) }
                         }
                     }
                 }
@@ -459,12 +460,19 @@ struct ChatSeitenleiste: View {
                 Button { gehe(["b": "hubai"]) } label: { seitenSymbol("square.grid.2x2") }.accessibilityLabel("Hubai: Chats, Projekte, Live")
             }
             .padding(.horizontal, neu ? 12 : 18).padding(.vertical, neu ? 4 : 14)
+            .nachgeben(neu, ruhig: stil.wenigBewegung)
         }
         .frame(width: breite)
         .frame(maxHeight: .infinity)
         .background(stil.bg.ignoresSafeArea())
         .overlay(Rectangle().fill(stil.rand).frame(width: 0.5).ignoresSafeArea(), alignment: .trailing)
-        .task { await liste.laden() }
+        .task {
+            await liste.laden()
+            // Stehen die ersten Zeilen, gleitet beim Scrollen und Aktualisieren nichts mehr herein.
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            aufgetreten = true
+        }
+        .onChange(of: suchlauf) { _ in aufgetreten = true }
         .task(id: laufSichtbar) { await liste.laeufeBeobachten(sichtbar: laufSichtbar) }
         .task(id: suchlauf) { await liste.trefferLaden(suchlauf) }
         .sheet(item: $titelDetails) { eintrag in titelAnsicht(eintrag) }
@@ -507,22 +515,39 @@ struct ChatSeitenleiste: View {
     }
 
     private func abschnitt(_ t: String) -> some View {
-        Text(t).font(.caption.weight(.semibold)).foregroundColor(stil.leise.opacity(0.8)).padding(.horizontal, 18).padding(.top, 16).padding(.bottom, 4)
+        Text(neu ? t : t.uppercased(with: Locale(identifier: "de_DE")))
+            .font(neu ? Font.footnote.weight(.medium) : Font.caption.weight(.semibold))
+            .foregroundColor(neu ? stil.leise : stil.leise.opacity(0.8))
+            .padding(.horizontal, 18).padding(.top, neu ? 20 : 16).padding(.bottom, neu ? 6 : 4)
     }
 
     private func aktion(_ s: String, _ t: String, _ farbe: Color, _ tippen: @escaping () -> Void) -> some View {
         Button(action: tippen) {
-            HStack(spacing: 11) {
-                Image(systemName: s).font(.system(size: 14, weight: .semibold)).foregroundColor(farbe)
-                    .frame(width: 30, height: 30).background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(farbe.opacity(0.16)))
+            HStack(spacing: neu ? 10 : 11) {
+                if neu {
+                    Image(systemName: s).font(.system(size: 18, weight: .medium)).foregroundColor(stil.akzent)
+                        .frame(width: Self.spalte, height: 28)
+                } else {
+                    Image(systemName: s).font(.system(size: 14, weight: .semibold)).foregroundColor(farbe)
+                        .frame(width: 30, height: 30).background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(farbe.opacity(0.16)))
+                }
                 Text(t).font(.body).foregroundColor(stil.text).lineLimit(neu ? nil : 1)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 16).padding(.vertical, 6)
+            .padding(.horizontal, neu ? 18 : 16).padding(.vertical, neu ? 8 : 6)
             .frame(minHeight: neu ? 44 : nil)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .nachgeben(neu, ruhig: stil.wenigBewegung, zeile: true)
+    }
+
+    /// Springende Punkte bei Arbeit, sonst ein ruhiger Punkt, immer auf derselben Breite.
+    private func zeilenZeichen(arbeitet: Bool, farbe: Color) -> some View {
+        ZStack {
+            if arbeitet { Arbeitspunkte(farbe: stil.akzent, wenigBewegung: stil.wenigBewegung) }
+            else { Circle().fill(farbe).frame(width: 8, height: 8) }
+        }
+        .frame(width: Self.spalte, height: 26)
     }
 
     private func gruppenLauf(_ l: LaufKurz, projekt: ProjektInfo?) -> some View {
@@ -535,36 +560,41 @@ struct ChatSeitenleiste: View {
     private func projektZeile(_ info: ProjektInfo) -> some View {
         Button { gehe(["b": "projekte", "pid": info.id]) } label: {
             HStack(spacing: 10) {
-                ProjektIcon(info: info, groesse: 28)
+                ProjektIcon(info: info, groesse: Self.spalte)
                 listenTitel(info.name, schrift: .body.weight(.medium))
                 Spacer(minLength: 0)
-            }.padding(.horizontal, 16).padding(.vertical, 8).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+            }.padding(.horizontal, 18).padding(.vertical, 8).contentShape(Rectangle())
+        }.nachgeben(neu, ruhig: stil.wenigBewegung, zeile: true)
         .contextMenu { titelAnzeigen(info.name) }
     }
 
     private func chatZeile(_ c: ChatEintrag) -> some View {
         let laeuft = liste.laeuft.contains(c.id) || (c.id == aktuell && laeuftHier)
         let info = neu ? (c.projektInfo ?? liste.projekt(c.projekt)) : nil
+        let hier = c.id == aktuell
+        let flaeche: Color = !hier ? Color.clear : neu ? stil.akzent.opacity(stil.hell ? 0.1 : 0.16) : stil.fl2
+        // Auf der getönten Fläche braucht die kleine Schrift mehr Kontrast
+        let leise: Color = neu && hier ? stil.text.opacity(0.75) : stil.leise
         return Button { waehlen(c.id, c.titel) } label: {
             HStack(spacing: 10) {
-                if laeuft { Circle().fill(Color.green).frame(width: 7, height: 7).shadow(color: .green, radius: 4) }
+                if neu { zeilenZeichen(arbeitet: laeuft, farbe: KiFarbe.farbe(c.ki)) }
+                else if laeuft { Circle().fill(Color.green).frame(width: 7, height: 7).shadow(color: .green, radius: 4) }
                 else { Circle().fill(KiFarbe.farbe(c.ki)).frame(width: 7, height: 7) }
                 VStack(alignment: .leading, spacing: 2) {
                     if let info { ProjektLabel(info: info) }
                     listenTitel(c.titel)
-                    if let t = c.treffer, !t.isEmpty { Text(t).font(.caption).foregroundColor(stil.leise).lineLimit(2) }
-                    else { Text(laeuft ? "Hubai arbeitet" : unterzeile(c)).font(.caption).foregroundColor(stil.leise).lineLimit(1) }
+                    if let t = c.treffer, !t.isEmpty { Text(t).font(.caption).foregroundColor(leise).lineLimit(2) }
+                    else { Text(laeuft ? "Hubai arbeitet" : unterzeile(c)).font(.caption).foregroundColor(leise).lineLimit(1) }
                 }
                 Spacer(minLength: 0)
-                if c.angeheftet { Image(systemName: "pin.fill").font(.caption2).foregroundColor(stil.leise) }
+                if c.angeheftet { Image(systemName: "pin.fill").font(.caption2).foregroundColor(leise) }
             }
             .padding(.horizontal, 10).padding(.vertical, 9)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(c.id == aktuell ? stil.fl2 : Color.clear))
+            .background(RoundedRectangle(cornerRadius: neu ? 14 : 10, style: .continuous).fill(flaeche))
             .padding(.horizontal, 8)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .nachgeben(neu, ruhig: stil.wenigBewegung, zeile: true)
         .contextMenu {
             if neu { titelAnzeigen(c.titel, projekt: info?.name) }
             Button { neuerName = c.titel; umbenennen = c } label: { Label("Umbenennen", systemImage: "pencil") }
@@ -599,7 +629,8 @@ extension ChatSeitenleiste {
             } else { gehe(["b": "live", "hb": 1]) }
         } label: {
             HStack(spacing: 10) {
-                Circle().fill(KiFarbe.farbe(l.ki)).frame(width: 7, height: 7)
+                if neu { zeilenZeichen(arbeitet: !l.stand.wartend, farbe: Color.orange) }
+                else { Circle().fill(KiFarbe.farbe(l.ki)).frame(width: 7, height: 7) }
                 VStack(alignment: .leading, spacing: 2) {
                     if let info { ProjektLabel(info: info) }
                     listenTitel(l.titel)
@@ -609,9 +640,15 @@ extension ChatSeitenleiste {
                         Text("Checkliste · \(fertig) von \(alle)")
                             .font(.caption.monospacedDigit()).foregroundColor(stil.text)
                             .fixedSize(horizontal: false, vertical: true)
-                        ProgressView(value: Double(fertig), total: Double(alle))
-                            .progressViewStyle(.linear).tint(KiFarbe.farbe(l.ki))
-                            .accessibilityHidden(true)
+                        Group {
+                            if neu {
+                                Fortschrittsbalken(anteil: Double(fertig) / Double(alle), farbe: stil.akzent, grund: stil.fl2, ruhig: stil.wenigBewegung)
+                            } else {
+                                ProgressView(value: Double(fertig), total: Double(alle))
+                                    .progressViewStyle(.linear).tint(KiFarbe.farbe(l.ki))
+                            }
+                        }
+                        .accessibilityHidden(true)
                     case .abruf:
                         Text("Ausgabe steht aus").font(.caption).foregroundColor(stil.text)
                     case .freigabe:
@@ -621,14 +658,14 @@ extension ChatSeitenleiste {
                     }
                 }
                 Spacer(minLength: 0)
-                Circle().fill(l.stand.wartend ? Color.orange : Color.green).frame(width: 7, height: 7)
+                if !neu { Circle().fill(l.stand.wartend ? Color.orange : Color.green).frame(width: 7, height: 7) }
             }
             .padding(.horizontal, 10).padding(.vertical, 9)
             .padding(.horizontal, 8)
             .frame(minHeight: neu ? 44 : nil)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .nachgeben(neu, ruhig: stil.wenigBewegung, zeile: true)
     }
 }
 
@@ -958,6 +995,13 @@ private struct LiveMitschrift: View {
                             }
                             Text("Hubai arbeitet im Hintergrund").font(.caption)
                         }
+                        if neuesAussehen {
+                            // Der Zustandstext zeigt nur zwei Zeilen, hier steht der Auftrag ganz.
+                            ForEach(live.auftraege.sorted { $0.key < $1.key }, id: \.key) { auftrag in
+                                Text(verbatim: auftrag.value).font(.caption).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -966,6 +1010,189 @@ private struct LiveMitschrift: View {
         }
         .buttonStyle(.plain)
         .frame(maxHeight: stand == nil ? min(174, hoehe * 0.24) : hoehe * 0.46)
+    }
+}
+
+private extension View {
+    /// Das Symbol wechselt weich, etwa beim Stummschalten.
+    @ViewBuilder func symbolWechsel(_ symbol: String, ruhig: Bool) -> some View {
+        if ruhig {
+            self
+        } else if #available(iOS 17.0, *) {
+            contentTransition(.symbolEffect(.replace)).animation(Bewegung.blende, value: symbol)
+        } else {
+            contentTransition(.opacity).animation(Bewegung.blende, value: symbol)
+        }
+    }
+}
+
+/// Zustand in Worten: blendet weich über. Die Zeilenzahl steht fest, damit darunter nichts rutscht.
+private struct Zustandstext: View {
+    let text: String
+    let ruhig: Bool
+    @Environment(\.dynamicTypeSize) private var schriftgrad
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Text(verbatim: text)
+                .lineLimit(schriftgrad.isAccessibilitySize ? 4 : 2, reservesSpace: true)
+                .multilineTextAlignment(.center)
+                .id(text)
+                .transition(.opacity)
+        }
+        .frame(maxWidth: .infinity)
+        .animation(ruhig ? nil : Bewegung.blende, value: text)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(text)
+    }
+}
+
+/// Farben des Kugelbilds: #32B4FF, #535DF9, #8448FF
+private enum SprachFarbe {
+    static let blau = Color(red: 50.0 / 255, green: 180.0 / 255, blue: 1)
+    static let indigo = Color(red: 83.0 / 255, green: 93.0 / 255, blue: 249.0 / 255)
+    static let violett = Color(red: 132.0 / 255, green: 72.0 / 255, blue: 1)
+}
+
+/// Wellen hinter der Kugel: beim Zuhören so stark wie der echte Pegel, beim Sprechen gleichmäßig.
+/// Reine Verzierung ohne eigenen Platz. Bei Stille klingen sie aus, danach gibt es keinen Taktgeber mehr.
+private struct Wellenringe: View {
+    let groesse: CGFloat
+    let zustand: KugelZustand
+    let pegel: Double
+    let still: Bool        // reduzierte Bewegung oder App im Hintergrund
+    @State private var staerke: Double = 0
+    @State private var takt = false
+    private static let weite: CGFloat = 1.6
+    private static let dauer: Double = 2.8
+    private static let farben: [Color] = [SprachFarbe.blau, SprachFarbe.indigo, SprachFarbe.violett]
+
+    // In Stufen, damit nicht jedes Rauschen eine neue Bewegung auslöst
+    private var ziel: Double {
+        if still { return 0 }
+        switch zustand {
+        case .spricht: return 0.65
+        case .hoert: return pegel < 0.08 ? 0 : 0.3 + 0.7 * min(1, (pegel * 5).rounded(.up) / 5)
+        default: return 0
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            if takt && !still {
+                TimelineView(.animation(minimumInterval: 1.0 / 30)) { zeit in
+                    ringe(zeit.date.timeIntervalSinceReferenceDate / Self.dauer)
+                }
+                .transaction { $0.animation = nil }
+                .transition(.identity)
+            }
+        }
+        .frame(width: groesse * Self.weite, height: groesse * Self.weite)
+        .scaleEffect(0.9 + 0.1 * CGFloat(staerke))
+        .opacity(staerke)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .onAppear { anpassen(ziel) }
+        .onChange(of: ziel) { neu in anpassen(neu) }
+        .task(id: ziel > 0) {
+            guard ziel == 0, takt else { return }
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard !Task.isCancelled else { return }
+            takt = false
+        }
+    }
+
+    /// Schnell lauter, langsam leiser: Kurze Sprechpausen flackern nicht.
+    private func anpassen(_ neu: Double) {
+        if neu > 0 { takt = true }
+        let art = Animation.spring(response: neu > staerke ? 0.3 : 1, dampingFraction: 1)
+        withAnimation(still ? nil : art) { staerke = neu }
+    }
+
+    private func ringe(_ runde: Double) -> some View {
+        ZStack {
+            ForEach(0..<3, id: \.self) { i in ring(i, weg: (runde + Double(i) / 3).truncatingRemainder(dividingBy: 1)) }
+        }
+    }
+
+    /// `weg` läuft von 0 (Rand der Kugel) bis 1 (ganz außen, unsichtbar)
+    private func ring(_ i: Int, weg: Double) -> some View {
+        let innen: CGFloat = 1 / Self.weite
+        return Circle()
+            .stroke(Self.farben[i].opacity(0.6), lineWidth: 2)
+            .scaleEffect(innen + (1 - innen) * CGFloat(weg))
+            .opacity((1 - weg) * min(1, weg * 5))
+    }
+}
+
+/// Kaum merklicher Farbschein. Er wandert sehr langsam und nur, wenn der Zustand wechselt: In Ruhe steht alles.
+private struct Sprachschein: View {
+    let zustand: KugelZustand
+    let still: Bool
+    private static let kraft: Double = 0.1
+
+    private var lage: (blau: CGSize, indigo: CGSize, violett: CGSize) {
+        switch zustand {
+        case .spricht: return (CGSize(width: 110, height: -200), CGSize(width: -120, height: -30), CGSize(width: -70, height: 230))
+        case .denkt: return (CGSize(width: 0, height: -260), CGSize(width: 100, height: 40), CGSize(width: -110, height: 190))
+        default: return (CGSize(width: -110, height: -170), CGSize(width: 120, height: -60), CGSize(width: 80, height: 250))
+        }
+    }
+
+    var body: some View {
+        let ort = lage
+        Color.clear
+            .overlay {
+                ZStack {
+                    fleck(SprachFarbe.blau).offset(ort.blau)
+                    fleck(SprachFarbe.indigo).offset(ort.indigo)
+                    fleck(SprachFarbe.violett).offset(ort.violett)
+                }
+                .opacity(zustand == .stumm ? 0.5 : 1)
+            }
+            .clipped()
+            .animation(still ? nil : Animation.easeInOut(duration: 6), value: zustand)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private func fleck(_ farbe: Color) -> some View {
+        Circle()
+            .fill(RadialGradient(colors: [farbe.opacity(Self.kraft), farbe.opacity(0)], center: .center, startRadius: 0, endRadius: 230))
+            .frame(width: 460, height: 460)
+    }
+}
+
+/// Neben dem Zustand auf der Karte: Balken mit dem echten Mikrofonpegel, sonst Punkte. Immer gleich groß.
+private struct SprachZeichen: View {
+    let zustand: KugelZustand
+    let mikro: Bool
+    let pegel: Double
+    let ruhig: Bool
+    private static let gewichte: [Double] = [0.7, 1, 0.85, 0.55]
+
+    var body: some View {
+        ZStack {
+            if zustand == .hoert && mikro {
+                HStack(spacing: 3) {
+                    ForEach(0..<4, id: \.self) { i in
+                        RoundedRectangle(cornerRadius: 1.5).fill(Color.accentColor)
+                            .frame(width: 3, height: 18)
+                            .scaleEffect(y: hoehe(i))
+                    }
+                }
+                .animation(ruhig ? nil : Animation.easeOut(duration: 0.12), value: pegel)
+            } else {
+                Arbeitspunkte(farbe: .primary, wenigBewegung: ruhig || zustand == .stumm)
+                    .opacity(zustand == .stumm ? 0.45 : 1)
+            }
+        }
+        .frame(width: 26, height: 26)
+        .accessibilityHidden(true)
+    }
+
+    private func hoehe(_ i: Int) -> CGFloat {
+        ruhig ? 0.5 : CGFloat(0.22 + 0.78 * min(1, pegel * Self.gewichte[i]))
     }
 }
 
@@ -984,6 +1211,9 @@ struct SprachModus: View {
 
     private var zustand: KugelZustand { mitLive ? live.zustand : s.zustand }
     private var pegel: Double { mitLive ? live.pegel : s.pegel }
+    private var ruhe: Bool { wenigerBewegung || stil.wenigBewegung }
+    // Der bisherige Weg meldet Dezibel: Raumrauschen liegt dort bei etwa einem Drittel, Live meldet dann fast 0
+    private var lautstaerke: Double { mitLive ? live.pegel : max(0, (s.pegel - 0.35) / 0.65) }
     private var liveTextVorhanden: Bool {
         !live.frage.vorschau.isEmpty || !live.antwort.vorschau.isEmpty || !live.auftraege.isEmpty
     }
@@ -1029,15 +1259,20 @@ struct SprachModus: View {
                         Button { live.stummSchalten() } label: {
                             Image(systemName: live.stumm ? "mic.slash.fill" : "mic.fill")
                                 .frame(width: 44, height: 44).background(.thinMaterial, in: Circle())
+                                .symbolWechsel(live.stumm ? "aus" : "an", ruhig: ruhe)
                         }
                         .disabled(!live.bereit)
                         .accessibilityLabel(live.stumm ? "Mikrofon einschalten" : "Stummschalten")
                         Button { live.kugelTippen() } label: {
                             VStack(spacing: 3) {
-                                Text("Hubai Live").font(.subheadline.weight(.semibold))
-                                Text(zustandText).font(.caption).multilineTextAlignment(.center)
+                                HStack(spacing: 6) {
+                                    SprachZeichen(zustand: live.zustand, mikro: live.mikroLiefert, pegel: live.pegel, ruhig: ruhe)
+                                    Text("Hubai Live").font(.subheadline.weight(.semibold))
+                                }
+                                Zustandstext(text: zustandText, ruhig: ruhe).font(.caption)
                             }.frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
                         }
+                        .accessibilityLabel("Hubai Live, \(zustandText)")
                         .accessibilityHint("Beim Sprechen zum Unterbrechen tippen")
                         Button { beenden() } label: {
                             Image(systemName: "xmark").font(.body.bold()).foregroundStyle(.white)
@@ -1045,10 +1280,11 @@ struct SprachModus: View {
                         }.accessibilityLabel("Gespräch beenden")
                     }.layoutPriority(1)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(DruckStil(ruhig: stil.wenigBewegung))
                 .padding(14)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
+                .auftritt(ruhig: stil.wenigBewegung, anker: .bottom)
                 .padding(.horizontal, 14)
                 .padding(.bottom, platz.size.height > 260 ? 84 : 8)
             }
@@ -1071,6 +1307,9 @@ struct SprachModus: View {
                            ? [Color(red: 0.14, green: 0.20, blue: 0.35), Color(red: 0.055, green: 0.078, blue: 0.125)]
                            : [Color(red: 0.08, green: 0.1, blue: 0.18), Color(red: 0.02, green: 0.03, blue: 0.05)],
                            center: UnitPoint(x: 0.5, y: 0.38), startRadius: 10, endRadius: 520).ignoresSafeArea()
+            if m.neuesAussehen {
+                Sprachschein(zustand: zustand, still: ruhe || phase != .active).ignoresSafeArea()
+            }
             VStack(spacing: 0) {
                 HStack {
                     Text(m.istNeu ? "Hubai" : m.titel).font(.subheadline.weight(.semibold)).foregroundColor(.white.opacity(0.7)).lineLimit(1)
@@ -1082,9 +1321,20 @@ struct SprachModus: View {
                     .onTapGesture { if mitLive { live.kugelTippen() } else { s.kugelTippen() } }
                     .accessibilityLabel("Hubai-Kugel")
                     .accessibilityAddTraits(.isButton)
-                Text(zustandText).font(.footnote.weight(.medium)).foregroundColor(.white.opacity(m.neuesAussehen ? 0.86 : 0.6))
-                    .multilineTextAlignment(.center).padding(.horizontal, 16)
-                    .padding(.top, eng ? 22 : (m.neuesAussehen ? 30 : 44)).animation(m.neuesAussehen ? nil : .easeOut, value: zustand)
+                    .background {
+                        if m.neuesAussehen {
+                            Wellenringe(groesse: eng ? 96 : 190, zustand: zustand, pegel: lautstaerke, still: ruhe || phase != .active)
+                        }
+                    }
+                if m.neuesAussehen {
+                    Zustandstext(text: zustandText, ruhig: ruhe)
+                        .font(.footnote.weight(.medium)).foregroundColor(.white.opacity(0.86))
+                        .padding(.horizontal, 16).padding(.top, eng ? 22 : 30)
+                } else {
+                    Text(zustandText).font(.footnote.weight(.medium)).foregroundColor(.white.opacity(0.6))
+                        .multilineTextAlignment(.center).padding(.horizontal, 16)
+                        .padding(.top, eng ? 22 : 44).animation(.easeOut, value: zustand)
+                }
                 if zeigtLive {
                     LiveMitschrift(live: live, hoehe: hoehe, kompakt: false, neuesAussehen: m.neuesAussehen, wenigBewegung: stil.wenigBewegung)
                         .padding(.horizontal, 24).padding(.vertical, 12)
@@ -1153,7 +1403,9 @@ struct SprachModus: View {
     private func knopf(_ sym: String, hinter: Color, name: String, _ tippen: @escaping () -> Void) -> some View {
         Button(action: tippen) {
             Image(systemName: sym).font(.system(size: 24, weight: .semibold)).foregroundColor(.white).frame(width: 64, height: 64).background(Circle().fill(hinter))
+                .symbolWechsel(sym, ruhig: ruhe || !m.neuesAussehen)
         }
         .accessibilityLabel(name)
+        .nachgeben(m.neuesAussehen, ruhig: stil.wenigBewegung)
     }
 }

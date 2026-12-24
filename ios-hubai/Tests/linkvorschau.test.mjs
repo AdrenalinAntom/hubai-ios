@@ -43,7 +43,10 @@ test('Wechsel am selben Blockindex blendet den alten Titel und das Bild sofort a
   assert.deepEqual(k.abrufe.map(x => x.url), [a,b]);
   k.abrufe[1].fertig('Zweiter');
   assert.deepEqual(k.sichtbar(), {url:b, titel:'Zweiter', bild:'Zweiter.png'});
-  assert.match(karte,/let meta = vorschau\?\.url == ziel \? vorschau : nil/);
+  assert.match(karte,/let geladen = vorschau\?\.url == ziel \? vorschau : nil/);
+  // Auch der Zwischenspeicher wird nur mit der aktuellen Adresse gefragt, live gar nicht.
+  assert.match(karte,/let meta = geladen \?\? \(stil\.neu \? ziel\.flatMap \{ LinkVorschau\.shared\.sofort\(\$0\) \} : nil\)/);
+  assert.match(lader,/func sofort\(_ u: URL\) -> Eintrag\? \{ fertig\.object\(forKey: u as NSURL\) \}/);
   assert.match(karte,/Text\(meta\?\.titel \?\? titel \?\? host\)/);
   assert.match(karte,/if let b = meta\?\.bild/);
 });

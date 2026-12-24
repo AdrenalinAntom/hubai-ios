@@ -92,7 +92,7 @@ test('Nur die neue Darstellung nutzt die kompakten Bilder, unabhängig von Schri
 
 test('Platz, Tipp und Menü hängen am selben Feld, unabhängig vom Ladezustand', () => {
   assert.match(neu, /ForEach\(Array\(pfade.enumerated\(\)\), id: \\.offset\) \{ i, p in\s+HubaiBild\(pfad: p, kompakteVorschau: true\)/);
-  assert.match(neu, /HubaiBild\(pfad: p, kompakteVorschau: true\)\s+\.id\(p\)\s+\.frame\(width: seite, height: seite\)\s+\.contentShape\(Rectangle\(\)\)\s+\.onTapGesture .*aktionen.vollbild\(pfade, i\)/);
+  assert.match(neu, /HubaiBild\(pfad: p, kompakteVorschau: true\)\s+\.id\(p\)\s+\.frame\(width: seite, height: seite\)\s+\.background\([^\n]*stil\.fl2\)\)[^]*\.contentShape\(Rectangle\(\)\)\s+\.modifier\(BildDruck\([^\n]*aktionen.vollbild\(pfade, i\) \}\)\)\s+\.contextMenu/);
   assert.match(neu, /contextMenu \{ BildMenue\(pfad: p, aktionen: aktionen\) \} preview: \{\s+HubaiBild\(pfad: p\)/);
   assert.doesNotMatch(bilder, /BildLader|HubaiAPI|\.onAppear/);
 });

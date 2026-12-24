@@ -6,6 +6,7 @@ const datei = pfad => readFileSync(new URL('../Hubai/' + pfad, import.meta.url))
 const chat = datei('Nativ.swift').toString();
 const stil = datei('ChatInhalt.swift').toString();
 const sprachmodus = datei('ChatExtras.swift').toString();
+const kugel = datei('Kugel.swift').toString();
 
 test('Leiste, Antworten und Sprachmodus nutzen dieselbe transparente iPhone-Kugel', () => {
   const ordner = 'Assets.xcassets/HubaiKugel.imageset/';
@@ -15,8 +16,11 @@ test('Leiste, Antworten und Sprachmodus nutzen dieselbe transparente iPhone-Kuge
   assert.equal(bild.readUInt32BE(16), bild.readUInt32BE(20));
   assert.ok(bild.readUInt32BE(16) >= 3 * 90);
   assert.equal(bild[25], 6, 'RGB mit Alpha');
-  assert.ok(chat.includes('UIImage(named: "HubaiKugel")'));
-  for (const quelle of [chat, sprachmodus]) assert.ok(quelle.includes('Image("HubaiKugel")'));
+  // Leiste, Begrüßung und Sprachmodus nehmen die bewegte Kugel, das feste Bild steckt als Rückfall darin.
+  assert.ok(kugel.includes('UIImage(named: "HubaiKugel")'));
+  assert.match(sprachmodus, /HubaiKugel\(groesse: /);
+  assert.match(chat, /HubaiKugel\(groesse: /);
+  assert.ok(chat.includes('"HubaiKugel"'), 'ältere Antworten behalten das feste Bild');
 });
 
 test('Beide Standardfarben der eigenen Nachricht haben mindestens 4,5 zu 1 gegen Weiß', () => {

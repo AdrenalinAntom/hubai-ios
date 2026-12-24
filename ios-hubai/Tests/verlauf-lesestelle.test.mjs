@@ -177,7 +177,9 @@ test('Fragenleiste navigiert nur zu aktuellen Karten, ohne eine Antwort auszulö
   assert.match(inhalt, /sprungZiele && !live && a == "frage"[^]*\.id\(FrageZiel\(nachricht: nachrichtID, nr: n\)\)/);
   assert.match(swift, /AntwortInhalt\(text: text, .*nachrichtID: n\.id, sprungZiele: umgebung\.neu\)/);
   assert.match(swift, /ChatParser\.bloecke\(text\)[^]*art == "frage"[^]*teile\.count >= 2/);
-  assert.match(swift, /sammler\.antworten\[\$0\] == nil[^]*\.frame\(maxWidth: \.infinity, minHeight: 44[^]*\.accessibilityLabel/);
+  const leiste = swift.slice(swift.indexOf('private struct FragenLeiste:'), swift.indexOf('enum ChatZeit'));
+  assert.match(leiste, /sammler\.antworten\[\$0\] == nil[^]*\.frame\(maxWidth: \.infinity, minHeight: 54[^]*\.contentShape\(Rectangle\(\)\)[^]*\.accessibilityLabel\(Text\("Zur Frage \\\(nr \+ 1\) von \\\(titel\.count\): \\\(titel\[nr\]\)"\)\)/);
+  assert.match(leiste, /titel\.count > 1 && !schrift\.isAccessibilitySize \? "Offene Frage · \\\(nr \+ 1\) von \\\(titel\.count\)" : "Offene Frage"/);
 });
 
 test('Nur offene Nummern zyklisch besuchen und bei Wechsel den ausstehenden Sprung verwerfen', () => {

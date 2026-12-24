@@ -133,9 +133,10 @@ test('Idempotenter Versand im Einzelchat: feste Kennung, ehrliche Zustände, nie
   assert.match(lib, /let kennung: String/);
   assert.match(lib, /"kennung": kennung/);
   assert.match(methode('beginnen'), /SendeKennung\.neu\(\)/);
-  assert.equal(modell.match(/SendeKennung\.neu\(\)/g)?.length, 1); // nur beim Anlegen, nie beim Wiederholen
+  assert.match(methode('diktatBeginnen'), /SendeKennung\.neu\(\)/);
+  assert.equal(modell.match(/SendeKennung\.neu\(\)/g)?.length, 2); // nur beim Anlegen, nie beim Wiederholen
   // Der Wiederholungsweg erzeugt keine neue Kennung und legt keinen neuen Vorgang an
-  for (const name of ['ausfuehren', 'sendungErneut', 'sendungPruefen', 'sendungZurueck', 'anwenden']) assert.doesNotMatch(methode(name), /SendeKennung\.neu|beginnen\(|vorgaenge\.append/);
+  for (const name of ['diktatText', 'diktatSenden', 'diktatZurueck', 'ausfuehren', 'sendungErneut', 'sendungPruefen', 'sendungZurueck', 'anwenden']) assert.doesNotMatch(methode(name), /SendeKennung\.neu|beginnen\(|vorgaenge\.append/);
   // Kein automatischer Neuversand: Senden nur aus beginnen/ausfuehren, Erneut nur auf Tippen (Knopf)
   assert.doesNotMatch(methode('laden'), /ausfuehren|sendungErneut|HubaiAPI\.post\("chat-senden"/);
   assert.doesNotMatch(modell, /HubaiAPI\.post\("chat-senden"/);
@@ -275,7 +276,7 @@ test('Verwerfen sperrt das Loslassen und trennt späte Diktatantworten', () => {
   assert.match(knopf, /onChange\(of: mikroBeruehrt\)[\s\S]*guard !aktiv, druck\.aktiv[\s\S]*druck = MikroDruck\(\)/);
   const mikro = swift.split('final class ChatMikro:')[1];
   assert.match(mikro, /self\.aufnahme == nummer/);
-  assert.match(mikro, /func abbrechen\(\)[\s\S]*aufnahme = UUID\(\)\s+fertig = nil[\s\S]*sendenNachStopp = false/);
+  assert.match(mikro, /func abbrechen\(auchAbgabe: Bool = false\)[\s\S]*aufnahme = UUID\(\)\s+fertig = nil[\s\S]*sendenNachStopp = false/);
   assert.match(swift, /aufnahmeImBild: some View[\s\S]*?verwerfenKnopf\.foregroundColor\(\.white\)/);
 });
 

@@ -12,7 +12,7 @@ test('Alle sechs Trefferbereiche liegen im Label bzw. vor der Mikrofon-Geste', (
   assert.equal(34 + 2 * rand, 44);
   const flaechen = tasten.split('.eingabeTippflaeche(umgebung.neu)');
   assert.equal(flaechen.length, 7);
-  const symbole = ['"plus"', 'm.stoppen()', 'mic.sendenNachStopp = true', '"waveform"', 'abschicken(', '"mic"'];
+  const symbole = ['"plus"', 'm.stoppen()', 'aufnahmeSenden()', '"waveform"', 'abschicken(', '"mic"'];
   for (const [i, symbol] of symbole.entries()) {
     const teil = flaechen[i].slice(flaechen[i].lastIndexOf(i === 5 ? 'private var micKnopf:' : 'Button'));
     assert.ok(teil.includes(symbol), symbol);

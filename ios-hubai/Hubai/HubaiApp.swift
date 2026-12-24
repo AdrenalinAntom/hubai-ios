@@ -91,6 +91,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         Standort.shared.nachholen()
         WidgetCenter.shared.reloadAllTimelines()
         Weckwort.shared.starten()
+        Task { await FrageVersand.aufraeumen() }
     }
 
     // MARK: Push
@@ -100,6 +101,15 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
     }
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
         Push.fehler = error.localizedDescription; Push.fertig()
+    }
+    // Stiller Hinweis von hubai: Mitteilungen zu beantworteten Fragen verschwinden auch hier
+    func application(_ application: UIApplication, didReceiveRemoteNotification info: [AnyHashable: Any], fetchCompletionHandler fertig: @escaping (UIBackgroundFetchResult) -> Void) {
+        guard let weg = info["erledigt"] as? [String], !weg.isEmpty else { return fertig(.noData) }
+        let zahl = info["zahl"] as? Int
+        Task { @MainActor in
+            await FrageVersand.erledigt(weg, zahl: zahl)
+            fertig(.newData)
+        }
     }
     // Auch bei offener App oben als Banner zeigen
     func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification, withCompletionHandler fertig: @escaping (UNNotificationPresentationOptions) -> Void) {
@@ -137,6 +147,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         let link = nachricht.content.userInfo["link"] as? String ?? "mitteilungen"
         let identitaet = nachricht.identifier + String(r.notification.date.timeIntervalSince1970)
         DispatchQueue.main.async {
+            // Antwort auf eine Rückfrage: geht direkt an hubai, die App bleibt zu.
+            if FrageVersand.annehmen(r, fertig: fertig) { return }
             defer { fertig() }
             guard r.actionIdentifier == UNNotificationDefaultActionIdentifier,
                   self.mitteilungen.insert(identitaet).inserted else { return }
@@ -211,7 +223,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         var oben = presentedViewController
         while let vc = oben {
             (vc as? ChatController)?.modell.sperren()
-            (vc as? ChatController)?.mikro.abbrechen()
+            (vc as? ChatController)?.mikro.abbrechen(auchAbgabe: true)
             vc.viewIfLoaded?.isUserInteractionEnabled = false
             vc.viewIfLoaded?.isHidden = true
             oben = vc.presentedViewController
@@ -911,7 +923,9 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             UNUserNotificationCenter.current().getNotificationSettings { s in
                 let st: String
                 switch s.authorizationStatus { case .authorized, .provisional, .ephemeral: st = "erlaubt"; case .denied: st = "verboten"; default: st = "offen" }
-                self.antwort(id, ["stand": st, "token": Push.token ?? ""])
+                let vorschau: String   // Antworten direkt aus der Mitteilung gehen nur bei „entsperrt“ (HubaiPush/FrageMitteilung.swift)
+                switch s.showPreviewsSetting { case .always: vorschau = "immer"; case .whenAuthenticated: vorschau = "entsperrt"; default: vorschau = "nie" }
+                self.antwort(id, ["stand": st, "token": Push.token ?? "", "vorschau": vorschau])
             }
         case "push-einstellungen":
             if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }

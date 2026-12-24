@@ -1798,6 +1798,10 @@ struct BildVollbild: View {
     @Environment(\.dynamicTypeSize) private var schrift
     @State private var seite: Int
     @State private var versatz: CGFloat = 0
+    @State private var gezoomt = false            // herangezoomt oder zwei Finger drauf: Ziehen verschiebt dann nur das Bild
+    @GestureState private var zieht = false       // geht auch aus, wenn iOS den Zug abbricht (dann kommt kein onEnded)
+    @State private var schliesst = false
+    @State private var zoomZug: CGPoint?          // Zug, in dem gezoomt wurde: Er schließt auch nach dem Rauszoomen nichts mehr
 
     init(auswahl: VollbildAuswahl, aktionen: ChatAktionen, schliessen: @escaping () -> Void) {
         self.auswahl = auswahl
@@ -1812,17 +1816,27 @@ struct BildVollbild: View {
             Color.black.opacity(1.0 - min(0.6, Double(abs(versatz)) / 500.0)).ignoresSafeArea()
             TabView(selection: $seite) {
                 ForEach(Array(auswahl.pfade.enumerated()), id: \.offset) { i, p in
-                    ZoomBild(url: HubaiAPI.dateiURL(p)).tag(i).ignoresSafeArea()
+                    ZoomBild(url: HubaiAPI.dateiURL(p), aktiv: i == seite, zoom: { if i == seite && gezoomt != $0 { gezoomt = $0 } }).tag(i).ignoresSafeArea()
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
             .offset(y: versatz)
             .simultaneousGesture(DragGesture(minimumDistance: 20)
-                .onChanged { v in if abs(v.translation.height) > abs(v.translation.width) { versatz = v.translation.height } }
+                .updating($zieht) { _, an, _ in an = true }
+                .onChanged { v in
+                    if gezoomt { zoomZug = v.startLocation }
+                    guard zoomZug != v.startLocation else { return }
+                    if abs(v.translation.height) > abs(v.translation.width) { versatz = v.translation.height }
+                }
                 .onEnded { v in
-                    if abs(v.translation.height) > 130 && abs(v.translation.height) > abs(v.translation.width) { schliessen() }
-                    else { withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { versatz = 0 } }
+                    let nurZoom = gezoomt || zoomZug == v.startLocation
+                    zoomZug = nil
+                    if !nurZoom && abs(v.translation.height) > 130 && abs(v.translation.height) > abs(v.translation.width) { schliesst = true; schliessen() }
+                    else { zuruecksetzen() }
                 })
+            .onChange(of: gezoomt) { if $0 { zuruecksetzen() } }
+            .onChange(of: zieht) { if !$0 && !schliesst { zuruecksetzen() } }
+            .onChange(of: seite) { _ in gezoomt = false }
             if auswahl.pfade.indices.contains(seite) {
                 bedienung
             } else {
@@ -1830,6 +1844,11 @@ struct BildVollbild: View {
             }
         }
         .statusBarHidden(true)
+    }
+
+    private func zuruecksetzen() {
+        guard versatz != 0 else { return }
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { versatz = 0 }
     }
 
     private var bedienung: some View {
@@ -1900,10 +1919,13 @@ struct BildVollbild: View {
     }
 }
 
-/// Bild zum Zoomen mit zwei Fingern (doppelt tippen = Zoom an/aus)
+/// Bild zum Zoomen mit zwei Fingern (doppelt tippen = Zoom an/aus). Wie in der Fotos-App: Das Bild bleibt mittig,
+/// herangezogen lässt es sich bis an seinen Rand verschieben, und nach dem Weiterblättern steht es wieder ganz da.
 struct ZoomBild: UIViewRepresentable {
     let url: URL?
     var lokal: UIImage? = nil
+    var aktiv = true
+    var zoom: (Bool) -> Void = { _ in }     // herangezoomt oder gerade mit zwei Fingern dran
     func makeCoordinator() -> Helfer { Helfer() }
     func makeUIView(context: Context) -> UIScrollView {
         let s = UIScrollView()
@@ -1924,17 +1946,53 @@ struct ZoomBild: UIViewRepresentable {
         s.addGestureRecognizer(d)
         let c = context.coordinator
         if let lokal { iv.image = lokal }
-        else if let url { BildLader.shared.laden(url) { [weak s] b in iv.image = b; if let s { c.anpassen(s) } } }
+        else if let url { BildLader.shared.laden(url) { [weak s] b in iv.image = b; if let s { s.zoomScale = 1; c.anpassen(s) } } }
         return s
     }
-    func updateUIView(_ s: UIScrollView, context: Context) { DispatchQueue.main.async { context.coordinator.anpassen(s) } }
+    func updateUIView(_ s: UIScrollView, context: Context) {
+        let c = context.coordinator
+        c.zoom = zoom
+        c.aktiv = aktiv
+        DispatchQueue.main.async {
+            c.anpassen(s)
+            if c.aktiv { c.nachmelden() }
+        }
+        // Erst wenn es sicher aus dem Bild ist, sonst schnappt es beim Weiterblättern sichtbar zurück.
+        if !aktiv && s.zoomScale != 1 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { if !c.aktiv { s.zoomScale = 1; c.anpassen(s) } }
+        }
+    }
     final class Helfer: NSObject, UIScrollViewDelegate {
         weak var bild: UIImageView?
+        var zoom: (Bool) -> Void = { _ in }
+        var aktiv = true
+        private var gemeldet = false
         func viewForZooming(in s: UIScrollView) -> UIView? { bild }
+        func scrollViewWillBeginZooming(_ s: UIScrollView, with view: UIView?) { melden(true) }
+        func scrollViewDidZoom(_ s: UIScrollView) { mittig(s); melden(s.isZooming || s.zoomScale > 1.01) }
+        func scrollViewDidEndZooming(_ s: UIScrollView, with view: UIView?, atScale scale: CGFloat) { melden(scale > 1.01) }
+        private func melden(_ an: Bool) {
+            guard an != gemeldet else { return }
+            gemeldet = an
+            zoom(an)
+        }
+        /// Beim Blättern gemeldeter Zoom ging noch an die vorige Seite: noch einmal sagen, sobald diese dran ist.
+        func nachmelden() { zoom(gemeldet) }
+        /// Bild auf die Fläche einpassen: Es ist genau so groß wie das Sichtbare, damit beim Verschieben kein Leerraum dazugehört.
         func anpassen(_ s: UIScrollView) {
-            guard let iv = bild, s.zoomScale == 1 else { return }
-            iv.frame = s.bounds
-            s.contentSize = s.bounds.size
+            guard let iv = bild, s.zoomScale == 1, !s.isZooming else { return }
+            let platz = s.bounds.size
+            var groesse = platz
+            if let b = iv.image?.size, b.width > 0, b.height > 0 {
+                let f = min(platz.width / b.width, platz.height / b.height)
+                groesse = CGSize(width: min(platz.width, b.width * f), height: min(platz.height, b.height * f)) // Rundung darf nichts scrollbar machen
+            }
+            iv.frame = CGRect(origin: .zero, size: groesse)
+            s.contentSize = groesse
+            mittig(s)
+        }
+        private func mittig(_ s: UIScrollView) {
+            bild?.center = CGPoint(x: max(s.contentSize.width, s.bounds.width) / 2, y: max(s.contentSize.height, s.bounds.height) / 2)
         }
         @objc func doppelt(_ g: UITapGestureRecognizer) {
             guard let s = g.view as? UIScrollView else { return }

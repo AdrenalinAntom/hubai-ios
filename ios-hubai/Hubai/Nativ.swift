@@ -487,7 +487,13 @@ struct ChatNachricht: Identifiable, Equatable {
     /// Sendezeit in Unix-Millisekunden, nur wenn hubai einen gültigen Wert geliefert hat (sonst nil, nie abgeleitet).
     var zeit: Double? = nil
     var kennung: String? = nil          // Sendekennung laut Server (erkennt angekommene Nachrichten)
+    var laenge: Int? = nil              // Sekunden einer eigenen Sprachnachricht, solange ihre Blase nur lokal ist
     var sende: SendeZustand? = nil      // nur bei lokalen Blasen, die noch nicht bestätigt sind
+
+    var spracheTitel: String {
+        guard let s = laenge else { return "Sprachnachricht" }
+        return "Sprachnachricht · \(s / 60):" + (s % 60 < 10 ? "0" : "") + "\(s % 60)"
+    }
 
     /// Ganzzahl wie bisher (Nachkommastellen abgeschnitten); nil bei fehlendem, nicht endlichem oder zu großem Wert statt Absturz.
     static func ganz(_ roh: Any?) -> Int? {
@@ -606,6 +612,7 @@ struct SendeRueckgabe: Equatable {
     let text: String
     let anhaenge: [String]
     var grund: String? = nil   // warum hubai die Nachricht abgelehnt hat
+    var sprache = false        // kommt aus einem Diktat
 }
 
 struct SendeVorgang {
@@ -616,6 +623,8 @@ struct SendeVorgang {
     var chat: String                     // wo die Blase steht: Chat-ID oder „neu“ (wechselt nach der Bestätigung auf die echte ID)
     let neuToken: Int                    // gehört zu genau einem „neuen Chat“ (bei Chatwechsel ungültig)
     let sprache: Bool
+    var sekunden: Int? = nil             // Länge der Sprachnachricht
+    var getippt: String? = nil           // was vor der Aufnahme im Feld stand; nil = darin war schon Gesprochenes
 }
 
 struct HubaiTransport: SendeTransport {
@@ -766,6 +775,7 @@ final class ChatModell: ObservableObject {
         vorgaenge.removeAll() // Texte nicht im Speicher behalten; der Server kennt die Kennungen weiter
         nachrichten.removeAll { $0.sende != nil }
         rueckgabe = nil
+        nachlaufEnden()
         stopp()
         kiWechselt = false
         kiUnklar = false
@@ -865,7 +875,7 @@ final class ChatModell: ObservableObject {
 
     private func offeneBlasen() -> [ChatNachricht] {
         vorgaenge.filter { sichtbar($0) }.map {
-            ChatNachricht(id: "lokal-" + $0.auftrag.kennung, wer: "du", text: $0.auftrag.text, ki: nil, anhaenge: $0.auftrag.anhaenge, sprache: $0.sprache, kennung: $0.auftrag.kennung, sende: $0.zustand)
+            ChatNachricht(id: "lokal-" + $0.auftrag.kennung, wer: "du", text: $0.auftrag.text, ki: nil, anhaenge: $0.auftrag.anhaenge, sprache: $0.sprache, kennung: $0.auftrag.kennung, laenge: $0.sekunden, sende: $0.zustand)
         }
     }
     private func blasenMischen() {
@@ -881,6 +891,7 @@ final class ChatModell: ObservableObject {
 
     /// Legt die Sendung an und zeigt die Blase. nil = es wurde nichts angelegt (Eingabe bleibt im Feld).
     func beginnen(_ text: String, anhaenge: [String] = [], sprache: Bool = false, gespraech: Bool = false) -> String? {
+        if schreibtMit { melden(Self.mitschriftHinweis); return nil }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : text
         guard !gesperrt, !t.isEmpty || !anhaenge.isEmpty, !sendet else { return nil }
         if let grund = kiSperrhinweis { melden(grund); return nil }
@@ -893,6 +904,70 @@ final class ChatModell: ObservableObject {
         vorgaenge.append(SendeVorgang(auftrag: a, chat: id, neuToken: neuToken, sprache: sprache))
         blasenMischen()
         return a.kennung
+    }
+
+    // MARK: Sprachnachricht sofort zeigen (b1b734f4e7)
+    // Nach dem Pfeil steht die Blase schon da, während hubai noch mitschreibt. Sie ist von Anfang an ein Vorgang mit
+    // fester Kennung, geht aber erst mit dem fertigen Text raus. Bleibt der Text aus, kommt alles zurück ins Feld.
+
+    static let mitschriftHinweis = "Deine Sprachnachricht wird noch mitgeschrieben."
+    var schreibtMit: Bool { vorgaenge.contains { $0.zustand == .mitschrift } }
+    private func mitschrift(_ kennung: String) -> Int? { index(kennung).flatMap { vorgaenge[$0].zustand == .mitschrift ? $0 : nil } }
+
+    // Die Blase sieht aus wie abgeschickt. Verlässt er die App gleich danach, gibt iOS noch etwa 30 Sekunden zum Fertigwerden.
+    private var nachlauf: UIBackgroundTaskIdentifier = .invalid
+    private var nachlaufFuer: String?       // gehört immer der jüngsten Sprachnachricht
+    private func nachlaufBeginnen(_ kennung: String) {
+        nachlaufEnden()
+        nachlaufFuer = kennung
+        nachlauf = UIApplication.shared.beginBackgroundTask { self.nachlaufEnden() }
+    }
+    private func nachlaufEnden() {
+        guard nachlauf != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(nachlauf)
+        nachlauf = .invalid
+    }
+
+    /// Zeigt die Blase mit dem bisher erkannten Text. nil = es wurde nichts angelegt (Eingabe bleibt im Feld).
+    func diktatBeginnen(_ bisher: String, getippt: String?, anhaenge: [String], sekunden: Int) -> String? {
+        guard !gesperrt, !sendet, !laeuft, !offeneSendung, kiSperrhinweis == nil else { return nil }
+        let a = SendeAuftrag(kennung: SendeKennung.neu(), ziel: id, text: bisher, anhaenge: anhaenge, sprache: true, gespraech: false, ki: istNeu ? ki : nil)
+        // laeuft: Bis der Text da ist, gilt für Chatwechsel, KI-Wahl und weitere Nachrichten dasselbe wie beim Senden.
+        vorgaenge.append(SendeVorgang(auftrag: a, zustand: .mitschrift, laeuft: true, chat: id, neuToken: neuToken, sprache: true, sekunden: sekunden, getippt: getippt))
+        nachlaufBeginnen(a.kennung)
+        sendetAktualisieren(); blasenMischen()
+        return a.kennung
+    }
+
+    func diktatText(_ kennung: String, _ text: String) {
+        guard let i = mitschrift(kennung), vorgaenge[i].auftrag.text != text else { return }
+        vorgaenge[i].auftrag = vorgaenge[i].auftrag.mitText(text)
+        blasenMischen()
+    }
+
+    /// Der Text steht fest: jetzt geht die Nachricht raus, wie jede andere.
+    func diktatSenden(_ kennung: String, _ text: String) async {
+        guard !gesperrt, let i = mitschrift(kennung) else { return }
+        vorgaenge[i].auftrag = vorgaenge[i].auftrag.mitText(text)
+        vorgaenge[i].zustand = .sendet; vorgaenge[i].laeuft = false
+        _ = await ausfuehren(kennung)
+        if nachlaufFuer == kennung { nachlaufEnden() }
+    }
+
+    /// Noch nichts gesendet: Text und Anhänge kommen zurück ins Feld. Ist der Chat nicht mehr offen, bleiben sie dort in der Blase.
+    func diktatZurueck(_ kennung: String, text: String? = nil, grund: String? = nil) {
+        guard !gesperrt, let i = mitschrift(kennung) else { return }
+        let a = text.map { vorgaenge[i].auftrag.mitText($0) } ?? vorgaenge[i].auftrag
+        if sichtbar(vorgaenge[i]) || (a.text.isEmpty && a.anhaenge.isEmpty) {
+            let hier = sichtbar(vorgaenge[i]), gesprochen = a.text != vorgaenge[i].getippt // nichts verstanden: bleibt ein getippter Entwurf
+            vorgaenge.remove(at: i)
+            if hier { rueckgabe = SendeRueckgabe(text: a.text, anhaenge: a.anhaenge, grund: grund, sprache: gesprochen) }
+        } else {
+            vorgaenge[i].auftrag = a
+            vorgaenge[i].zustand = .wiederholbar; vorgaenge[i].laeuft = false; vorgaenge[i].meldung = grund
+        }
+        if nachlaufFuer == kennung { nachlaufEnden() }
+        sendetAktualisieren(); blasenMischen()
     }
 
     /// Sendet (bzw. prüft und sendet erneut) und wartet auf das Ergebnis. true = angekommen.
@@ -940,7 +1015,7 @@ final class ChatModell: ObservableObject {
             // Der Server sagt ausdrücklich „nichts gesendet“: Inhalt zurück ins Feld, Grund zeigen.
             let a = vorgaenge[i].auftrag
             vorgaenge.remove(at: i)
-            rueckgabe = SendeRueckgabe(text: a.text, anhaenge: a.anhaenge, grund: e.meldung)
+            rueckgabe = SendeRueckgabe(text: a.text, anhaenge: a.anhaenge, grund: e.meldung, sprache: a.sprache)
         } else {
             vorgaenge[i].laeuft = false
             vorgaenge[i].zustand = e.zustand
@@ -988,7 +1063,7 @@ final class ChatModell: ObservableObject {
             guard sichtbar(vorgaenge[j]) else { vorgaenge[j].laeuft = false; vorgaenge[j].zustand = .verworfen; return } // Chat gewechselt: Text bleibt in der Blase
             vorgaenge.remove(at: j)
             sendetAktualisieren(); blasenMischen()
-            rueckgabe = SendeRueckgabe(text: a.text, anhaenge: a.anhaenge)
+            rueckgabe = SendeRueckgabe(text: a.text, anhaenge: a.anhaenge, sprache: a.sprache)
         } else {
             _ = await anwenden(kennung, r)
         }
@@ -1009,7 +1084,7 @@ final class ChatModell: ObservableObject {
         let a = vorgaenge[i].auftrag
         vorgaenge.remove(at: i)
         sendetAktualisieren(); blasenMischen()
-        rueckgabe = SendeRueckgabe(text: a.text, anhaenge: a.anhaenge)
+        rueckgabe = SendeRueckgabe(text: a.text, anhaenge: a.anhaenge, sprache: a.sprache)
     }
 
     /// gespraech: aus dem Sprachmodus, die Antwort wird vorgelesen (Hubai antwortet dann kurz und gesprochen)
@@ -1666,7 +1741,7 @@ struct ChatAnsicht: View {
                     Color.black.ignoresSafeArea()
                     TabView(selection: $lokaleSeite) {
                         ForEach(lokaleBilder.indices, id: \.self) { i in
-                            ZoomBild(url: nil, lokal: lokaleBilder[i]).tag(i)
+                            ZoomBild(url: nil, lokal: lokaleBilder[i], aktiv: i == lokaleSeite).tag(i)
                         }
                     }.tabViewStyle(.page)
                     Button { lokaleBilder = [] } label: {
@@ -1724,6 +1799,7 @@ struct ChatAnsicht: View {
             guard let r = r else { return }
             eingabe = [r.text, eingabe].filter { !$0.isEmpty }.joined(separator: "\n")
             anhangEntwuerfe = r.anhaenge.map { AnhangEntwurf(pfad: $0) } + anhangEntwuerfe.filter { e in !r.anhaenge.contains { $0 == e.pfad } }
+            if r.sprache { ausSprache = true }
             if let grund = r.grund { if umgebung.neu { entwurfFehler = grund } else { m.melden(grund) } }
             m.rueckgabe = nil
         }
@@ -1757,12 +1833,13 @@ struct ChatAnsicht: View {
     }
 
     private var verlustFrage: String {
-        m.ungeklaert ? "Eine Nachricht ist noch nicht bestätigt. Ihr Text geht beim Verlassen verloren." : "Entwurf verwerfen?"
+        m.schreibtMit ? "Deine Sprachnachricht wird noch mitgeschrieben. Beim Verlassen geht sie verloren." :
+            m.ungeklaert ? "Eine Nachricht ist noch nicht bestätigt. Ihr Text geht beim Verlassen verloren." : "Entwurf verwerfen?"
     }
 
     /// Andere Seiten schließen den Chat: nicht, solange dort eine unbestätigte Nachricht steht.
     private func seiteOeffnen(_ z: [String: Any]) {
-        guard !m.ungeklaert else { m.melden(m.offeneSendung ? "Bitte zuerst die offene Nachricht klären." : "In einem anderen Chat ist noch eine Nachricht offen."); return }
+        guard !m.ungeklaert else { m.melden(m.schreibtMit ? ChatModell.mitschriftHinweis : m.offeneSendung ? "Bitte zuerst die offene Nachricht klären." : "In einem anderen Chat ist noch eine Nachricht offen."); return }
         umgebung.gehe(z)
     }
 
@@ -1779,7 +1856,7 @@ struct ChatAnsicht: View {
         let mid = m.id
         a.gehe = { z in
             guard !wechselGesperrt else {
-                m.melden(mic.hoert || mic.prueft ? "Bitte zuerst das Diktat abschließen." : "Bitte zuerst den Entwurf abschließen.")
+                m.melden(m.schreibtMit ? ChatModell.mitschriftHinweis : mic.hoert || mic.prueft ? "Bitte zuerst das Diktat abschließen." : "Bitte zuerst den Entwurf abschließen.")
                 return
             }
             var z = z; if z["b"] as? String == "hubai" { z["id"] = mid }; seiteOeffnen(z) }
@@ -2168,6 +2245,8 @@ struct ChatAnsicht: View {
         }
     }
 
+    private var mitschriftText: String? { m.schreibtMit ? m.nachrichten.last?.text : nil }
+
     private func verlaufListe(_ leser: ScrollViewProxy) -> some View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: umgebung.neu ? 13 : 18) {
@@ -2184,7 +2263,7 @@ struct ChatAnsicht: View {
                         nachricht(n, i).id(n.id)
                     }
                     ForEach(m.freigaben.filter { $0.status == "wartet" }) { f in freigabeKarte(f) }
-                    if m.laeuft || m.sendet { liveTeil.id("denkt").transition(umgebung.neu ? .identity : .opacity) }
+                    if m.laeuft || (m.sendet && !m.schreibtMit) { liveTeil.id("denkt").transition(umgebung.neu ? .identity : .opacity) }
                     if let f = m.fehler {
                         Label(f, systemImage: "wifi.exclamationmark").font(.footnote).foregroundColor(.red).padding(.top, 4)
                     }
@@ -2248,6 +2327,8 @@ struct ChatAnsicht: View {
             .onChange(of: m.schritte.count) { _ in if amEnde { withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) } } }
             .onChange(of: m.entwurf.count / 40) { _ in if amEnde { withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.2)) { leser.scrollTo("ende", anchor: .bottom) } } }
             .onChange(of: m.sendet) { an in if an { withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) } } }
+            // Die eigene Blase wächst beim Mitschreiben, danach folgt darunter der Sendestatus.
+            .onChange(of: mitschriftText) { _ in if amEnde { leser.scrollTo("ende", anchor: .bottom) } }
             .onChange(of: fokus) { an in
                 // Vor dem Einblenden entscheiden, da die Tastatur den Endmarker verschieben kann.
                 fokusFolge &+= 1
@@ -2345,7 +2426,11 @@ struct ChatAnsicht: View {
             if !text.isEmpty || n.sprache {
                 VStack(alignment: .trailing, spacing: 3) {
                     VStack(alignment: .leading, spacing: 3) {
-                        if n.sprache { Label("Sprachnachricht", systemImage: "mic.fill").font(.caption2.weight(.semibold)).foregroundColor(.white.opacity(0.85)) }
+                        if n.sprache {
+                            Label(n.spracheTitel, systemImage: "mic.fill")
+                                .font(.caption2.weight(.semibold)).monospacedDigit().foregroundColor(.white.opacity(0.85))
+                        }
+                        if n.sende == .mitschrift { SprachWelle(ruhig: systemRuhe || stil.wenigBewegung) }
                         if !text.isEmpty {
                             // Codezaun, eingerückte Zeile oder Inline-Code: auch Links im Original zeigen.
                             let codeMuster = #"(?m)^ {0,3}(?:```|~~~)|^(?: {4}| {0,3}\t)[ \t]*\S|`[^`]+`"#
@@ -2392,8 +2477,9 @@ struct ChatAnsicht: View {
     /// Ehrlicher Sendestatus unter der eigenen Blase; erneut gesendet wird nur auf Tippen (gleiche Kennung).
     @ViewBuilder private func sendeLeiste(_ z: SendeZustand, _ k: String) -> some View {
         VStack(alignment: .trailing, spacing: 6) {
-            Text(z.text).font(.caption).foregroundColor(z == .sendet || z == .gesendet ? stil.leise : Color.orange)
-            if let hinweis = m.sendeMeldung(k), !hinweis.isEmpty, z != .sendet, z != .gesendet { Text(hinweis).font(.caption2).foregroundColor(stil.leise).multilineTextAlignment(.trailing) }
+            let ruhig = z == .mitschrift || z == .sendet || z == .gesendet
+            Text(z.text).font(.caption).foregroundColor(ruhig ? stil.leise : Color.orange)
+            if let hinweis = m.sendeMeldung(k), !hinweis.isEmpty, !ruhig { Text(hinweis).font(.caption2).foregroundColor(stil.leise).multilineTextAlignment(.trailing) }
             // Drei bis vier Knöpfe passen auf schmalen Geräten nicht nebeneinander.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) { sendeKnoepfe(z, k) }
@@ -2405,6 +2491,12 @@ struct ChatAnsicht: View {
     }
 
     @ViewBuilder private func sendeKnoepfe(_ z: SendeZustand, _ k: String) -> some View {
+        if z == .mitschrift {
+            Button {
+                mic.abbrechen(auchAbgabe: true)
+                m.diktatZurueck(k)
+            } label: { sendeText("Zurück ins Feld") }
+        }
         if z.kannPruefen { Button { Task { await m.sendungPruefen(k) } } label: { sendeText("Status prüfen") } }
         if z.kannErneut { Button { Task { await m.sendungErneut(k) } } label: { sendeText("Erneut senden") } }
         if z.kannZurueck { Button { Task { await m.sendungZurueck(k) } } label: { sendeText("Zurück ins Feld") } }
@@ -2975,13 +3067,7 @@ struct ChatAnsicht: View {
             .accessibilityLabel("Stopp")
         } else if mic.hoert {
             // Antonius 13.12.: wie Claude, aus der Aufnahme wird rechts ein Pfeil zum direkten Abschicken
-            Button {
-                guard aufnahmeSendbar else { return }
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                diktatVergleich = diktatStand
-                mic.sendenNachStopp = true
-                mic.stop()
-            } label: {
+            Button { aufnahmeSenden() } label: {
                 ZStack {
                     Circle().fill(stil.sendefarbe)
                     if !mic.bereit || mic.prueft || mic.sendenNachStopp { ProgressView().tint(.white) }
@@ -2995,7 +3081,11 @@ struct ChatAnsicht: View {
             .accessibilityLabel("Aufnahme senden")
             .transition(.scale.combined(with: .opacity))
         } else if leer {
-            Button { fokus = false; sprachmodus = true } label: {
+            Button {
+                // Nach dem Pfeil liegt dieser Knopf an derselben Stelle: Ein Doppeltipp darf das Mitschreiben nicht abbrechen.
+                guard !mic.abgegeben else { m.melden(ChatModell.mitschriftHinweis); return }
+                fokus = false; sprachmodus = true
+            } label: {
                 Image(systemName: "waveform").font(.system(size: 15, weight: .bold)).foregroundColor(umgebung.neu ? .white : (stil.hell ? .white : .black))
                     .frame(width: 34, height: 34).background(Circle().fill(umgebung.neu ? stil.sendefarbe : stil.text))
                     .eingabeTippflaeche(umgebung.neu)
@@ -3004,6 +3094,38 @@ struct ChatAnsicht: View {
         } else {
             sendenKnopf
         }
+    }
+
+    /// Pfeil während der Aufnahme. Neues Aussehen: Die Blase steht sofort im Chat, das Feld ist frei und hubai schreibt im
+    /// Hintergrund zu Ende mit. Geht das gerade nicht (z. B. Hubai antwortet noch), wartet das Diktat wie bisher in der Eingabe.
+    private func aufnahmeSenden() {
+        guard aufnahmeSendbar else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let davor = eingabe
+        if umgebung.neu, mic.abgebbar, diktatStand != nil, anhaenge.count <= 10,
+           let k = m.diktatBeginnen(mitDiktat(mic.text, nach: davor), getippt: ausSprache && !davor.isEmpty ? nil : davor, anhaenge: anhaenge, sekunden: mic.sekunden) {
+            eingabe = ""
+            ausSprache = false
+            anhangEntwuerfe = []
+            entwurfFehler = nil
+            UIAccessibility.post(notification: .announcement, argument: "Sprachnachricht wird mitgeschrieben")
+            mic.abgeben(text: { m.diktatText(k, mitDiktat($0, nach: davor)) },
+                        fertig: { text, fehler in diktatFertig(k, mitDiktat(text, nach: davor), leer: text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, fehler: fehler) })
+            return
+        }
+        diktatVergleich = diktatStand
+        mic.sendenNachStopp = true
+        mic.stop()
+    }
+
+    private func diktatFertig(_ kennung: String, _ text: String, leer: Bool, fehler: String?) {
+        let grund = fehler ?? (leer ? "Ich habe nichts verstanden. Dein Entwurf bleibt erhalten." :
+            text.utf16.count > 20000 ? "Bitte höchstens 20.000 Zeichen pro Nachricht senden." : nil)
+        if let grund {
+            UIAccessibility.post(notification: .announcement, argument: grund)
+            return m.diktatZurueck(kennung, text: text, grund: grund)
+        }
+        Task { await m.diktatSenden(kennung, text) }
     }
 
     private var sendenKnopf: some View {
@@ -3016,7 +3138,7 @@ struct ChatAnsicht: View {
                 .background(Circle().fill(aus ? Color.gray.opacity(0.5) : stil.sendefarbe))
                 .eingabeTippflaeche(umgebung.neu)
         }
-        .disabled(aus)
+        .disabled(aus && !m.schreibtMit) // dann sagt der Tipp, worauf die Nachricht wartet
         .accessibilityLabel("Senden")
     }
 
@@ -3109,7 +3231,7 @@ struct ChatAnsicht: View {
         .accessibilityAction {
             guard !druck.aktiv, !mikroBeruehrt, !mic.prueft, !verlassen, !wechselt else { return }
             if mic.hoert { mic.stop() }
-            else if !m.laeuft && !m.sendet {
+            else if !m.laeuft && (!m.sendet || mic.abgegeben) {
                 diktatStarten()
                 mic.halten = false
             }
@@ -3117,6 +3239,7 @@ struct ChatAnsicht: View {
     }
 
     private func diktatStarten() {
+        guard !mic.abgegeben else { m.melden(ChatModell.mitschriftHinweis); return }
         // In der alten Ansicht kann schon das Loslassen den Versand auslösen.
         diktatVergleich = umgebung.neu ? nil : diktatStand
         fokus = false
@@ -3175,6 +3298,11 @@ struct ChatAnsicht: View {
     }
 
     private func abschicken(sprache: Bool) {
+        guard !m.schreibtMit else {
+            m.melden(ChatModell.mitschriftHinweis)
+            UIAccessibility.post(notification: .announcement, argument: ChatModell.mitschriftHinweis)
+            return
+        }
         let t = eingabe
         let mit = anhaenge
         guard !(t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && mit.isEmpty), hochladend == 0 else { return }
@@ -3544,6 +3672,29 @@ struct LiveAntwort: View {
     }
 }
 
+/// Ruhige Wellenform in der eigenen Blase, solange hubai eine Sprachnachricht noch mitschreibt
+private struct SprachWelle: View {
+    let ruhig: Bool
+    private static let hoehen: [CGFloat] = [6, 11, 17, 9, 14, 20, 12, 7, 15, 19, 10, 16, 8, 13, 6]
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 15, paused: ruhig)) { zeit in
+            HStack(spacing: 3) {
+                ForEach(Self.hoehen.indices, id: \.self) { i in
+                    Capsule().frame(width: 3, height: hoehe(i, zeit.date.timeIntervalSinceReferenceDate))
+                }
+            }
+        }
+        .frame(height: 20)
+        .foregroundColor(.white.opacity(0.85))
+        .accessibilityHidden(true)
+    }
+
+    private func hoehe(_ i: Int, _ zeit: TimeInterval) -> CGFloat {
+        ruhig ? Self.hoehen[i] : Self.hoehen[i] * CGFloat(0.65 + 0.35 * sin(zeit * 6 + Double(i) * 0.9))
+    }
+}
+
 /// Sprechen im nativen Chat: nutzt dieselbe Spracherkennung wie die Seite (Sprache.shared)
 @MainActor
 final class ChatMikro: ObservableObject {
@@ -3553,6 +3704,11 @@ final class ChatMikro: ObservableObject {
     @Published var halten = true
     @Published var prueft = false   // Mikrofon ist aus, hubai prüft den Text noch (genaue Erkennung)
     var sendenNachStopp = false
+    // Nach dem Pfeil: Das Mikrofon ist aus und die Eingabe schon wieder frei, hubai schreibt noch zu Ende mit.
+    @Published private(set) var abgegeben = false
+    private var zwischenstand: ((String) -> Void)?
+    private var seit: Date?
+    var sekunden: Int { seit.map { max(0, Int(Date().timeIntervalSince($0).rounded())) } ?? 0 }
     private var aufnahme = UUID()
     // Die UUID trennt eigene Versuche, die Startnummer auch andere Mikrofonbenutzer.
     private var mikroStart: Int?
@@ -3563,7 +3719,7 @@ final class ChatMikro: ObservableObject {
     func start(fertig: @escaping (String, String?) -> Void) {
         self.fertig = fertig
         text = ""; pegel = 0; halten = true; sendenNachStopp = false; prueft = false
-        bereit = false
+        bereit = false; seit = nil
         hoert = true
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         let nummer = UUID()
@@ -3575,7 +3731,7 @@ final class ChatMikro: ObservableObject {
             }
         }, bereit: { [weak self] in
             guard let self, self.aufnahme == nummer, self.hatMikro else { return }
-            self.bereit = true
+            self.bereit = true; self.seit = Date()
         }, startErsetzt: { [weak self] in
             Task { @MainActor in
                 guard let self, self.aufnahme == nummer else { return }
@@ -3586,15 +3742,15 @@ final class ChatMikro: ObservableObject {
     }
 
     private func mikroWechsel() {
-        guard hoert else { return }
+        guard hoert || abgegeben else { return }
         hoert = false; bereit = false; prueft = false
-        sendenNachStopp = false
+        sendenNachStopp = false; abgegeben = false; zwischenstand = nil
         let f = fertig; fertig = nil
         f?(text, "Das Mikrofon wurde gewechselt. Bitte prüfe deinen Entwurf.")
     }
 
     private func empfang(_ d: [String: Any]) {
-        guard hoert else { return }
+        guard hoert || abgegeben else { return }
         if !hatMikro {
             // Ein anderer Start schließt den alten Versuch mit dem bisherigen Text ab.
             guard d["fertig"] as? Bool == true else { return }
@@ -3604,9 +3760,10 @@ final class ChatMikro: ObservableObject {
         }
         if d["art"] as? String == "pegel" { pegel = (d["wert"] as? Float).map(Double.init) ?? (d["wert"] as? Double) ?? 0; return }
         if d["fehler"] == nil { text = d["text"] as? String ?? text }
-        if d["prueft"] as? Bool == true { prueft = true; pegel = 0 }
+        if abgegeben { zwischenstand?(text) }
+        else if d["prueft"] as? Bool == true { prueft = true; pegel = 0 }
         if d["fertig"] as? Bool == true {
-            hoert = false; prueft = false
+            hoert = false; prueft = false; abgegeben = false; zwischenstand = nil
             let f = fertig; fertig = nil
             f?(text, d["fehler"] as? String)
         }
@@ -3625,12 +3782,25 @@ final class ChatMikro: ObservableObject {
         Sprache.shared.stop()
     }
 
-    func abbrechen() {
-        guard hoert else { return }
+    var abgebbar: Bool { hoert && bereit && !prueft && hatMikro }
+
+    /// Aufnahme beenden und die Eingabe sofort freigeben. Zwischenstände und das Ergebnis gehen an die Blase (nur, wenn abgebbar).
+    func abgeben(text: @escaping (String) -> Void, fertig: @escaping (String, String?) -> Void) {
+        guard abgebbar else { return }
+        zwischenstand = text
+        self.fertig = fertig
+        abgegeben = true
+        hoert = false; bereit = false; pegel = 0
+        Sprache.shared.stop()
+    }
+
+    /// Ein schon abgegebenes Diktat läuft weiter, außer der Chat wird geschlossen oder er holt es zurück ins Feld.
+    func abbrechen(auchAbgabe: Bool = false) {
+        guard hoert || (auchAbgabe && abgegeben) else { return }
         let meine = hatMikro
         aufnahme = UUID()
-        fertig = nil
-        hoert = false
+        fertig = nil; zwischenstand = nil
+        hoert = false; abgegeben = false
         prueft = false
         sendenNachStopp = false
         if meine { Sprache.shared.abbrechen() }
@@ -3685,7 +3855,7 @@ final class ChatController: UIHostingController<ChatAnsicht> {
     }
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        if isBeingDismissed || presentingViewController == nil { modell.sperren(); mikro.abbrechen(); zu?(); zu = nil }
+        if isBeingDismissed || presentingViewController == nil { modell.sperren(); mikro.abbrechen(auchAbgabe: true); zu?(); zu = nil }
     }
     override var preferredStatusBarStyle: UIStatusBarStyle { hell ? .darkContent : .lightContent }
 }

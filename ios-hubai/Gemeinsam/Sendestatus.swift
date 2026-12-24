@@ -15,10 +15,11 @@ import Foundation
 
 /// Zustand einer Sendung, wie er in der Blase steht.
 enum SendeZustand: String, Equatable {
-    case sendet, arbeit, unklar, wiederholbar, konflikt, verworfen, gesendet
+    case mitschrift, sendet, arbeit, unklar, wiederholbar, konflikt, verworfen, gesendet
 
     var text: String {
         switch self {
+        case .mitschrift: return "Wird mitgeschrieben …" // Sprachnachricht, von der hubai noch nichts als Sendung kennt
         case .sendet: return "Wird gesendet …"
         case .arbeit: return "Wird noch verarbeitet"
         case .unklar: return "Status unklar. Bitte Status prüfen."
@@ -31,7 +32,7 @@ enum SendeZustand: String, Equatable {
 
     var kannPruefen: Bool { self == .arbeit || self == .unklar || self == .konflikt || self == .verworfen }
     var kannErneut: Bool { self == .unklar || self == .wiederholbar }
-    var kannZurueck: Bool { self != .sendet && self != .arbeit && self != .gesendet }
+    var kannZurueck: Bool { self != .mitschrift && self != .sendet && self != .arbeit && self != .gesendet }
 }
 
 /// Alles, was zum (wiederholten) Senden einer Nachricht gehört. Nur im Arbeitsspeicher.
@@ -44,6 +45,11 @@ struct SendeAuftrag: Equatable {
     let gespraech: Bool
     let ki: String?           // nur für einen neuen Chat
     var erstellt = Date()     // Zeitpunkt der ursprünglichen Sendung (für die 7-Tage-Frist des Servers)
+
+    /// Nur vor dem ersten Senden: Der Text einer Sprachnachricht steht erst nach dem Mitschreiben fest.
+    func mitText(_ neu: String) -> SendeAuftrag {
+        SendeAuftrag(kennung: kennung, ziel: ziel, text: neu, anhaenge: anhaenge, sprache: sprache, gespraech: gespraech, ki: ki)
+    }
 
     func daten() -> [String: Any] {
         var d: [String: Any] = ["id": ziel, "text": text, "anhaenge": anhaenge, "kennung": kennung]

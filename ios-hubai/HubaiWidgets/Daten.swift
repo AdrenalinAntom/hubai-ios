@@ -112,6 +112,32 @@ struct WMitteilungen: Codable {
     var ungelesen: Int?
     var letzte: [WMitteilung]?
 }
+/// Offene Rückfrage (server.mjs widgetFrage). optionen stehen nur da, wenn hubai sie für das Widget freigegeben hat.
+struct WFrage: Codable, Hashable {
+    var k: String
+    var v: String
+    var frage: String
+    var von: String?
+    var optionen: [String]?
+    var frei: Bool?
+    var direkt: Bool?
+    var dazu: String?
+    var link: String?
+
+    /// Nur damit gibt es Knöpfe im Widget.
+    var antwortbar: Frage? {
+        guard direkt == true, optionen?.isEmpty == false else { return nil }
+        return Frage(k: k, v: v, text: frage, optionen: optionen, frei: frei, dazu: dazu)
+    }
+    var ziel: URL {
+        let l = (link ?? "").addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        return URL(string: l.isEmpty ? "hubai://fragen" : "hubai://link/" + l) ?? URL(string: "hubai://fragen")!
+    }
+}
+struct WFragen: Codable {
+    var anzahl: Int?
+    var liste: [WFrage]?
+}
 struct WFrist: Codable, Hashable {
     var id: String?
     var name: String
@@ -130,6 +156,7 @@ struct WDaten: Codable {
     var projekte: WProjekte?
     var mitteilungen: WMitteilungen?
     var fristen: [WFrist]?
+    var fragen: WFragen?
     /// nicht vom Server: true = letzter gespeicherter Stand (hubai gerade nicht erreichbar)
     var alt: Bool?
     var zeit: Double?
@@ -167,6 +194,7 @@ struct WDaten: Codable {
             projekte: WProjekte(warten: 1, frage: "Kalender statt Finanzen unten?", laufen: 2, liste: [ProjektInfo(id: "p1", name: "Hubai", icon: "chat")]),
             mitteilungen: WMitteilungen(ungelesen: 2, letzte: [WMitteilung(titel: "Sauger fertig", text: "Wohnung gesaugt"), WMitteilung(titel: "Paket kommt", text: "heute 14–16 Uhr")]),
             fristen: [WFrist(id: "v1", name: "Handyvertrag", kuendigen_bis: "2026-12-15")],
+            fragen: WFragen(anzahl: 2, liste: [WFrage(k: "c-0000000000000000", v: "000000000000", frage: "Soll ich die Packliste nach Tagen sortieren?", von: "Urlaub", optionen: ["Ja", "Nein"], frei: false, direkt: true)]),
             alt: nil)
     }
 }
@@ -245,6 +273,41 @@ enum Hubai {
     }
 
     static func tun(_ body: [String: Any]) async throws {
+        try await aktion {
+            let (daten, antwort) = try await URLSession.shared.data(for: anfrage("widget-tun", body))
+            guard (antwort as? HTTPURLResponse)?.statusCode == 200,
+                  let ergebnis = try JSONSerialization.jsonObject(with: daten) as? [String: Any],
+                  !ergebnis.isEmpty, ergebnis["gesperrt"] as? Bool != true,
+                  ergebnis["ok"] as? Bool != false, ergebnis["fehler"] == nil else {
+                throw URLError(.badServerResponse)
+            }
+        }
+        _ = await laden()
+    }
+
+    /// Rückfrage beantworten. Bestätigt ist sie erst, wenn hubai es sagt. Ohne klare Antwort steht genau das im Widget.
+    static func antworten(_ a: FrageAntwort) async {
+        // Ein zweiter Tipp ändert nichts, solange die erste Antwort unterwegs ist oder genau diese Fassung schon abgeschlossen ist.
+        // iOS zeichnet die Knöpfe erst nach dem Ende der Aktion neu, darum kommen solche Tipps noch an.
+        if let m = FragenMeldung.lesen(Date()), (m.stand == .unterwegs && m.frisch(Date())) || (m.danach == nil && m.k == a.k && m.v == a.v) { return }
+        // Vor dem Senden merken: Bis die Antwort feststeht, hat das Widget keine Knöpfe.
+        FragenMeldung.merken(.unterwegs, a)
+        var ergebnis = FrageErgebnis.nichtGesendet
+        try? await aktion {
+            ergebnis = .unklar
+            let (daten, antwort) = try await URLSession.shared.data(for: anfrage("frage-antworten", a.daten(weg: "widget")))
+            guard let h = antwort as? HTTPURLResponse else { return }
+            ergebnis = FrageErgebnis(status: h.statusCode, antwort: (try? JSONSerialization.jsonObject(with: daten)) as? [String: Any] ?? [:])
+        }
+        FragenMeldung.merken(ergebnis, a)
+        WidgetCenter.shared.reloadAllTimelines()
+        _ = await laden()
+        // iOS zeichnet das Widget erst nach dem Ende dieser Aktion neu. Die Rückmeldung zählt darum ab jetzt.
+        FragenMeldung.merken(ergebnis, a)
+    }
+
+    // Gemeinsamer Schutz für alles, was ein Widget auslöst.
+    private static func aktion(_ ausfuehren: @escaping @MainActor () async throws -> Void) async throws {
         defer { WidgetCenter.shared.reloadAllTimelines() }
         guard !UserDefaults.standard.bool(forKey: offline),
               let datum = UserDefaults.standard.object(forKey: zeit) as? Date,
@@ -256,15 +319,42 @@ enum Hubai {
             guard try await zugelassen(), vorher == abruf.stand, WidgetSchutz.gueltig(datum) else {
                 throw URLError(.resourceUnavailable)
             }
-            let (daten, antwort) = try await URLSession.shared.data(for: anfrage("widget-tun", body))
-            guard (antwort as? HTTPURLResponse)?.statusCode == 200,
-                  let ergebnis = try JSONSerialization.jsonObject(with: daten) as? [String: Any],
-                  !ergebnis.isEmpty, ergebnis["gesperrt"] as? Bool != true,
-                  ergebnis["ok"] as? Bool != false, ergebnis["fehler"] == nil else {
-                throw URLError(.badServerResponse)
-            }
+            try await ausfuehren()
         }, verwerfen: cacheEntfernen)
-        _ = await laden()
+    }
+}
+
+/// Was aus der letzten Antwort im Widget wurde. Ohne Wortlaut, nur im Speicher der Widgets.
+struct FragenMeldung: Codable {
+    let ergebnis: String
+    let k: String            // zu welcher Frage
+    let v: String            // und welcher Fassung
+    let zeit: Date
+
+    private static let fach = "hubai.widget.frage"
+    private static let sichtbar: TimeInterval = 3600     // länger als ein regulärer Abruf (15 Minuten)
+
+    static func merken(_ e: FrageErgebnis, _ a: FrageAntwort) {
+        UserDefaults.standard.set(try? JSONEncoder().encode(FragenMeldung(ergebnis: e.rawValue, k: a.k, v: a.v, zeit: Date())), forKey: fach)
+    }
+    static func lesen(_ jetzt: Date) -> FragenMeldung? {
+        guard let d = UserDefaults.standard.data(forKey: fach), let m = try? JSONDecoder().decode(FragenMeldung.self, from: d),
+              (0..<sichtbar).contains(jetzt.timeIntervalSince(m.zeit)) else { return nil }
+        return m
+    }
+    var stand: FrageErgebnis { FrageErgebnis(rawValue: ergebnis) ?? .unklar }
+    /// Gerade erst passiert: Das Widget zeigt zuerst nur die Rückmeldung.
+    func frisch(_ jetzt: Date) -> Bool { jetzt < zeit.addingTimeInterval(20) }
+    /// So lange stehen keine Knöpfe da, gerechnet ab dem Moment, in dem die Rückmeldung erscheint. Ein zweiter Tipp trifft
+    /// so nie die nächste Frage, auch wenn der Abruf dazwischen lange dauert.
+    func ruheBis(_ gezeigt: Date) -> Date { max(gezeigt.addingTimeInterval(4), stand == .unterwegs ? zeit.addingTimeInterval(20) : gezeigt) }
+    /// Danach bleibt nur stehen, was noch offen ist: Eine abgebrochene Sendung gilt als nicht bestätigt.
+    var danach: FrageErgebnis? {
+        switch stand {
+        case .gesendet, .erledigt, .geaendert: return nil
+        case .unterwegs: return .unklar
+        default: return stand
+        }
     }
 }
 

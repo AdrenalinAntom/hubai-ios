@@ -251,6 +251,13 @@ struct SendestatusTests {
         precondition(SendeZustand.wiederholbar.kannErneut && !SendeZustand.verworfen.kannErneut)
         precondition(!SendeZustand.unklar.text.lowercased().contains("nicht angekommen") && !SendeZustand.konflikt.text.lowercased().contains("nicht angekommen"))
 
+        // 13. Sprachnachricht: Beim Mitschreiben gibt es noch nichts zu prüfen, zu wiederholen oder beim Server zu sperren.
+        //     Der fertige Text ändert weder Kennung noch Ziel, Anhänge oder KI.
+        precondition(!SendeZustand.mitschrift.kannPruefen && !SendeZustand.mitschrift.kannErneut && !SendeZustand.mitschrift.kannZurueck)
+        let roh = SendeAuftrag(kennung: SendeKennung.neu(), ziel: "neu", text: "Hal", anhaenge: ["a.png"], sprache: true, gespraech: false, ki: "claude")
+        let ganz = roh.mitText("Hallo")
+        precondition(ganz.kennung == roh.kennung && ganz.text == "Hallo" && ganz.ziel == "neu" && ganz.anhaenge == ["a.png"] && ganz.sprache && ganz.ki == "claude")
+
         print("Sendestatus-Tests ok")
     }
 }

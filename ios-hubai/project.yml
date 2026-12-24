@@ -86,7 +86,8 @@ targets:
     type: app-extension
     platform: iOS
     deploymentTarget: "16.0"
-    sources: [HubaiPush]
+    # Frage.swift: Rückfragen mit Antwortknöpfen, gleiche Prüfung wie App und Widget
+    sources: [HubaiPush, Gemeinsam/Frage.swift]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: de.huntervsrunner.hubai.push

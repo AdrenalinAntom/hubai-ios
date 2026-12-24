@@ -123,12 +123,18 @@ struct LageKonfig: WidgetConfigurationIntent {
     func perform() async throws -> some IntentResult { .result() }
 }
 
+struct FragenKonfig: WidgetConfigurationIntent {
+    static let title: LocalizedStringResource = "Rückfragen"
+    init() {}
+    func perform() async throws -> some IntentResult { .result() }
+}
+
 enum KurzWert: String, AppEnum {
-    case hubai, termin, aufgaben, einkauf, geraet, mitteilungen, entscheidungen, konto
+    case hubai, termin, aufgaben, einkauf, geraet, mitteilungen, fragen, entscheidungen, konto
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Wert"
     static let caseDisplayRepresentations: [KurzWert: DisplayRepresentation] = [
         .hubai: "Hubai-Knopf (sprechen)", .termin: "Nächster Termin", .aufgaben: "Aufgaben heute", .einkauf: "Einkaufsliste",
-        .geraet: "Gerät (Heizung, Licht, Sauger …)", .mitteilungen: "Ungelesene Mitteilungen", .entscheidungen: "Offene Entscheidungen", .konto: "Kontostand",
+        .geraet: "Gerät (Heizung, Licht, Sauger …)", .mitteilungen: "Ungelesene Mitteilungen", .fragen: "Offene Rückfragen", .entscheidungen: "Offene Entscheidungen", .konto: "Kontostand",
     ]
 }
 struct KurzKonfig: WidgetConfigurationIntent {
@@ -151,6 +157,22 @@ struct AbhakenIntent: AppIntent {
     init(id: String) { self.id = id }
     func perform() async throws -> some IntentResult {
         try await Hubai.tun(["art": "abhaken", "id": id])
+        return .result()
+    }
+}
+
+struct FrageAntwortIntent: AppIntent {
+    static let title: LocalizedStringResource = "Rückfrage beantworten"
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
+    static let isDiscoverable: Bool = false
+    @Parameter(title: "Frage") var frage: String
+    @Parameter(title: "Fassung") var fassung: String
+    @Parameter(title: "Auswahl") var auswahl: Int
+    @Parameter(title: "Antwort") var titel: String
+    init() {}
+    init(_ f: Frage, _ i: Int) { frage = f.k; fassung = f.v; auswahl = i; titel = f.optionen[i] }
+    func perform() async throws -> some IntentResult {
+        if let a = FrageAntwort(k: frage, v: fassung, auswahl: auswahl, titel: titel) { await Hubai.antworten(a) }
         return .result()
     }
 }

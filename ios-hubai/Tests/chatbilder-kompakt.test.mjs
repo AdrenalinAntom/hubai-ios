@@ -33,12 +33,38 @@ test('Jede Bildkachel hat eine benannte Vollbildaktion für ihre eigene Position
 test('Schon der erste Aufbau der Galerie verwendet das angetippte Bild und seine Datei', () => {
   assert.match(galerie, /_seite = State\(initialValue: auswahl\.start\)/);
   assert.doesNotMatch(galerie, /var seite = 0|onAppear.*seite =/);
-  assert.match(galerie, /TabView\(selection: \$seite\)[\s\S]*ZoomBild\(url: HubaiAPI.dateiURL\(p\)\).tag\(i\)/);
+  assert.match(galerie, /TabView\(selection: \$seite\)[\s\S]*ZoomBild\(url: HubaiAPI.dateiURL\(p\), aktiv: i == seite, [^\n]+\).tag\(i\)/);
   assert.match(galerie, /let p = auswahl\.pfade\[seite\]/);
   assert.match(galerie, /Menu \{ BildMenue\(pfad: p,/);
   assert.match(nativ, /galerie\(v\).id\(v.id\)/);
   assert.match(swift, /s.maximumZoomScale = 5/);
   assert.match(swift, /d.numberOfTapsRequired = 2/);
+});
+
+test('Herangezoomtes Bild meldet sich der Galerie, Ziehen schließt sie dann nicht (Quelltext)', () => {
+  const zoom = swift.split('struct ZoomBild:')[1].split('// MARK: - Vorlesen')[0];
+  // Ziehen schließt nur, wenn in diesem Zug nie gezoomt war
+  assert.match(galerie, /if gezoomt \{ zoomZug = v\.startLocation \}\s+guard zoomZug != v\.startLocation else \{ return \}/);
+  assert.match(galerie, /let nurZoom = gezoomt \|\| zoomZug == v\.startLocation\s+zoomZug = nil\s+if !nurZoom && /);
+  assert.match(galerie, /onChange\(of: gezoomt\) \{ if \$0 \{ zuruecksetzen\(\) \} \}/);
+  // Bricht iOS den Zug ab (z. B. Mitteilungszentrale), bleibt das Bild nicht verschoben hängen
+  assert.match(galerie, /\.updating\(\$zieht\) \{ _, an, _ in an = true \}/);
+  assert.match(galerie, /onChange\(of: zieht\) \{ if !\$0 && !schliesst \{ zuruecksetzen\(\) \} \}/);
+  assert.match(galerie, /onChange\(of: seite\) \{ _ in gezoomt = false \}/);
+  // Zwei Finger, Zoomstand und Ende werden gemeldet
+  assert.match(zoom, /scrollViewWillBeginZooming[^\n]+melden\(true\)/);
+  assert.match(zoom, /scrollViewDidZoom[^\n]+mittig\(s\); melden\(s\.isZooming \|\| s\.zoomScale > 1\.01\)/);
+  assert.match(zoom, /scrollViewDidEndZooming[^\n]+melden\(scale > 1\.01\)/);
+  // Weggeblättert steht das Bild wieder ganz da, auch in der Vorschau eigener Bilder
+  assert.match(zoom, /if !aktiv && s\.zoomScale != 1 \{[^]*?asyncAfter[^\n]+if !c\.aktiv \{ s\.zoomScale = 1; c\.anpassen\(s\) \}/);
+  assert.match(zoom, /c\.zoom = zoom\s+c\.aktiv = aktiv/);
+  assert.match(zoom, /if c\.aktiv \{ c\.nachmelden\(\) \}/);
+  assert.match(zoom, /func nachmelden\(\) \{ zoom\(gemeldet\) \}/);
+  assert.match(galerie, /zoom: \{ if i == seite && gezoomt != \$0 \{ gezoomt = \$0 \} \}/);
+  assert.match(galerie, /schliesst = true; schliessen\(\) \}\s+else \{ zuruecksetzen\(\) \}/);
+  assert.match(galerie, /func zuruecksetzen\(\) \{\s+guard versatz != 0 else \{ return \}\s+withAnimation\([^\n]+\{ versatz = 0 \}/);
+  assert.match(zoom, /min\(platz\.width, b\.width \* f\), height: min\(platz\.height, b\.height \* f\)/);
+  assert.match(nativ, /lokal: lokaleBilder\[i\], aktiv: i == lokaleSeite\)/);
 });
 
 test('Galerie hat sechs benannte Tippflächen, Platz für Diktat und große Schrift', () => {

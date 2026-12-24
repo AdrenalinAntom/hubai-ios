@@ -12,7 +12,7 @@ test('Einzelchat – ein überholter Stopp oder Abbruch lässt die neue Aufnahme
   assert.match(methode('stop'),/guard hatMikro else \{ sendenNachStopp = false; return \}\s+guard bereit else[\s\S]+Sprache\.shared\.stop\(\)/);
   assert.match(methode('abbrechen'),/let meine = hatMikro[\s\S]+aufnahme = UUID\(\)[\s\S]+if meine \{ Sprache\.shared\.abbrechen\(\) \}/);
   assert.match(nativ,/\.onDisappear \{[^}]+mic\.abbrechen\(\)/);
-  assert.match(nativ,/modell\.sperren\(\); mikro\.abbrechen\(\)/);
+  assert.match(nativ,/modell\.sperren\(\); mikro\.abbrechen\(auchAbgabe: true\)/);
 });
 
 test('Einzelchat – bei Wechsel vor der Erlaubnis wird nur der alte Versuch beendet', () => {
@@ -29,7 +29,7 @@ test('Einzelchat – ein verdrängtes Endergebnis geht einmal in den Entwurf und
   const eingang = methode('empfang').replace(/\/\/[^\n]*/g, '');
   assert.match(eingang,/if !hatMikro \{\s+guard d\["fertig"\] as\? Bool == true else \{ return \}[\s\S]*?text = ergebnis[\s\S]*?mikroWechsel\(\)\s+return/);
   const wechsel = methode('mikroWechsel');
-  assert.match(wechsel,/guard hoert else \{ return \}[\s\S]*?sendenNachStopp = false[\s\S]+let f = fertig; fertig = nil\s+f\?\(text, "/);
+  assert.match(wechsel,/guard hoert \|\| abgegeben else \{ return \}[\s\S]*?sendenNachStopp = false[\s\S]+let f = fertig; fertig = nil\s+f\?\(text, "/);
   assert.doesNotMatch(wechsel,/Sprache\.shared|abschicken\(/);
   assert.match(nativ,/eingabe = mitDiktat\(text, nach: eingabe\)[\s\S]*?guard direkt, fehler == nil, hatText else \{ return \}/);
 });

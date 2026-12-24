@@ -44,7 +44,7 @@ struct DatenProvider<K: WidgetConfigurationIntent>: AppIntentTimelineProvider {
 
 // Nur für farbige Home-Widgets. Sperrbildschirm, getönte Darstellung und
 // das bisherige Aussehen behalten ihre System- und Bereichsfarben.
-fileprivate struct WidgetFarben: DynamicProperty {
+struct WidgetFarben: DynamicProperty {
     @Environment(\.colorScheme) private var schema
     @Environment(\.widgetRenderingMode) private var modus
     @Environment(\.widgetFamily) private var familie
@@ -854,6 +854,9 @@ struct KurzAnsicht: View {
         case .mitteilungen:
             let n = d.mitteilungen?.ungelesen ?? 0
             return ("bell", "\(n)", n == 0 ? "Nichts Neues" : "\(n) ungelesen", "mitteilungen")
+        case .fragen:
+            let n = d.fragen?.anzahl ?? 0
+            return ("questionmark.bubble", "\(n)", n == 0 ? "Keine Frage offen" : (n == 1 ? "1 Frage wartet" : "\(n) Fragen warten"), "fragen")
         case .entscheidungen:
             let n = d.projekte?.warten ?? 0
             if d.neues_aussehen == true, n > 0, let info = d.projekte?.frageProjekt {
@@ -926,7 +929,7 @@ struct KurzWidget: Widget {
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: "kurz", intent: KurzKonfig.self, provider: DatenProvider<KurzKonfig>()) { e in KurzAnsicht(e: e) }
             .configurationDisplayName("Kurz-Info")
-            .description("Ein Wert deiner Wahl: Termin, Aufgaben, Einkauf, Heizung, Mitteilungen, Entscheidungen oder der Hubai-Knopf.")
+            .description("Ein Wert deiner Wahl: Termin, Aufgaben, Einkauf, Heizung, Mitteilungen, Rückfragen, Entscheidungen oder der Hubai-Knopf.")
             .supportedFamilies([.accessoryCircular, .accessoryRectangular, .accessoryInline, .systemSmall])
     }
 }
@@ -943,6 +946,7 @@ struct WidgetTeil: WidgetBundle {
         EinkaufWidget()
         KontoWidget()
         LageWidget()
+        FragenWidget()
         KurzWidget()
     }
 }

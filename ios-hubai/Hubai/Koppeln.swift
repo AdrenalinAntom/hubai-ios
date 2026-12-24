@@ -5,11 +5,11 @@ import SwiftUI
 import UIKit
 
 final class KoppelController: UIHostingController<KoppelAnsicht> {
-    /// gekoppelt: kommt, wenn der neue Schlüssel gespeichert und das Fenster zu ist.
-    init(gekoppelt: @escaping () -> Void) {
+    /// gekoppelt: kommt, wenn der neue Schlüssel gespeichert und das Fenster zu ist. spaeter: sofort beim Tippen.
+    init(spaeter: @escaping () -> Void, gekoppelt: @escaping () -> Void) {
         super.init(rootView: KoppelAnsicht(gekoppelt: {}, spaeter: {}))
         rootView = KoppelAnsicht(gekoppelt: { [weak self] in self?.dismiss(animated: true, completion: gekoppelt) },
-                                 spaeter: { [weak self] in self?.dismiss(animated: true) })
+                                 spaeter: { [weak self] in spaeter(); self?.dismiss(animated: true) })
         isModalInPresentation = true   // ein Wischer soll den Code nicht verwerfen, dafür gibt es „Später“
     }
     required init?(coder: NSCoder) { fatalError() }

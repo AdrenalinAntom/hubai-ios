@@ -3060,7 +3060,7 @@ struct ChatAnsicht: View {
             Label("Hubai fragt: Darf ich „\(f.aufgabe)“ ausführen?", systemImage: "checkmark.shield").font(.subheadline.weight(.semibold)).foregroundColor(stil.text)
             HStack {
                 Button("Nein") { Task { await m.freigabe(f, ja: false) } }.buttonStyle(.bordered)
-                Button(f.braucht == "entsperren" ? "Ja, mit Face ID" : "Ja") { Task { await m.freigabe(f, ja: true) } }.buttonStyle(.borderedProminent).tint(akzent)
+                Button(f.braucht == "entsperren" ? "Ja, mit Face ID" : "Ja") { Task { await m.freigabe(f, ja: true) } }.buttonStyle(.borderedProminent).tint(stil.sendefarbe)
             }
         }
         .padding(14)

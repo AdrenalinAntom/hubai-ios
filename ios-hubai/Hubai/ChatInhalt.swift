@@ -60,9 +60,14 @@ struct ChatStil {
         let sendefarbe = neu ? mitWeisserSchrift(senden) : Color(uiColor: akzent)
         // Blaue Gestaltung: ruhige Blase der Simulation. Andere Akzente behalten die gefüllte Blase mit weißer Schrift.
         let sanft = neu && blau
+        // „Dunkel“ hat fast schwarzen Grund und einen eigenen, schwächeren Schein als „Gedimmt“
+        var rot: CGFloat = 1
+        hintergrund.getRed(&rot, green: nil, blue: nil, alpha: nil)
+        let schwarz = rot < 0.04
         func fest(_ h: String, _ d: String) -> Color { Color(uiColor: UIColor(hubaiHex: hell ? h : d) ?? akzent) }
         return ChatStil(
-            akzent: Color(uiColor: akzent),
+            // Schrift und Symbole im selben Blau wie die Webansicht. Flächen mit weißer Schrift nehmen die Sendefarbe.
+            akzent: sanft ? fest("#1F5AD0", "#8DBAFF") : Color(uiColor: akzent),
             sendefarbe: sendefarbe,
             wenigBewegung: neu && d["chat_ruhig"] as? Bool == true,
             bg: Color(uiColor: hintergrund),
@@ -75,11 +80,11 @@ struct ChatStil {
             neu: neu,
             eckig: neu && d["chat_stil"] as? String == "eckig",
             faktor: groesse == "klein" ? 0.9 : groesse == "gross" ? 1.17 : nil,
-            blase: sanft ? fest("#D9E8FF", "#203E6B") : sendefarbe,
-            blasenText: sanft ? fest("#131829", "#F7F8FF") : .white,
+            blase: sanft ? fest("#D6E5FF", "#234578") : sendefarbe,
+            blasenText: sanft ? fest("#131829", "#FFFFFF") : .white,
             blasenLeise: sanft ? fest("#4B5870", "#C3D3EE") : .white,
             frost: sanft ? fest("#FAFBFF", "#191B25").opacity(0.95) : Color(uiColor: hintergrund).opacity(0.92),
-            schein: sanft ? fest("#D7E5FF", "#29324D") : Color(uiColor: akzent).opacity(hell ? 0.14 : 0.18))
+            schein: sanft ? fest("#D3E2FF", schwarz ? "#19213A" : "#28314D") : Color(uiColor: akzent).opacity(hell ? 0.14 : 0.18))
     }
 }
 
@@ -1713,10 +1718,10 @@ struct FrageKarte: View {
                 if an { Image(systemName: "checkmark").font(.footnote.weight(.bold)) }
                 Text(t).font(.subheadline.weight(.semibold)).lineLimit(2)
             }
-            .foregroundColor(haupt || an ? .white : stil.text)
+            .foregroundColor(an || (haupt && !fertig) ? .white : stil.text)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 11).padding(.horizontal, 10)
-            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(an ? stil.akzent : (haupt && !fertig ? stil.akzent : stil.fl2)))
+            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(an || (haupt && !fertig) ? stil.sendefarbe : stil.fl2))
         }
         .buttonStyle(.plain)
         .disabled(fertig)
@@ -1935,7 +1940,7 @@ struct FrageKarte: View {
                     Button { waehlen(o) } label: {
                         Text(o).font(.subheadline.weight(.medium)).foregroundColor(an ? .white : stil.text)
                             .padding(.horizontal, 14).padding(.vertical, 9)
-                            .background(Capsule().fill(an ? stil.akzent : stil.fl2))
+                            .background(Capsule().fill(an ? stil.sendefarbe : stil.fl2))
                     }
                     .buttonStyle(.plain)
                     .disabled(fertig)
@@ -2556,7 +2561,7 @@ struct VorleseLeiste: View {
         HStack(spacing: stil.neu ? 0 : 10) {
             Button { if let a = v.aktiv { v.lesen("", id: a) } } label: {
                 Image(systemName: v.pausiert && !geht ? "play.fill" : "pause.fill").font(.system(size: 12, weight: .bold)).foregroundColor(.white)
-                    .frame(width: 30, height: 30).background(Circle().fill(stil.akzent))
+                    .frame(width: 30, height: 30).background(Circle().fill(stil.sendefarbe))
                     .frame(width: flaeche, height: flaeche).contentShape(Rectangle())
             }
             .accessibilityLabel(v.pausiert ? "Weiterlesen" : "Pause")

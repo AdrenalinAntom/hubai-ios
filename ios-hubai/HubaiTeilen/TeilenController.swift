@@ -23,7 +23,15 @@ final class TeilenController: UIViewController {
         view.addSubview(h.view)
         h.didMove(toParent: self)
         modell.einlesen(extensionContext?.inputItems as? [NSExtensionItem] ?? [])
-        Task { await modell.zieleLaden() }
+        laden = Task { [weak modell] in
+            // Im Funkloch von selbst weiter versuchen, solange das Fenster offen ist
+            while !Task.isCancelled, await modell?.zieleLaden() == false { try? await Task.sleep(nanoseconds: 6_000_000_000) }
+        }
+    }
+    private var laden: Task<Void, Never>?
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        laden?.cancel()
     }
 
     /// Erweiterungen dürfen keine Apps öffnen; der Weg über die Responder-Kette geht trotzdem meistens. Sonst einfach schließen.
@@ -69,6 +77,8 @@ final class TeilenModell: ObservableObject {
     @Published private(set) var lesefehler: String?
     private var hochgeladen: [String: String] = [:]
     @Published var fehler: String?
+    /// Warum die Chats und Projekte noch fehlen
+    @Published private(set) var zielHinweis: String?
     @Published var fertig: (titel: String, link: String)?
     var schliessen: () -> Void = {}
     var abbrechen: () -> Void = {}
@@ -212,7 +222,19 @@ final class TeilenModell: ObservableObject {
         if Verbindung.schluessel == nil { _ = await Verbindung.automatischKoppeln(name: "iPhone · Teilen") }
     }
 
-    func zieleLaden() async {
+    /// Das Teilen ist ein eigenes Gerät. Hat hubai es abgemeldet, geht es wie beim ersten Mal wieder über Tailscale los.
+    private func abgemeldet(_ fehler: Error) async -> Bool {
+        guard (fehler as NSError).domain == "Hubai", (fehler as NSError).code == 401, await Verbindung.abgemeldet() else { return false }
+        // Wie in der App: erst die zweite klare Antwort zählt
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        guard await Verbindung.abgemeldet(nachfrage: true) else { return false }
+        Verbindung.schluessel = nil
+        return true
+    }
+    private static let ohneSchluessel = "Schalte zum Teilen einmal Tailscale ein. Danach geht es überall."
+
+    /// false: später noch einmal versuchen
+    func zieleLaden() async -> Bool {
         await verbinden()
         var neu = [ziele[0]]
         let uhr = DateFormatter(); uhr.dateFormat = "dd.MM. HH:mm"
@@ -225,8 +247,14 @@ final class TeilenModell: ObservableObject {
             }
             alleChats = l
             neu += l.prefix(3)
-        } catch { fehler = "Hubai nicht erreichbar. Einmal mit Tailscale an teilen, danach geht es überall." }
-        if let p = try? await anfrage("projekte"), let l = p["projekte"] as? [[String: Any]] {
+            zielHinweis = nil
+        } catch {
+            let ohne = await abgemeldet(error)
+            zielHinweis = ohne || Verbindung.schluessel == nil ? Self.ohneSchluessel : "Gerade keine Verbindung zu Hubai. Deine Chats erscheinen, sobald sie wieder da ist."
+            return false
+        }
+        let p = try? await anfrage("projekte")
+        if let l = p?["projekte"] as? [[String: Any]] {
             for gruppe in ProjektGruppe.aus(l.compactMap { ProjektInfo($0) }) {
                 let projekt = gruppe.haupt
                 neu.append(TeilenZiel(id: "projekt:\(projekt.id)", titel: "Projekt \(projekt.name)",
@@ -238,7 +266,11 @@ final class TeilenModell: ObservableObject {
                 }
             }
         }
+        // Wer inzwischen einen Chat gewählt hat, behält ihn in der Liste
+        if let g = ziele.first(where: { $0.id == ziel }), !neu.contains(where: { $0.id == ziel }) { neu.insert(g, at: 1) }
         ziele = neu
+        if p == nil { zielHinweis = "Deine Projekte fehlen noch. Sie erscheinen, sobald Hubai antwortet." }
+        return p != nil
     }
 
     var gefiltert: [TeilenZiel] {
@@ -321,7 +353,12 @@ final class TeilenModell: ObservableObject {
             }
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch {
-            fehler = abgeschickt ? "Versand nicht bestätigt. Bitte vor erneutem Senden den Verlauf prüfen. " + error.localizedDescription : error.localizedDescription
+            if await abgemeldet(error) {
+                // Mit 401 hat hubai sicher nichts angenommen
+                fehler = Self.ohneSchluessel
+            } else {
+                fehler = abgeschickt ? "Versand nicht bestätigt. Bitte vor erneutem Senden den Verlauf prüfen. " + error.localizedDescription : error.localizedDescription
+            }
             UINotificationFeedbackGenerator().notificationOccurred(.error)
         }
     }
@@ -395,9 +432,10 @@ struct TeilenAnsicht: View {
             }
             .disabled(m.sendet)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if let f = m.lesefehler ?? m.fehler {
-                    Label(f, systemImage: "exclamationmark.triangle")
-                        .font(.footnote).foregroundColor(.orange)
+                if let f = m.lesefehler ?? m.fehler ?? m.zielHinweis {
+                    let ruhig = m.lesefehler == nil && m.fehler == nil
+                    Label(f, systemImage: ruhig ? "wifi.slash" : "exclamationmark.triangle")
+                        .font(.footnote).foregroundColor(ruhig ? leise : .orange)
                         .padding(.horizontal, 16).padding(.bottom, 86)
                 }
             }

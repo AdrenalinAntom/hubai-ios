@@ -139,13 +139,35 @@ test('Im neuen Aussehen ist in der eigenen Blase nichts fest weiß', () => {
 test('Graue Hinweise bleiben auf dem hellen Schein lesbar', () => {
   const grund = block(swift, 'private var grund:');
   const [, x, y, radius] = grund.match(/schein\.opacity\(stil\.hell \? 0\.7 : 1\)[^\n]*UnitPoint\(x: ([\d.]+), y: ([\d.]+)\), startRadius: 0, endRadius: (\d+)/);
-  const schein = farbe('schein')[0], paar = i => [1, 3, 5].map(j => parseInt(i.slice(j, j + 2), 16));
+  const [, schein, scheinDunkel, scheinGedimmt] = inhalt.match(/schein: sanft \? fest\("(#\w{6})", schwarz \? "(#\w{6})" : "(#\w{6})"\)/), paar = i => [1, 3, 5].map(j => parseInt(i.slice(j, j + 2), 16));
   // Mittige Zeile direkt unter dem Kopf, iPhone 390 × 844. Farben der hellen Seite.
   const anteil = 0.7 * Math.max(0, 1 - Math.hypot(195 - 390 * x, 112 - 844 * y) / radius);
-  for (const [leise, bg] of [['#646C7C', '#F2F3F7'], ['#5E6677', '#F4F5F8']]) {
+  const web = readFileSync(new URL('../../homeserver/hausmeister/design-hubai.mjs', import.meta.url), 'utf8');
+  const [, bgWeb, leiseWeb, scheinWeb] = web.match(/neu-hell\{--bg:(#\w{6});[^}]*--leise:(#\w{6});[^}]*--schein:(#\w{6})/);
+  assert.equal(schein.toLowerCase(), scheinWeb, 'derselbe Schein wie in der Webansicht');
+  assert.ok(new RegExp(`neu-gedimmt\\{[^}]*--schein:${scheinGedimmt}`, 'i').test(web) && new RegExp(`neu-dunkel\\{[^}]*--schein:${scheinDunkel}`, 'i').test(web));
+  // „Dunkel“ und „Gedimmt“ unterscheidet die App am Grund
+  const rot = n => parseInt(web.match(new RegExp(`neu-${n}\\{--bg:#(\\w{2})`))[1], 16) / 255;
+  const grenze = Number(inhalt.match(/let schwarz = rot < ([\d.]+)/)[1]);
+  assert.ok(rot('dunkel') < grenze && rot('gedimmt') > grenze);
+  for (const [leise, bg] of [[leiseWeb, bgWeb], ['#5E6677', '#F4F5F8']]) {
     const b = paar(schein), misch = '#' + paar(bg).map((a, i) => Math.round(a + (b[i] - a) * anteil).toString(16).padStart(2, '0')).join('');
     assert.ok(kontrast(leise, misch) >= 4.5, leise + ' auf ' + misch);
   }
+});
+
+test('Eigene Blase und Blau sehen aus wie in der Webansicht und bleiben lesbar', () => {
+  const web = readFileSync(new URL('../../homeserver/hausmeister/design-hubai.mjs', import.meta.url), 'utf8');
+  const [hell, dunkel] = farbe('blase').map(f => f.toLowerCase());
+  assert.ok(web.includes('.gv-z.du .gv-karte{background:' + hell), hell);
+  assert.ok(web.includes('.gv-z.du .gv-karte{background:' + dunkel), dunkel);
+  for (const t of ['blasenText', 'blasenLeise']) farbe(t).forEach((f, i) => assert.ok(kontrast(f, [hell, dunkel][i]) >= 4.5, t));
+  const app = readFileSync(new URL('../../homeserver/hausmeister/zentrale-lib/hubai-app.js', import.meta.url), 'utf8');
+  const [, sh, sd] = inhalt.match(/akzent: sanft \? fest\("(#\w{6})", "(#\w{6})"\)/);
+  assert.ok(app.includes(`schrift: hell ? '${sh}' : '${sd}'`), 'Schrift und Symbole');
+  assert.ok(kontrast(sh, '#FFFFFF') >= 4.5 && kontrast(sd, '#1A1D28') >= 4.5);
+  // Weiße Schrift steht nur auf der Sendefarbe, nie auf dem hellen Blau für Schrift
+  assert.doesNotMatch(swift + inhalt, /\.fill\(an[^\n)]*\? stil\.akzent|\.background\(Circle\(\)\.fill\(stil\.akzent\)\)|borderedProminent\)\.tint\(akzent\)/);
 });
 
 test('Schimmer, Pegelring und Tastenwechsel ruhen bei wenig Bewegung und halten den Platz', () => {

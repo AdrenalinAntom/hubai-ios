@@ -29,7 +29,7 @@ test('Face ID oder ein offenes Fenster schieben die Frage nur auf', () => {
   assert.match(p, /while abgemeldet, geduld > 0, !self\.aktiv \|\| self\.presentedViewController != nil \{/);
   assert.match(p, /self\.koppelFrageLaeuft = false\s+guard abgemeldet, self\.aktiv, self\.presentedViewController == nil else \{ return \}/, 'die Sperre fällt auf jedem Weg');
   // Nach jedem Laden und bei jeder Rückkehr, höchstens einmal je Minute
-  assert.match(teil('didFinish n:', 'randMelden(erzwingen: true)'), /\} else \{ abgemeldetPruefen\(\) \}/);
+  assert.match(teil('didFinish n:', 'randMelden(erzwingen: true)'), /\} else if Self\.istKoppelseite\(w\.url\) \{ abgemeldetPruefen\(\) \} else \{ abgemeldetNachfragen\(\) \}/, '„Später“ gilt eine Minute, außer man will selbst koppeln');
   assert.match(app, /if geladen, abs\(koppelGefragt\.timeIntervalSinceNow\) > 60 \{ abgemeldetPruefen\(\) \}/);
   assert.match(p, /koppelGefragt = Date\(\)/);
   assert.match(teil('func fortsetzen(', 'guard chatSchutz.wartet'), /abgemeldetNachfragen\(\)/);
@@ -44,6 +44,8 @@ test('Die Webseite bleibt beim Koppeln verdeckt, und der Code überlebt einen Ap
   assert.doesNotMatch(da, /verdecken\(false\)|oppelseite/);
   assert.doesNotMatch(teil('rueckkehrPruefen = {', "js(\"window.hubaiUebergabe?.('aktiv'"), /oppelseite/);
   assert.match(teil('private func ansichtenSperren', 'var oben = presentedViewController'), /if let koppeln = presentedViewController as\? KoppelController \{\s+if koppeln\.presentedViewController != nil \{ koppeln\.dismiss\(animated: false\) \}\s+return\s+\}/);
+  // Der Sichtschutz wartet nur dann nicht auf die Webseite, wenn sie unter dem Fenster verdeckt ist
+  assert.match(app, /if verdeckt, presentedViewController is KoppelController \{ schutz\.removeFromSuperview\(\) \}/);
   assert.match(app, /if a\.navigationType == \.backForward, Self\.istKoppelseite\(url\) \{ return decisionHandler\(\.cancel\) \}/);
 });
 
@@ -54,7 +56,7 @@ test('Der alte Schlüssel weicht erst dem neuen', () => {
   assert.match(k, /schluessel = s\s+guard schluessel == s else \{ throw[^\n]+\s+cookieSetzen\(\)/);
   assert.doesNotMatch(k, /schluessel = nil/);
   // Danach lädt die App mit dem neuen Schlüssel
-  assert.match(app, /KoppelController \{ \[weak self\] in\s+Verbindung\.ueberTailscale = false\s+self\?\.js\("[^\n]*removeItem\('hubai:abgemeldet'\)[^\n]*\n\s+self\?\.laden\(\)/);
+  assert.match(app, /KoppelController\(spaeter: \{ \[weak self\] in self\?\.koppelGefragt = Date\(\) \}\) \{ \[weak self\] in\s+Verbindung\.ueberTailscale = false\s+self\?\.js\("[^\n]*removeItem\('hubai:abgemeldet'\)[^\n]*\n\s+self\?\.laden\(\)/);
   assert.match(fenster, /dismiss\(animated: true, completion: gekoppelt\)/);
   assert.match(lesen('../homeserver/hausmeister/zentrale-lib/hubai-app.js'), /marke: 'hubai:abgemeldet',/, 'die Webseite merkt es sich unter demselben Namen');
 });
@@ -83,5 +85,6 @@ test('Das Fenster lässt sich bedienen: Eingabetaste, „Später“, Fehler sich
   assert.match(fenster, /var bereit: Bool \{ !laeuft && KoppelCode\.sauber\(code\)\.count == KoppelCode\.laenge \}/);
   assert.match(fenster, /private func koppeln\(\) \{\s+guard bereit else \{ return \}\s+laeuft = true/, 'nie doppelt senden');
   assert.match(fenster, /laeuft = false\s+fehler = error\.localizedDescription\s+UIAccessibility\.post/);
+  assert.match(fenster, /spaeter: \{ \[weak self\] in spaeter\(\); self\?\.dismiss\(animated: true\) \}/);
   assert.match(fenster, /isModalInPresentation = true/);
 });

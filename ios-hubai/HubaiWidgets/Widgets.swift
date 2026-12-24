@@ -298,7 +298,9 @@ struct KalenderAnsicht: View {
                     Link(destination: URL(string: "hubai://neu-termin")!) {
                         Image(systemName: "plus").font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
                             .frame(width: 28, height: 28).background(Circle().fill(farben.aktiv(e.d) ? Color(hex: "#425DBD") : Color.hubai))
+                            .kreisFlaeche()
                     }
+                    .accessibilityLabel("Neuer Termin")
                 }
             }
             if l.isEmpty {
@@ -369,6 +371,8 @@ struct MonatsGitter: View {
                 Circle().fill(belegt && !heute ? (akzent ?? .hubai) : Color.clear).frame(width: 3, height: 3)
             }
             .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel((heute ? "Heute, " : "") + Zeit.wtKurz.string(from: t) + (belegt ? ", mit Termin" : ""))
         } else {
             Color.clear.frame(maxWidth: .infinity, maxHeight: 1)
         }
@@ -443,16 +447,19 @@ struct AufgabenAnsicht: View {
                                 Image(systemName: "plus").font(.system(size: 13, weight: .bold))
                                     .foregroundStyle(farben.aktiv(e.d) && schema == .light ? Color.white : Color.black)
                                     .frame(width: 24, height: 24).background(Circle().fill(farbe))
+                                    .kreisFlaeche()
                             }
+                            .accessibilityLabel(e.k.liste == .einkaufen ? "Einkaufsliste öffnen" : "Neue Aufgabe")
                         }
                     }
                     if eintraege.isEmpty { Leer(text: e.k.liste == .einkaufen ? "Nichts auf der Liste" : "Alles erledigt") }
                     ForEach(Array(eintraege.prefix(familie == .systemLarge ? 9 : (familie == .systemMedium ? 4 : 3)).enumerated()), id: \.offset) { _, x in
                         HStack(spacing: 8) {
                             Button(intent: AbhakenIntent(id: x.0)) {
-                                Image(systemName: "circle").font(.system(size: 17, weight: .medium)).foregroundStyle(farbe)
+                                Image(systemName: "circle").font(.system(size: 17, weight: .medium)).foregroundStyle(farbe).kreisFlaeche()
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(x.1 + " abhaken")
                             Text(x.1).font(.system(size: 13, weight: .medium)).lineLimit(1)
                             Spacer(minLength: 0)
                             if !x.2.isEmpty { Text(x.2).font(.system(size: 11)).foregroundStyle(Color.leise).lineLimit(1) }
@@ -507,6 +514,7 @@ struct ZuhauseAnsicht: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(e.d.mitStand(g.name + ", " + g.zustandText))
                 } else {
                     ZStack {
                         AccessoryWidgetBackground()
@@ -585,6 +593,14 @@ struct GeraetKachel: View {
     }
 }
 
+extension View {
+    /// Die Kreise zum Tippen sind klein. Es geht auch knapp daneben, ohne dass sich im Widget etwas verschiebt.
+    /// Senkrecht nur 2: Die Zeilen stehen 4 auseinander, mehr würde die Nachbarzeile abhaken.
+    func kreisFlaeche() -> some View {
+        padding(.horizontal, 10).padding(.vertical, 2).contentShape(Rectangle()).padding(.horizontal, -10).padding(.vertical, -2)
+    }
+}
+
 struct HeizungKachel: View {
     let g: WGeraet
     let gross: Bool
@@ -601,11 +617,11 @@ struct HeizungKachel: View {
                 Button(intent: HeizungIntent(geraet: g.geraet, schritt: -0.5)) {
                     Image(systemName: "minus").font(.system(size: 13, weight: .bold)).frame(maxWidth: .infinity, minHeight: gross ? 30 : 22)
                         .background(Capsule().fill(Color.primary.opacity(0.12)))
-                }.buttonStyle(.plain)
+                }.buttonStyle(.plain).accessibilityLabel(g.name + " ein halbes Grad kälter")
                 Button(intent: HeizungIntent(geraet: g.geraet, schritt: 0.5)) {
                     Image(systemName: "plus").font(.system(size: 13, weight: .bold)).frame(maxWidth: .infinity, minHeight: gross ? 30 : 22)
                         .background(Capsule().fill(Color(hex: "#FF8A4C").opacity(0.35)))
-                }.buttonStyle(.plain)
+                }.buttonStyle(.plain).accessibilityLabel(g.name + " ein halbes Grad wärmer")
             }
         }
         .padding(gross ? 0 : 8)
@@ -657,8 +673,8 @@ struct EinkaufAnsicht: View {
             ForEach(l, id: \.id) { x in
                 HStack(spacing: 7) {
                     Button(intent: AbhakenIntent(id: x.id)) {
-                        Image(systemName: "circle").font(.system(size: 16, weight: .medium)).foregroundStyle(farbe)
-                    }.buttonStyle(.plain)
+                        Image(systemName: "circle").font(.system(size: 16, weight: .medium)).foregroundStyle(farbe).kreisFlaeche()
+                    }.buttonStyle(.plain).accessibilityLabel(x.titel + " abhaken")
                     Text(x.titel).font(.system(size: 13, weight: .medium)).lineLimit(1)
                     Spacer(minLength: 0)
                     if e.k.mengen, let m = x.menge, !m.isEmpty { Text(m).font(.system(size: 11)).foregroundStyle(Color.leise) }

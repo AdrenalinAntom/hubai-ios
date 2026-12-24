@@ -302,6 +302,8 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             weitergeben()
             return
         }
+        // Vor dem Codefeld nicht auf die Webseite warten. Sie ist darunter verdeckt.
+        if verdeckt, presentedViewController is KoppelController { schutz.removeFromSuperview() }
         let lauf = chatSchutz.beginnen()
         let sperre = chatSchutz.sperre
         func beenden(_ erlaubt: Bool, sperrbild: Bool = false) {
@@ -821,7 +823,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
     private var koppelFrageLaeuft = false
     private var koppelGefragt = Date.distantPast
 
-    /// Ohne neues Laden, also bei jeder Rückkehr und nach jedem Chat: höchstens einmal je Minute.
+    /// Nach dem Laden, bei jeder Rückkehr und nach jedem Chat: höchstens einmal je Minute, damit „Später“ gilt.
     private func abgemeldetNachfragen() {
         if geladen, abs(koppelGefragt.timeIntervalSinceNow) > 60 { abgemeldetPruefen() }
     }
@@ -849,7 +851,8 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             }
             self.koppelFrageLaeuft = false
             guard abgemeldet, self.aktiv, self.presentedViewController == nil else { return }
-            let fenster = KoppelController { [weak self] in
+            // „Später“ gilt ab dem Tippen eine Minute, auch wenn das Fenster länger offen stand
+            let fenster = KoppelController(spaeter: { [weak self] in self?.koppelGefragt = Date() }) { [weak self] in
                 Verbindung.ueberTailscale = false
                 self?.js("try { sessionStorage.removeItem('hubai:abgemeldet') } catch {}")   // sonst zeigt die Webseite noch kurz „abgemeldet“
                 self?.laden()
@@ -891,7 +894,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             w.configuration.websiteDataStore.httpCookieStore.getAllCookies { cs in
                 if let c = cs.first(where: { $0.name == "hubai_geraet" && !$0.value.isEmpty }) { Verbindung.schluessel = c.value; Verbindung.cookieSetzen() }
             }
-        } else { abgemeldetPruefen() }
+        } else if Self.istKoppelseite(w.url) { abgemeldetPruefen() } else { abgemeldetNachfragen() }
         randMelden(erzwingen: true)
         weitergeben()
     }

@@ -43,3 +43,29 @@ test('Medienfenster und Teilen: Tasten haben Namen, 44 Punkte und reagieren auf 
   const t = lesen('HubaiTeilen/TeilenController.swift');
   assert.equal(t.match(/\.contentShape\(Rectangle\(\)\)/g).length >= 3, true);
 });
+
+test('Widgets: Abhaken und Heizung haben Namen, der Kreis lässt sich leichter treffen', () => {
+  const w = lesen('HubaiWidgets/Widgets.swift');
+  assert.equal(w.match(/\.kreisFlaeche\(\)/g).length, 4);
+  assert.match(w, /\.accessibilityLabel\("Neuer Termin"\)/);
+  assert.match(w, /\.accessibilityLabel\(e\.d\.mitStand\(g\.name \+ ", " \+ g\.zustandText\)\)/, 'der Kreis im Sperrbildschirm nennt Gerät und Stand');
+  // Benachbarte Kreise überlappen nicht: halber Zeilenabstand der beiden Listen
+  assert.equal(w.match(/VStack\(alignment: \.leading, spacing: 4\) \{\s+(HStack \{\s+Kopf|ForEach\(l, id)/g).length, 3);
+  assert.equal(w.match(/ \+ " abhaken"\)/g).length, 2);
+  assert.match(w, /schritt: -0\.5\)\) \{[\s\S]{0,340}Grad kälter"\)[\s\S]{0,80}schritt: 0\.5\)\) \{[\s\S]{0,340}Grad wärmer"\)/);
+  // Hinein und wieder heraus: gleicher Platz im Widget
+  assert.match(w, /padding\(\.horizontal, 10\)\.padding\(\.vertical, 2\)\.contentShape\(Rectangle\(\)\)\.padding\(\.horizontal, -10\)\.padding\(\.vertical, -2\)/);
+});
+
+test('Teilen: im Funkloch von selbst weiter, abgemeldet sagt klar, was hilft', () => {
+  const t = lesen('HubaiTeilen/TeilenController.swift');
+  assert.match(t, /while !Task\.isCancelled, await modell\?\.zieleLaden\(\) == false \{ try\? await Task\.sleep/);
+  assert.match(t, /viewDidDisappear[\s\S]{0,120}laden\?\.cancel\(\)/, 'nur solange das Fenster offen ist');
+  // Der Schlüssel fällt nur, wenn hubai ihn ausdrücklich nicht mehr kennt
+  assert.match(t, /code == 401, await Verbindung\.abgemeldet\(\) else \{ return false \}[^=]*Task\.sleep\(nanoseconds: 2_000_000_000\)\s+guard await Verbindung\.abgemeldet\(nachfrage: true\) else \{ return false \}\s+Verbindung\.schluessel = nil/);
+  assert.match(t, /!neu\.contains\(where: \{ \$0\.id == ziel \}\) \{ neu\.insert\(g, at: 1\) \}\s+ziele = neu/, 'die Auswahl bleibt');
+  assert.equal(t.match(/Verbindung\.schluessel = /g).length, 1);
+  // Ein Ladehinweis verdeckt nie einen Fehler beim Senden
+  assert.match(t, /if let f = m\.lesefehler \?\? m\.fehler \?\? m\.zielHinweis \{/);
+  assert.match(t, /fehler = abgeschickt \? "Versand nicht bestätigt\. /);
+});

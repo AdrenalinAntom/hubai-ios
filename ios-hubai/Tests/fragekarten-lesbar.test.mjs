@@ -21,7 +21,7 @@ test('Eigene Antworten bleiben beim Sammeln sichtbar, die Vorschau bleibt schrei
   assert.doesNotMatch(antwort, /waehlen\(|\.senden\(|\.prefix\(/);
   assert.match(frage, /if anzahl > 1, antwort == nil, let auswahl = eigeneAntwort \{ deineAntwort\(auswahl\) \}/);
   assert.match(eigen, /let eigene = eigeneAntwort[^]*if let eigene \{ deineAntwort\(eigene\) \}/);
-  assert.match(swift, /anzahl > 1 && \(!fertig \|\| \(art != "zahlung" && \(antwort == nil \|\| stil\.neu\)\)\)/);
+  assert.match(swift, /anzahl > 1 && \(!fertig \|\| aenderbar \|\| \(art != "zahlung" && \(antwort == nil \|\| stil\.neu\)\)\)/);
 });
 
 test('Beide Layouts behalten Erklärungen mit weiteren Gedankenstrichen bei', () => {

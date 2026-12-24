@@ -61,8 +61,12 @@ test('Teilen: im Funkloch von selbst weiter, abgemeldet sagt klar, was hilft', (
   const t = lesen('HubaiTeilen/TeilenController.swift');
   assert.match(t, /while !Task\.isCancelled, await modell\?\.zieleLaden\(\) == false \{ try\? await Task\.sleep/);
   assert.match(t, /viewDidDisappear[\s\S]{0,120}laden\?\.cancel\(\)/, 'nur solange das Fenster offen ist');
-  // Der Schlüssel fällt nur, wenn hubai ihn ausdrücklich nicht mehr kennt
-  assert.match(t, /code == 401, await Verbindung\.abgemeldet\(\) else \{ return false \}[^=]*Task\.sleep\(nanoseconds: 2_000_000_000\)\s+guard await Verbindung\.abgemeldet\(nachfrage: true\) else \{ return false \}\s+Verbindung\.schluessel = nil/);
+  // Der Schlüssel fällt nur, wenn hubai ihn zweimal ausdrücklich nicht mehr kennt
+  assert.match(t, /guard await Verbindung\.abgemeldet\(\) else \{ return \}[^=]*Task\.sleep\(nanoseconds: 2_000_000_000\)\s+if await Verbindung\.abgemeldet\(nachfrage: true\) \{ Verbindung\.schluessel = nil \}/);
+  // Nachladen und Senden teilen sich Koppeln und Nachfrage: keine zwei Geräte, dieselbe klare Meldung
+  assert.match(t, /if let koppeln \{ _ = await koppeln\.value; return \}\s+let lauf = Task \{ await Verbindung\.automatischKoppeln/);
+  assert.match(t, /if let nachfrage \{\s+await nachfrage\.value\s+\} else if Verbindung\.schluessel == schluessel \{/);
+  assert.equal(t.match(/await abgemeldet\(error, mit: schluessel\)/g).length, 2);
   assert.match(t, /!neu\.contains\(where: \{ \$0\.id == ziel \}\) \{ neu\.insert\(g, at: 1\) \}\s+ziele = neu/, 'die Auswahl bleibt');
   assert.equal(t.match(/Verbindung\.schluessel = /g).length, 1);
   // Ein Ladehinweis verdeckt nie einen Fehler beim Senden

@@ -95,7 +95,7 @@ struct ChatAktionen {
     var teilen: (URL, String?) -> Void = { _, _ in }      // Datei laden und Teilen-Menü
     var gehe: ([String: Any]) -> Void = { _ in }          // Seite der App öffnen (Dateien, Vorgänge …)
     var web: (URL) -> Void = { _ in }                     // Webseite in der App öffnen
-    var senden: (String) -> Void = { _ in }               // Antwort auf eine Frage-Karte
+    var senden: (String) -> Bool = { _ in false }         // Antwort auf eine Frage-Karte. false: nichts angelegt, die Karte bleibt offen
     var fragen: (String) -> Void = { _ in }               // Datei an die nächste Nachricht hängen
     var vollbild: ([String], Int) -> Void = { _, _ in }   // Bilder im Vollbild
     var melden: (String) -> Void = { _ in }               // kurzer Hinweis oben („Gesichert“)
@@ -1686,8 +1686,12 @@ struct FrageKarte: View {
                         .font(.caption).foregroundColor(stil.leise)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-            } else if anzahl > 1 && (!fertig || (art != "zahlung" && (antwort == nil || stil.neu))) {
-                Text("Frage \(nr + 1) von \(anzahl)").font(.caption.weight(.semibold)).foregroundColor(stil.leise)
+            } else if anzahl > 1 && (!fertig || aenderbar || (art != "zahlung" && (antwort == nil || stil.neu))) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text("Frage \(nr + 1) von \(anzahl)").font(.caption.weight(.semibold)).foregroundColor(stil.leise)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if aenderbar { aendernTaste }
+                }
             }
             if art == "zahlung" { zahlung } else if stil.neu { neueFrage } else { frage }
         }
@@ -1702,13 +1706,33 @@ struct FrageKarte: View {
     private func waehlen(_ t: String) {
         guard !vorschau, !fertig else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        if stil.neu && t != eigen { eigen = "" }   // angefangener Text gehört nicht zur gewählten Antwort
-        if anzahl <= 1 { sammler.antworten[nr] = (frageText, t); aktionen.senden(t); return }
         sammler.antworten[nr] = (frageText, t)
-        if sammler.antworten.count >= anzahl {
-            let text = (0..<anzahl).compactMap { sammler.antworten[$0] }.map { "\($0.0) → \($0.1)" }.joined(separator: "\n")
-            aktionen.senden(text)
+        if anzahl <= 1 || sammler.antworten.count >= anzahl {
+            let text = anzahl <= 1 ? t : (0..<anzahl).compactMap { sammler.antworten[$0] }.map { "\($0.0) → \($0.1)" }.joined(separator: "\n")
+            // Ging nichts hinaus, etwa weil noch eine andere Nachricht offen ist, bleibt diese Karte offen
+            guard aktionen.senden(text) else { sammler.antworten[nr] = nil; return }
         }
+        if stil.neu && t != eigen { eigen = "" }   // angefangener Text gehört nicht zur gewählten Antwort
+    }
+
+    /// Bis zur letzten Antwort ist noch nichts gesendet.
+    private var aenderbar: Bool {
+        stil.neu && !vorschau && anzahl > 1 && antwort == nil && sammler.antworten[nr] != nil && sammler.antworten.count < anzahl
+    }
+
+    private var aendernTaste: some View {
+        Button {
+            guard aenderbar else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            if let eigene = eigeneAntwort { eigen = eigene }
+            sammler.antworten[nr] = nil
+        } label: {
+            // Große Tippfläche, ohne dass die Zeile höher wird
+            Text("Ändern").font(.caption.weight(.semibold)).foregroundColor(stil.akzent)
+                .padding(14).contentShape(Rectangle()).padding(-14)
+        }
+        .buttonStyle(DruckStil(ruhig: stil.wenigBewegung))
+        .accessibilityLabel(Text("Antwort auf Frage \(nr + 1) ändern"))
     }
 
     private func knopf(_ t: String, haupt: Bool) -> some View {

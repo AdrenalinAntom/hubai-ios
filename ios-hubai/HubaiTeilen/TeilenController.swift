@@ -219,23 +219,42 @@ final class TeilenModell: ObservableObject {
 
     /// Erweiterung koppeln (einmal, über Tailscale), sonst direkt über Tailscale
     private func verbinden() async {
-        if Verbindung.schluessel == nil { _ = await Verbindung.automatischKoppeln(name: "iPhone · Teilen") }
+        guard Verbindung.schluessel == nil else { return }
+        // Nachladen und Senden warten auf dasselbe Koppeln, sonst stünde das Teilen zweimal in der Geräteliste
+        if let koppeln { _ = await koppeln.value; return }
+        let lauf = Task { await Verbindung.automatischKoppeln(name: "iPhone · Teilen") }
+        koppeln = lauf
+        _ = await lauf.value
+        koppeln = nil
     }
+    private var koppeln: Task<Bool, Never>?
 
     /// Das Teilen ist ein eigenes Gerät. Hat hubai es abgemeldet, geht es wie beim ersten Mal wieder über Tailscale los.
-    private func abgemeldet(_ fehler: Error) async -> Bool {
-        guard (fehler as NSError).domain == "Hubai", (fehler as NSError).code == 401, await Verbindung.abgemeldet() else { return false }
-        // Wie in der App: erst die zweite klare Antwort zählt
-        try? await Task.sleep(nanoseconds: 2_000_000_000)
-        guard await Verbindung.abgemeldet(nachfrage: true) else { return false }
-        Verbindung.schluessel = nil
-        return true
+    private func abgemeldet(_ fehler: Error, mit schluessel: String?) async -> Bool {
+        guard (fehler as NSError).domain == "Hubai", (fehler as NSError).code == 401, let schluessel else { return false }
+        // Nachladen und Senden fragen gemeinsam nach. Hat der andere Weg den Schlüssel schon gelöscht oder ersetzt, gilt das auch hier.
+        if let nachfrage {
+            await nachfrage.value
+        } else if Verbindung.schluessel == schluessel {
+            let lauf = Task {
+                guard await Verbindung.abgemeldet() else { return }
+                // Wie in der App: erst die zweite klare Antwort zählt
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                if await Verbindung.abgemeldet(nachfrage: true) { Verbindung.schluessel = nil }
+            }
+            nachfrage = lauf
+            await lauf.value
+            nachfrage = nil
+        }
+        return Verbindung.schluessel != schluessel
     }
+    private var nachfrage: Task<Void, Never>?
     private static let ohneSchluessel = "Schalte zum Teilen einmal Tailscale ein. Danach geht es überall."
 
     /// false: später noch einmal versuchen
     func zieleLaden() async -> Bool {
         await verbinden()
+        let schluessel = Verbindung.schluessel
         var neu = [ziele[0]]
         let uhr = DateFormatter(); uhr.dateFormat = "dd.MM. HH:mm"
         do {
@@ -247,9 +266,8 @@ final class TeilenModell: ObservableObject {
             }
             alleChats = l
             neu += l.prefix(3)
-            zielHinweis = nil
         } catch {
-            let ohne = await abgemeldet(error)
+            let ohne = await abgemeldet(error, mit: schluessel)
             zielHinweis = ohne || Verbindung.schluessel == nil ? Self.ohneSchluessel : "Gerade keine Verbindung zu Hubai. Deine Chats erscheinen, sobald sie wieder da ist."
             return false
         }
@@ -269,7 +287,7 @@ final class TeilenModell: ObservableObject {
         // Wer inzwischen einen Chat gewählt hat, behält ihn in der Liste
         if let g = ziele.first(where: { $0.id == ziel }), !neu.contains(where: { $0.id == ziel }) { neu.insert(g, at: 1) }
         ziele = neu
-        if p == nil { zielHinweis = "Deine Projekte fehlen noch. Sie erscheinen, sobald Hubai antwortet." }
+        zielHinweis = p == nil ? "Deine Projekte fehlen noch. Sie erscheinen, sobald Hubai antwortet." : nil
         return p != nil
     }
 
@@ -292,8 +310,9 @@ final class TeilenModell: ObservableObject {
         sendet = true; fehler = nil
         defer { sendet = false }
         var abgeschickt = false
+        await verbinden()
+        let schluessel = Verbindung.schluessel
         do {
-            await verbinden()
             let projekt = ziel.hasPrefix("projekt:")
             var neu = false
             if (projekt && !bilder.isEmpty) || text.count > 4000 {
@@ -353,8 +372,11 @@ final class TeilenModell: ObservableObject {
             }
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch {
-            if await abgemeldet(error) {
-                // Mit 401 hat hubai sicher nichts angenommen
+            // Mit 401 hat hubai sicher nichts angenommen. Ohne Schlüssel war hubai ohne Tailscale gar nicht zu erreichen.
+            let unerreicht = schluessel == nil && [.cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .notConnectedToInternet].contains((error as? URLError)?.code)
+            var ohne = unerreicht
+            if !ohne { ohne = await abgemeldet(error, mit: schluessel) }
+            if ohne {
                 fehler = Self.ohneSchluessel
             } else {
                 fehler = abgeschickt ? "Versand nicht bestätigt. Bitte vor erneutem Senden den Verlauf prüfen. " + error.localizedDescription : error.localizedDescription

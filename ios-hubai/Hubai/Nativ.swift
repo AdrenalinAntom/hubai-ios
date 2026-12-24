@@ -722,6 +722,9 @@ struct ChatNachricht: Identifiable, Equatable {
     var kennung: String? = nil          // Sendekennung laut Server (erkennt angekommene Nachrichten)
     var laenge: Int? = nil              // Sekunden einer eigenen Sprachnachricht, solange ihre Blase nur lokal ist
     var sende: SendeZustand? = nil      // nur bei lokalen Blasen, die noch nicht bestätigt sind
+    var live: [String] = []             // Geräte, die Hubai mit dieser Antwort live zeigt („pc“, „server“)
+    var schirm: LiveSchirm? = nil       // was er dabei an einem Bildschirm getan hat
+    var laufId: String? = nil
 
     var spracheTitel: String {
         guard let s = laenge else { return "Sprachnachricht" }
@@ -957,6 +960,8 @@ final class ChatModell: ObservableObject {
     @Published var laeuft = false
     @Published var schritte: [ChatSchritt] = []
     @Published var laufStart: Double?
+    @Published private(set) var schirm: LiveSchirm?   // Bildschirm, an dem Hubai gerade arbeitet
+    private(set) var laufId: String?
     @Published var entwurf = ""                 // Antwort, während Hubai noch schreibt (Wort für Wort)
     @Published var fehler: String?
     @Published var sendet = false
@@ -1042,6 +1047,8 @@ final class ChatModell: ObservableObject {
         kiWechselt = false
         kiUnklar = false
         laufStart = nil
+        schirm = nil
+        laufId = nil
         hinweis = nil
         projekt = nil
         rueckgabe = nil
@@ -1060,7 +1067,8 @@ final class ChatModell: ObservableObject {
         let nummer = abruf
         let gen = generation
         do {
-            let j = try await HubaiAPI.post("chat", ["id": id])
+            // „live“: Diese App zeigt die Live-Karte selbst. Ohne den Hinweis schickt hubai nur den Weg zu „Geräte live“ als Text.
+            let j = try await HubaiAPI.post("chat", neuesAussehen ? ["id": id, "live": 1] : ["id": id])
             guard gen == generation, nummer == abruf else { return }
             guard let roh = j["nachrichten"] as? [[String: Any]] else {
                 fehler = "Der Chat konnte nicht aktualisiert werden."
@@ -1068,7 +1076,8 @@ final class ChatModell: ObservableObject {
             }
             let neu: [ChatNachricht] = roh.enumerated().map { i, n in
                 let zeit = ChatNachricht.ganz(n["zeit"]).map { String($0) } ?? String(i)
-                return ChatNachricht(id: "\(i)-\(zeit)", wer: n["wer"] as? String ?? "", text: n["text"] as? String ?? "", ki: n["ki"] as? String, schritte: ChatSchritt.liste(n["schritte"]), dauer: ChatNachricht.ganz(n["dauer"]), anhaenge: n["anhaenge"] as? [String] ?? [], sprache: n["sprache"] as? Bool ?? false, gestoppt: n["gestoppt"] as? Bool ?? false, abo: ChatAbo(n["abo"]), zeit: ChatZeit.gueltig(n["zeit"]), kennung: n["kennung"] as? String)
+                let live = n["live"] as? [String] ?? []
+                return ChatNachricht(id: "\(i)-\(zeit)", wer: n["wer"] as? String ?? "", text: n["text"] as? String ?? "", ki: n["ki"] as? String, schritte: ChatSchritt.liste(n["schritte"]), dauer: ChatNachricht.ganz(n["dauer"]), anhaenge: n["anhaenge"] as? [String] ?? [], sprache: n["sprache"] as? Bool ?? false, gestoppt: n["gestoppt"] as? Bool ?? false, abo: ChatAbo(n["abo"]), zeit: ChatZeit.gueltig(n["zeit"]), kennung: n["kennung"] as? String, live: live, schirm: LiveSchirm(n["schirm"]), laufId: n["laufId"] as? String)
             }
             angekommenErkennen(in: neu)
             if neuesAussehen {
@@ -1079,6 +1088,9 @@ final class ChatModell: ObservableObject {
             if neuesAussehen && live != schritte { schritte = live }
             else if live != schritte { withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) { schritte = live } }
             laufStart = j["lauf_start"] as? Double
+            laufId = j["lauf_id"] as? String
+            let s = LiveSchirm(j["schirm"])
+            if s != schirm { schirm = s }
             let e = j["entwurf"] as? String ?? ""
             let gemischt = neu + offeneBlasen()
             if neuesAussehen { frischeErkennen(in: neu, entwurf: e) }
@@ -1371,6 +1383,16 @@ final class ChatModell: ObservableObject {
     func senden(_ text: String, anhaenge: [String] = [], sprache: Bool = false, gespraech: Bool = false) async -> Bool {
         guard let k = beginnen(text, anhaenge: anhaenge, sprache: sprache, gespraech: gespraech) else { return false }
         return await ausfuehren(k)
+    }
+
+    /// Antwort aus einer Frage-Karte. false: Es wurde nichts angelegt, die Karte bleibt offen.
+    func antworten(_ text: String) -> Bool {
+        guard let k = beginnen(text) else {
+            if sendet && !schreibtMit { melden("Eine Nachricht geht gerade hinaus. Tippe danach noch einmal.") }
+            return false
+        }
+        Task { _ = await ausfuehren(k) }
+        return true
     }
 
     /// Stopp-Knopf (H5): was Hubai schon geschrieben hat, bleibt stehen
@@ -2161,7 +2183,7 @@ struct ChatAnsicht: View {
                 return
             }
             var z = z; if z["b"] as? String == "hubai" { z["id"] = mid }; seiteOeffnen(z) }
-        a.senden = { t in Task { _ = await m.senden(t) } }
+        a.senden = { t in m.antworten(t) }
         a.fragen = { p in
             if !anhaenge.contains(p) {
                 guard hatAnhangplatz() else { return }
@@ -2569,6 +2591,7 @@ struct ChatAnsicht: View {
                             .frame(maxWidth: .infinity).padding(.top, 40).transition(.opacity)
                     }
                     let marken = umgebung.neu ? ChatZeit.marken(m.nachrichten) : [:]
+                    let live: [LivePlatz] = umgebung.neu ? LivePlatz.alle(m.nachrichten, laeuft: m.laeuft, schirm: m.schirm, lauf: m.laufId, start: m.laufStart) : []
                     ForEach(Array(m.nachrichten.enumerated()), id: \.element.id) { i, n in
                         if let tag = marken[i] {
                             Text(tag).font(.caption.weight(.medium)).foregroundColor(stil.leise).multilineTextAlignment(.center)
@@ -2577,8 +2600,10 @@ struct ChatAnsicht: View {
                                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
                                 .frame(maxWidth: .infinity).accessibilityAddTraits(.isHeader)
                         }
+                        ForEach(live.filter { $0.nachricht == n.id }) { p in liveStelle(p, live, leser) }
                         nachricht(n, i).id(n.id)
                     }
+                    ForEach(live.filter { $0.nachricht == nil }) { p in liveStelle(p, live, leser) }
                     ForEach(m.freigaben.filter { $0.status == "wartet" }) { f in freigabeKarte(f) }
                     if m.laeuft || (m.sendet && !m.schreibtMit) { liveTeil.id("denkt").transition(umgebung.neu ? .identity : .opacity) }
                     if let f = m.fehler {
@@ -2646,6 +2671,7 @@ struct ChatAnsicht: View {
             .onChange(of: m.laeuft) { _ in
                 if VerlaufFolgen.folgt(neu: umgebung.neu, amEnde: amEnde) { withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) } }
             }
+            .onChange(of: m.schirm) { _ in if amEnde { leser.scrollTo("ende", anchor: .bottom) } }
             .onChange(of: m.schritte.count) { _ in if amEnde { withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) } } }
             .onChange(of: m.entwurf.count / 40) { _ in if amEnde { withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.2)) { leser.scrollTo("ende", anchor: .bottom) } } }
             .onChange(of: m.sendet) { an in if an { withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) } } }
@@ -2690,6 +2716,13 @@ struct ChatAnsicht: View {
                 }
             } else if !m.entwurf.isEmpty { LiveAntwort(text: m.entwurf, stil: stil, aktionen: aktionen) }
         }
+    }
+
+    /// PC oder Home-Server live. Je Gerät läuft nur ein Bild, und zwar an der neuesten Stelle im Chat.
+    private func liveStelle(_ p: LivePlatz, _ alle: [LivePlatz], _ leser: ScrollViewProxy) -> some View {
+        LiveStelle(platz: p, neueste: alle.last(where: { $0.geraet == p.geraet }) == p, stil: stil, aktionen: aktionen,
+                   aufgabeStoppen: { Task { await m.stoppen() } },
+                   neueHoehe: { if amEnde { leser.scrollTo("ende", anchor: .bottom) } })
     }
 
     private func naechsteDu(_ i: Int) -> String? {

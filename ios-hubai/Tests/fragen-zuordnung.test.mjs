@@ -82,5 +82,23 @@ test('Angeheftete Frage und fertige Karte verwenden dieselbe Gruppe, Technik und
   assert.match(verlauf,/t\.rest,[^\n]*nachrichtID: n\.id \+ "-rest"/);
   assert.match(gruppe,/\.id\(FrageZiel\(nachricht: nachrichtID, nr: n\)\)/);
   assert.match(gruppe,/FrageKarte\([^\n]*gruppe: fragenGruppe\)/);
-  assert.match(karte,/if sammler\.antworten\.count >= anzahl[^]*\(0\.\.<anzahl\)\.compactMap/);
+  assert.match(karte,/if anzahl <= 1 \|\| sammler\.antworten\.count >= anzahl \{[^]*\(0\.\.<anzahl\)\.compactMap/);
+});
+
+test('Geht eine Antwort nicht hinaus, bleibt ihre Karte offen, auch die Zahlung', () => {
+  // Es gibt nur einen Weg hinaus, und er sagt, ob etwas angelegt wurde
+  assert.equal(inhalt.match(/aktionen\.senden\(/g).length,1);
+  assert.match(inhalt,/var senden: \(String\) -> Bool = \{ _ in false \}/);
+  assert.match(karte,/guard aktionen\.senden\(text\) else \{ sammler\.antworten\[nr\] = nil; return \}\s+\}\s+if stil\.neu && t != eigen \{ eigen = "" \}/);
+  assert.match(app,/a\.senden = \{ t in m\.antworten\(t\) \}/);
+  const antworten = app.slice(app.indexOf('func antworten('), app.indexOf('/// Stopp-Knopf (H5)'));
+  assert.match(antworten,/guard let k = beginnen\(text\) else \{\s+if sendet && !schreibtMit \{ melden\([^\n]*\) \}\s+return false\s+\}\s+Task \{ _ = await ausfuehren\(k\) \}\s+return true/);
+});
+
+test('Ändern geht nur, solange von mehreren Fragen noch nichts gesendet ist', () => {
+  assert.match(karte,/var aenderbar: Bool \{\s+stil\.neu && !vorschau && anzahl > 1 && antwort == nil && sammler\.antworten\[nr\] != nil && sammler\.antworten\.count < anzahl\s+\}/);
+  const taste = karte.slice(karte.indexOf('private var aendernTaste:'));
+  assert.match(taste,/guard aenderbar else \{ return \}[^]*if let eigene = eigeneAntwort \{ eigen = eigene \}\s+sammler\.antworten\[nr\] = nil/);
+  assert.match(taste,/\.padding\(14\)\.contentShape\(Rectangle\(\)\)\.padding\(-14\)/);
+  assert.match(taste,/\.accessibilityLabel\(Text\("Antwort auf Frage \\\(nr \+ 1\) ändern"\)\)/);
 });

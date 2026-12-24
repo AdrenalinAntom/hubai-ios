@@ -191,7 +191,9 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
     private var koppelnVersucht = false
     private var hell = false
     private let startBild = UILabel()
-    private var frei = false
+    private var frei = false {
+        didSet { LiveGeraet.freigabe(frei) }   // unter Sichtschutz und Sperre fließt kein Live-Bild
+    }
     fileprivate var nimmtWeitereZieleAn: Bool { aktiv && frei && !verdeckt && !chatSchutz.wartet }
     private var seite = UUID()
     private var rueckmeldungen = Rueckmeldungen()
@@ -1015,6 +1017,10 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         case "deckel": deckelAuf { self.antwort(id, [:]) }
         case "kopieren":
             UIPasteboard.general.string = d["text"] as? String ?? ""
+            antwort(id, [:])
+        case "live-stopp":
+            // „Stopp“ in der großen Ansicht gilt auch für die Live-Karte im Chat
+            if let g = d["geraet"] as? String, LiveSchirm.namen[g] != nil { LiveGeraet.von(g).stopp() }
             antwort(id, [:])
         case "push-anmelden":
             // Fragt beim ersten Mal nach der Erlaubnis, danach kommt nur das Token zurück

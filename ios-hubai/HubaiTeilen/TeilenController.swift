@@ -339,13 +339,13 @@ struct TeilenAnsicht: View {
             RadialGradient(colors: [Color(red: 0.11, green: 0.09, blue: 0.25), Color(red: 0.04, green: 0.05, blue: 0.07)], center: .top, startRadius: 10, endRadius: 600).ignoresSafeArea()
             VStack(spacing: 0) {
                 HStack {
-                    Button("Abbrechen") { m.abbrechen() }.foregroundColor(akzent)
+                    Button { m.abbrechen() } label: { Text("Abbrechen").frame(minHeight: 44).contentShape(Rectangle()) }.foregroundColor(akzent)
                     Spacer()
                     Text("An Hubai").font(.headline).foregroundColor(.white)
                     Spacer()
                     Text("Abbrechen").opacity(0)
                 }
-                .padding(.horizontal, 18).padding(.top, 16).padding(.bottom, 10)
+                .padding(.horizontal, 18).padding(.top, 5)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         karte
@@ -371,6 +371,7 @@ struct TeilenAnsicht: View {
                                     Image(systemName: m.sucheOffen ? "chevron.up" : "chevron.right").foregroundColor(leise)
                                 }
                                 .padding(.horizontal, 14).padding(.vertical, 11)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             if m.sucheOffen {
@@ -380,6 +381,7 @@ struct TeilenAnsicht: View {
                                     Button { m.waehlen(z) } label: {
                                         HStack { Text(z.titel).foregroundColor(.white).lineLimit(1); Spacer(); Text(z.unter).font(.caption).foregroundColor(leise) }
                                             .padding(.horizontal, 14).padding(.vertical, 9)
+                                            .frame(minHeight: 44).contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -502,7 +504,7 @@ struct FlussZeile: View {
                 HStack(spacing: 8) {
                     ForEach(z, id: \.self) { e in
                         Button { tippen(e) } label: {
-                            Text(e).font(.subheadline).foregroundColor(.white).padding(.horizontal, 12).padding(.vertical, 8)
+                            Text(e).font(.subheadline).foregroundColor(.white).padding(.horizontal, 12).frame(minHeight: 44)
                                 .background(Capsule().fill(an == e ? akzent : fl)).overlay(Capsule().stroke(an == e ? akzent : rand))
                         }
                         .buttonStyle(.plain)

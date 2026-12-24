@@ -1100,9 +1100,13 @@ final class ChatModell: ObservableObject {
             geladen = true
         } catch {
             guard gen == generation, nummer == abruf else { return }
-            fehler = error.localizedDescription
+            fehler = neuesAussehen && Self.funkloch(error) ? Self.funklochText : error.localizedDescription
         }
     }
+
+    /// Der Chat fragt ohnehin alle paar Sekunden nach. Im Funkloch reicht das als ruhiger Hinweis statt einer roten Meldung.
+    static let funklochText = "Gerade keine Verbindung. Der Chat lädt von selbst weiter."
+    static func funkloch(_ e: Error) -> Bool { (e as NSError).domain == NSURLErrorDomain && (e as NSError).code != NSURLErrorCancelled }
 
     // MARK: Auftritt neuer Nachrichten (24.12.)
     // Nur eigene, gerade abgeschickte Blasen und neue Antworten nach der ersten Ladung. Nach dem Zeigen verbraucht,
@@ -1904,7 +1908,7 @@ struct ChatAnsicht: View {
     @State private var schreibt = false     // folgt dem Fokus, nur für den weichen Rand der Eingabe
     @State private var gesendetUm = Date.distantPast
     /// Nach dem Senden liegt an derselben Stelle „Live“ oder „Stopp“. Ein zweiter schneller Tipp gilt noch der Nachricht.
-    private var geradeGesendet: Bool { umgebung.neu && Date().timeIntervalSince(gesendetUm) < 0.6 }
+    private var geradeGesendet: Bool { umgebung.neu && (0..<0.6).contains(Date().timeIntervalSince(gesendetUm)) }
 
     /// Ruhiger Grund der Simulation: oben links ein zarter Schein, sonst einfarbig. Alte Ansicht wie bisher.
     @ViewBuilder private var grund: some View {
@@ -2578,7 +2582,8 @@ struct ChatAnsicht: View {
                     ForEach(m.freigaben.filter { $0.status == "wartet" }) { f in freigabeKarte(f) }
                     if m.laeuft || (m.sendet && !m.schreibtMit) { liveTeil.id("denkt").transition(umgebung.neu ? .identity : .opacity) }
                     if let f = m.fehler {
-                        Label(f, systemImage: "wifi.exclamationmark").font(.footnote).foregroundColor(.red).padding(.top, 4)
+                        Label(f, systemImage: "wifi.exclamationmark").font(.footnote)
+                            .foregroundColor(f == ChatModell.funklochText ? stil.leise : .red).padding(.top, 4)
                     }
                     Color.clear.frame(height: 6).id("ende")
                         .onAppear { amEnde = true }
@@ -4453,7 +4458,7 @@ struct LiveSchritte: View {
                     if ruhig {
                         Arbeitspunkte(farbe: akzent, wenigBewegung: wenigBewegung)
                         Text(aktuell.jetzt.isEmpty ? aktuell.text : aktuell.jetzt)
-                            .font(.system(size: 15.5, weight: .medium))
+                            .font(.subheadline.weight(.medium))   // wächst mit der Schriftgröße des iPhones
                             .lineLimit(2, reservesSpace: true)
                             .multilineTextAlignment(.leading)
                             .contentTransition(.opacity)

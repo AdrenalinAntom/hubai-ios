@@ -72,12 +72,14 @@ final class MedienBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate 
         view.backgroundColor = UIColor(red: 0.07, green: 0.11, blue: 0.18, alpha: 1)
         let zu = UIButton(type: .system)
         zu.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)), for: .normal)
-        zu.tintColor = .white; zu.backgroundColor = UIColor.white.withAlphaComponent(0.1); zu.layer.cornerRadius = 20
+        zu.tintColor = .white; zu.backgroundColor = UIColor.white.withAlphaComponent(0.1); zu.layer.cornerRadius = 22
+        zu.accessibilityLabel = "Schließen"
         zu.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .touchUpInside)
         adresse.font = .systemFont(ofSize: 13); adresse.textColor = UIColor.white.withAlphaComponent(0.7); adresse.textAlignment = .center
         adresse.backgroundColor = UIColor.white.withAlphaComponent(0.08); adresse.layer.cornerRadius = 12; adresse.clipsToBounds = true
         let teilen = UIButton(type: .system)
         teilen.setImage(UIImage(systemName: "safari"), for: .normal); teilen.tintColor = .white
+        teilen.accessibilityLabel = "In Safari öffnen"
         teilen.addAction(UIAction { [weak self] _ in if let u = self?.webs[self?.aktiv ?? 0]?.url { UIApplication.shared.open(u) } }, for: .touchUpInside)
         let oben = UIStackView(arrangedSubviews: [zu, adresse, teilen]); oben.spacing = 10; oben.alignment = .center
 
@@ -87,7 +89,7 @@ final class MedienBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate 
         for (i, s) in seiten.enumerated() {
             let b = UIButton(type: .system)
             b.setTitle(s.name, for: .normal); b.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
-            b.contentEdgeInsets = UIEdgeInsets(top: 7, left: 14, bottom: 7, right: 14); b.layer.cornerRadius = 16; b.tag = i
+            b.contentEdgeInsets = UIEdgeInsets(top: 7, left: 14, bottom: 7, right: 14); b.layer.cornerRadius = 22; b.tag = i
             b.addAction(UIAction { [weak self] _ in self?.zeige(i) }, for: .touchUpInside)
             chips.addArrangedSubview(b)
         }
@@ -101,6 +103,8 @@ final class MedienBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate 
             b.tintColor = .white; b.backgroundColor = UIColor.white.withAlphaComponent(0.1); b.layer.cornerRadius = 22
             b.widthAnchor.constraint(equalToConstant: 44).isActive = true; b.heightAnchor.constraint(equalToConstant: 44).isActive = true
         }
+        zurueck.accessibilityLabel = "Zurück"
+        vor.accessibilityLabel = "Vorwärts"
         zurueck.addAction(UIAction { [weak self] _ in self?.web?.goBack() }, for: .touchUpInside)
         vor.addAction(UIAction { [weak self] _ in self?.web?.goForward() }, for: .touchUpInside)
         haupt.setTitle(modus == "quelle" ? "Als Suchseite speichern" : "＋ Zur Mediathek", for: .normal)
@@ -114,9 +118,9 @@ final class MedienBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate 
         let g = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
             oben.topAnchor.constraint(equalTo: g.topAnchor, constant: 6), oben.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14), oben.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
-            zu.widthAnchor.constraint(equalToConstant: 40), zu.heightAnchor.constraint(equalToConstant: 40), adresse.heightAnchor.constraint(equalToConstant: 36), teilen.widthAnchor.constraint(equalToConstant: 36),
+            zu.widthAnchor.constraint(equalToConstant: 44), zu.heightAnchor.constraint(equalToConstant: 44), adresse.heightAnchor.constraint(equalToConstant: 36), teilen.widthAnchor.constraint(equalToConstant: 44), teilen.heightAnchor.constraint(equalToConstant: 44),
             chipScroll.topAnchor.constraint(equalTo: oben.bottomAnchor, constant: 8), chipScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor), chipScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            chipScroll.heightAnchor.constraint(equalToConstant: seiten.count < 2 ? 0 : 34),
+            chipScroll.heightAnchor.constraint(equalToConstant: seiten.count < 2 ? 0 : 44),
             chips.leadingAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.leadingAnchor, constant: 14), chips.trailingAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.trailingAnchor, constant: -14),
             chips.topAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.topAnchor), chips.bottomAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.bottomAnchor), chips.heightAnchor.constraint(equalTo: chipScroll.frameLayoutGuide.heightAnchor),
             rahmen.topAnchor.constraint(equalTo: chipScroll.bottomAnchor, constant: 8), rahmen.leadingAnchor.constraint(equalTo: view.leadingAnchor), rahmen.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -132,7 +136,8 @@ final class MedienBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate 
             NSLayoutConstraint.deactivate(view.constraints.filter { ($0.firstItem as? UIView) === rahmen || ($0.secondItem as? UIView) === rahmen })
             NSLayoutConstraint.activate([rahmen.topAnchor.constraint(equalTo: view.topAnchor), rahmen.bottomAnchor.constraint(equalTo: view.bottomAnchor),
                                          rahmen.leadingAnchor.constraint(equalTo: view.leadingAnchor), rahmen.trailingAnchor.constraint(equalTo: view.trailingAnchor)])
-            let x = UIButton(type: .system)
+            let x = GrosseTaste(type: .system)   // bleibt klein zu sehen, reagiert aber auf 44 Punkten
+            x.accessibilityLabel = "Schließen"
             x.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .bold)), for: .normal)
             x.tintColor = .white; x.backgroundColor = UIColor.black.withAlphaComponent(0.45); x.layer.cornerRadius = 17
             x.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .touchUpInside)
@@ -219,5 +224,12 @@ final class MedienPlayer: AVPlayerViewController {
         p.entersFullScreenWhenPlaybackBegins = true
         p.allowsPictureInPicturePlayback = true
         vc.present(p, animated: true) { p.player?.play() }
+    }
+}
+
+/// Kleine Taste mit mindestens 44 Punkten Tippfläche rundherum
+private final class GrosseTaste: UIButton {
+    override func point(inside p: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: min(0, (bounds.width - 44) / 2), dy: min(0, (bounds.height - 44) / 2)).contains(p)
     }
 }

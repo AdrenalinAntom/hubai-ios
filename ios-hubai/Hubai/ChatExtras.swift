@@ -161,12 +161,16 @@ final class ChatListe: ObservableObject {
         }
     }
 
+    /// Noch keine Liste da und der Abruf ging schief: Dann steht das da, statt einer leeren Seite.
+    @Published private(set) var ladeFehler = false
+
     func laden(nachAenderung: Bool = false) async {
         if nachAenderung && begriff.count >= 2 { sucheAktualisieren() }
         if let j = try? await HubaiAPI.post("chats", [:]) {
             chats = Self.eintraege(j)
             laeuft = Set(j["laeuft"] as? [String] ?? [])
-        }
+            if ladeFehler { ladeFehler = false }
+        } else if !Task.isCancelled, chats.isEmpty, !ladeFehler { ladeFehler = true }
         if let j = try? await HubaiAPI.post("projekte", [:]) {
             projekte = (j["projekte"] as? [[String: Any]] ?? []).compactMap { ProjektInfo($0) }
         }
@@ -407,7 +411,11 @@ struct ChatSeitenleiste: View {
                         gleitend(aktion("square.and.pencil", "Neuer Chat", Color(red: 0.3, green: 0.55, blue: 1)) { waehlen("neu", "") }, "neu", erste)
                         gleitend(aktion("waveform", "Sprachmodus", Color(red: 0.96, green: 0.65, blue: 0.14)) { sprachmodus() }, "sprache", erste)
                         gleitend(aktion("bolt.fill", "Live & Verlauf", Color(red: 0.24, green: 0.84, blue: 0.55)) { gehe(["b": "live", "hb": 1]) }, "live", erste)
-                        if laufSichtbar && liste.liveFehler {
+                        if neu && liste.ladeFehler {
+                            Text("Die Chats laden gerade nicht. Sobald es wieder geht, stehen sie hier.").font(.subheadline).foregroundColor(stil.leise)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, 18).padding(.vertical, 8)
+                        } else if laufSichtbar && liste.liveFehler {
                             Text("Aktivität nicht verfügbar").font(.caption).foregroundColor(stil.leise)
                                 .padding(.horizontal, 18).padding(.vertical, 8)
                         }
@@ -471,6 +479,11 @@ struct ChatSeitenleiste: View {
             // Stehen die ersten Zeilen, gleitet beim Scrollen und Aktualisieren nichts mehr herein.
             try? await Task.sleep(nanoseconds: 700_000_000)
             aufgetreten = true
+            // Im Funkloch weiter versuchen, solange die Liste offen ist.
+            while neu, liste.ladeFehler, !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 6_000_000_000) } catch { return }
+                await liste.laden()
+            }
         }
         .onChange(of: suchlauf) { _ in aufgetreten = true }
         .task(id: laufSichtbar) { await liste.laeufeBeobachten(sichtbar: laufSichtbar) }

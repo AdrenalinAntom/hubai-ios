@@ -1399,6 +1399,7 @@ struct KartenAnsicht: View {
     let wert: String
     let stil: ChatStil
     let aktionen: ChatAktionen
+    @Environment(\.dynamicTypeSize) private var schrift
 
     var body: some View {
         switch art {
@@ -1427,8 +1428,9 @@ struct KartenAnsicht: View {
                 }
                 .frame(width: 42, height: 42)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(titel).font(.subheadline.weight(.semibold)).foregroundColor(stil.text).lineLimit(1)
-                    Text(unter).font(.caption).foregroundColor(stil.leise).lineLimit(1)
+                    // Bei sehr großer Schrift umbrechen statt nach wenigen Zeichen abschneiden
+                    Text(titel).font(.subheadline.weight(.semibold)).foregroundColor(stil.text).lineLimit(schrift.isAccessibilitySize ? 3 : 1)
+                    Text(unter).font(.caption).foregroundColor(stil.leise).lineLimit(schrift.isAccessibilitySize ? 3 : 1)
                 }
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundColor(stil.leise.opacity(0.7))
@@ -1447,6 +1449,7 @@ struct BalkenAnsicht: View {
     /// Schon gezeigte Balken stehen beim Zurückscrollen und nach dem Schreiben sofort in voller Länge da.
     private static var gezeigt: Set<String> = []
     @Environment(\.accessibilityReduceMotion) private var systemRuhe
+    @Environment(\.dynamicTypeSize) private var schrift
     @State private var gewachsen = false
     /// Ohne Überschwingen, denn der längste Balken darf nicht in die Zahl ragen
     private static func wachsen(_ nr: Int) -> Animation {
@@ -1468,15 +1471,29 @@ struct BalkenAnsicht: View {
         VStack(alignment: .leading, spacing: 8) {
             if !titel.isEmpty { Text(titel).font(.caption.weight(.semibold)).foregroundColor(stil.leise) }
             ForEach(Array(l.prefix(20).enumerated()), id: \.offset) { i, x in
-                HStack(spacing: 8) {
-                    Text(x.0).font(.footnote).foregroundColor(stil.text).frame(width: 84, alignment: .leading).lineLimit(1)
-                    GeometryReader { g in
-                        Capsule().fill(Self.farben[i % Self.farben.count]).frame(width: voll ? max(6, g.size.width * CGFloat(abs(x.2) / maxW)) : 6, height: 10).frame(maxHeight: .infinity, alignment: .center)
-                            .animation(Self.wachsen(i), value: voll)
-                    }
-                    .frame(height: 14)
-                    Text(x.1).font(.footnote.monospacedDigit()).foregroundColor(stil.text).frame(minWidth: 56, alignment: .trailing)
+                let balken = GeometryReader { g in
+                    Capsule().fill(Self.farben[i % Self.farben.count]).frame(width: voll ? max(6, g.size.width * CGFloat(abs(x.2) / maxW)) : 6, height: 10).frame(maxHeight: .infinity, alignment: .center)
+                        .animation(Self.wachsen(i), value: voll)
                 }
+                .frame(height: 14)
+                Group {
+                    if schrift.isAccessibilitySize {
+                        // Sehr große Schrift: Name und Wert über dem Balken, sonst bliebe für alle drei kein Platz
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(x.0).font(.footnote).foregroundColor(stil.text)
+                            Text(x.1).font(.footnote.monospacedDigit()).foregroundColor(stil.text)
+                            balken
+                        }
+                    } else {
+                        HStack(spacing: 8) {
+                            Text(x.0).font(.footnote).foregroundColor(stil.text).frame(width: 84, alignment: .leading).lineLimit(1)
+                            balken
+                            Text(x.1).font(.footnote.monospacedDigit()).foregroundColor(stil.text).frame(minWidth: 56, alignment: .trailing)
+                        }
+                    }
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: x.0 + ", " + x.1))
             }
         }
         .padding(12)
@@ -2533,23 +2550,40 @@ struct VorleseLeiste: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
+        // Neues Aussehen: jede Taste hat 44 Punkte. Der Platz dafür kommt aus den bisherigen Abständen.
+        let flaeche: CGFloat? = stil.neu ? 44 : nil
+        let tempo = String(format: "%g", v.tempo).replacingOccurrences(of: ".", with: ",")
+        HStack(spacing: stil.neu ? 0 : 10) {
             Button { if let a = v.aktiv { v.lesen("", id: a) } } label: {
                 Image(systemName: v.pausiert && !geht ? "play.fill" : "pause.fill").font(.system(size: 12, weight: .bold)).foregroundColor(.white)
                     .frame(width: 30, height: 30).background(Circle().fill(stil.akzent))
+                    .frame(width: flaeche, height: flaeche).contentShape(Rectangle())
             }
+            .accessibilityLabel(v.pausiert ? "Weiterlesen" : "Pause")
+            .accessibilityValue("\(Int(min(max(v.fortschritt, 0), 1) * 100)) Prozent gelesen")
             HStack(spacing: 2) {
                 ForEach(0..<18, id: \.self) { i in
                     let h: [CGFloat] = [6, 12, 18, 10, 14, 8, 16, 12, 6, 14, 9, 16, 7, 12, 18, 9, 13, 6]
                     Capsule().fill(Double(i) / 18 < v.fortschritt ? stil.akzent : stil.leise.opacity(0.35)).frame(width: 3, height: h[i])
                 }
             }
+            .accessibilityHidden(true)
             Button { v.tempoWechseln() } label: {
-                Text(String(format: "%g", v.tempo).replacingOccurrences(of: ".", with: ",") + "×").font(.caption.weight(.semibold).monospacedDigit()).foregroundColor(stil.leise)
+                Text(tempo + "×").font(.caption.weight(.semibold).monospacedDigit()).foregroundColor(stil.leise)
+                    .fixedSize()
+                    .frame(minWidth: flaeche, minHeight: flaeche).contentShape(Rectangle())
             }
-            Button(action: beenden) { Image(systemName: "xmark").font(.caption.weight(.bold)).foregroundColor(stil.leise) }
+            .accessibilityLabel("Tempo")
+            .accessibilityValue(tempo + "-fach")
+            .accessibilityHint("Wechselt das Tempo")
+            Button(action: beenden) {
+                Image(systemName: "xmark").font(.caption.weight(.bold)).foregroundColor(stil.leise)
+                    .frame(minWidth: flaeche, minHeight: flaeche).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Vorlesen beenden")
         }
-        .padding(.leading, 6).padding(.trailing, 12).padding(.vertical, 6)
+        .padding(.leading, stil.neu ? 0 : 6).padding(.trailing, stil.neu ? 0 : 12).padding(.vertical, stil.neu ? 0 : 6)
+        .allowsHitTesting(!geht)
         .background(Capsule().fill(stil.fl))
         .overlay(Capsule().stroke(stil.rand, lineWidth: 0.5))
         .opacity(geht ? 0 : 1)

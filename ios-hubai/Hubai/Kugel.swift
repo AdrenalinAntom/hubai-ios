@@ -317,11 +317,13 @@ final class KugelView: UIView {
         KugelView.letzterWinkel = winkel
         // In Ruhe genügen 30 Bilder je Sekunde, das schont den Akku.
         takten(uhr, tempo > 3 ? 60 : 30)
+        let vorher = CACurrentMediaTime()
         if malen(zeit: jetzt - KugelView.beginn) {
             fehlschlaege = 0
         } else {
             // nextDrawable kann den Hauptthread aufhalten. Nach drei Fehlschlägen steht das feste Bild, bis die App wieder nach vorn kommt.
-            fehlschlaege += 1
+            // Hat schon einer spürbar gedauert, reicht dieser eine.
+            fehlschlaege = CACurrentMediaTime() - vorher > 0.3 ? 3 : fehlschlaege + 1
             if fehlschlaege >= 3 { abgleichen() }
         }
     }

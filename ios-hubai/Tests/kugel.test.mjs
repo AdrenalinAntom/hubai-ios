@@ -38,7 +38,7 @@ test('Verdeckt oder weggescrollt zeichnet die Kugel nicht, und Fehlschläge halt
   const schritt = swift.slice(swift.indexOf('private var zuSehen'), swift.indexOf('private func malen('));
   assert.match(schritt, /fenster\.bounds\.intersects\(convert\(bounds, to: fenster\)\)[\s\S]*?return verdeckt\?\(\) != true/);
   assert.match(schritt, /func schritt\(_ uhr: CADisplayLink\) \{\s+guard zuSehen else \{\s+zuletzt = 0\s+takten\(uhr, 8\)[^\n]*\s+return\s+\}/);
-  assert.match(schritt, /fehlschlaege \+= 1\s+if fehlschlaege >= 3 \{ abgleichen\(\) \}/);
+  assert.match(schritt, /fehlschlaege = CACurrentMediaTime\(\) - vorher > 0\.3 \? 3 : fehlschlaege \+ 1\s+if fehlschlaege >= 3 \{ abgleichen\(\) \}/);
   assert.match(swift, /&& fehlschlaege < 3\s/);
   assert.match(swift, /selector\(neuVersuchen\), name: UIApplication\.didBecomeActiveNotification/);
   const app = readFileSync(new URL('../Hubai/HubaiApp.swift', import.meta.url), 'utf8');

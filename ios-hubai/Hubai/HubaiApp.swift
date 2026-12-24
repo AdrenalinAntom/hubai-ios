@@ -13,6 +13,7 @@ import SafariServices
 import UserNotifications
 import CoreLocation
 import WidgetKit
+import Network
 
 // Gekoppelt: öffentliche Adresse ohne Tailscale, sonst über Tailscale (Gemeinsam/Verbindung.swift)
 var ZENTRALE: URL { Verbindung.zentrale }
@@ -219,6 +220,11 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
 
     private func ansichtenSperren() {
         dateiAbbrechen()
+        // Das Fenster für den Koppel-Code zeigt nichts Privates. Wer den Code gerade nachsieht, soll ihn hier noch eintippen können.
+        if let koppeln = presentedViewController as? KoppelController {
+            if koppeln.presentedViewController != nil { koppeln.dismiss(animated: false) }
+            return
+        }
         // Auch Quick Look, Teilen und weitere Blätter über dem Chat schützen.
         var oben = presentedViewController
         while let vc = oben {
@@ -288,6 +294,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
     func fortsetzen(_ schutz: UIView) {
         zugangErneut?.removeFromSuperview()
         Push.nachholen()
+        abgemeldetNachfragen()
         guard chatSchutz.wartet || schutz.superview != nil else {
             // Der Erststart hat sein eigenes Zeitlimit ab didCommit.
             if verdeckt { js("window.hubaiUebergabe?.('erneut')") }
@@ -312,7 +319,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
                 self.startBildWeg()
                 self.lade.stopAnimating()
                 // Keine Eingaben durch automatisches Neuladen verlieren.
-                self.offlineText.text = "Der Zugang konnte noch nicht geprüft werden."
+                self.offlineText.text = self.zugangHinweis
                 self.view.bringSubviewToFront(self.offline)
                 self.offline.isHidden = false
                 self.js("window.hubaiUebergabe?.('erneut')")
@@ -569,6 +576,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             self.lade.startAnimating()
             self.view.bringSubviewToFront(self.lade)
         }
+        netzBeobachten()
         laden()
         NotificationCenter.default.addObserver(self, selector: #selector(tastatur(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(tastatur(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
@@ -650,8 +658,10 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         UIView.animate(withDuration: 0.2, animations: { self.deckel.alpha = 0 }) { _ in self.deckel.removeFromSuperview(); self.deckel.image = nil }
     }
 
-    private func laden() {
-        offline.isHidden = true
+    /// still: Ein Versuch von selbst lässt die Hinweisseite stehen, bis Hubai wirklich wieder da ist.
+    private func laden(still: Bool = false) {
+        neuerVersuch = nil
+        if !still { offline.isHidden = true }
         // Noch nicht gekoppelt: einmal von selbst koppeln, solange Tailscale noch geht (Antonius 07.12.: „eine App statt zwei“)
         if Verbindung.schluessel == nil && !koppelnVersucht {
             koppelnVersucht = true
@@ -672,6 +682,38 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             web.configuration.websiteDataStore.httpCookieStore.setCookie(c) { los() }
         } else { los() }
     }
+
+    // MARK: Funkloch
+    private let netz = NWPathMonitor()
+    private var neuerVersuch: UUID?
+    private var versuche = 0
+
+    private func netzBeobachten() {
+        netz.pathUpdateHandler = { [weak self] pfad in
+            guard pfad.status == .satisfied else { return }
+            DispatchQueue.main.async {
+                // Nur nach einem Ladefehler. Eine Sekunde Luft, bis das Netz auch trägt.
+                guard let self, self.neuerVersuch != nil else { return }
+                self.versuche = 0
+                self.spaeterLaden(nach: 1)
+            }
+        }
+        netz.start(queue: .main)
+    }
+    /// Nach einem Ladefehler geht es von selbst weiter: sobald das Netz zurück ist, sonst in größer werdenden Abständen.
+    private func spaeterLaden(nach sekunden: Double) {
+        let versuch = UUID()
+        neuerVersuch = versuch
+        DispatchQueue.main.asyncAfter(deadline: .now() + sekunden) { [weak self] in
+            guard let self, self.neuerVersuch == versuch, !self.geladen, !self.offline.isHidden else { return }
+            // Ein offener Chat arbeitet selbst weiter. Neu geladen würde er samt Entwurf geschlossen.
+            guard self.aktiv, self.presentedViewController == nil else { return self.spaeterLaden(nach: 5) }
+            self.versuche += 1
+            Verbindung.ueberTailscale = false
+            self.laden(still: true)
+        }
+    }
+
     @objc private func neuLaden(_ r: UIRefreshControl) {
         auffrischen = r
         if geladen {
@@ -697,10 +739,14 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         offline.isHidden = true
         let titel = UILabel()
         titel.text = "Hubai ist nicht erreichbar"
-        titel.font = .systemFont(ofSize: 22, weight: .bold)
+        titel.font = UIFontMetrics(forTextStyle: .title2).scaledFont(for: .systemFont(ofSize: 22, weight: .bold))
+        titel.adjustsFontForContentSizeCategory = true
+        titel.numberOfLines = 0
+        titel.textAlignment = .center
         titel.textColor = .white
         offlineText.text = "Hubai ist gerade nicht erreichbar. Ist das Internet an?"
-        offlineText.font = .systemFont(ofSize: 15)
+        offlineText.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15))
+        offlineText.adjustsFontForContentSizeCategory = true
         offlineText.textColor = UIColor(white: 0.62, alpha: 1)
         offlineText.numberOfLines = 0
         offlineText.textAlignment = .center
@@ -717,6 +763,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             if let u = URL(string: "tailscale://") { UIApplication.shared.open(u) { ok in if !ok, let s = URL(string: "https://apps.apple.com/app/tailscale/id1470499037") { UIApplication.shared.open(s) } } }
         })
         let stapel = UIStackView(arrangedSubviews: [titel, offlineText, knopf, ts])
+        stapel.maximumContentSizeCategory = .accessibilityMedium   // darüber rutschten die Tasten aus dem Bild
         stapel.axis = .vertical
         stapel.alignment = .center
         stapel.spacing = 14
@@ -739,9 +786,10 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         if n.domain == NSURLErrorDomain && n.code == NSURLErrorCancelled { return }
         geladen = false
         // Öffentliche Adresse geht gerade nicht: einmal über Tailscale versuchen
-        if Verbindung.schluessel != nil && !Verbindung.ueberTailscale { Verbindung.ueberTailscale = true; laden(); return }
-        offlineText.text = (Verbindung.schluessel == nil ? "Dieses iPhone ist noch nicht gekoppelt. Mit Tailscale an koppelt es sich von selbst." : "Hubai ist gerade nicht erreichbar. Ist das Internet an?") + "\n\n(" + e.localizedDescription + ")"
+        if Verbindung.schluessel != nil && !Verbindung.ueberTailscale { Verbindung.ueberTailscale = true; laden(still: !offline.isHidden); return }
+        offlineText.text = (Verbindung.schluessel == nil ? "Dieses iPhone ist noch nicht gekoppelt. Mit Tailscale an koppelt es sich von selbst." : "Hubai ist gerade nicht erreichbar. Sobald es wieder geht, lädt die App von selbst weiter.") + "\n\n(" + e.localizedDescription + ")"
         offline.isHidden = false
+        spaeterLaden(nach: min(60, 5 * pow(2, Double(min(versuche, 4)))))
     }
 
     // MARK: Navigation
@@ -769,6 +817,53 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         zugangZeitlimit()
     }
 
+    // MARK: Neu koppeln
+    private var koppelFrageLaeuft = false
+    private var koppelGefragt = Date.distantPast
+
+    /// Ohne neues Laden, also bei jeder Rückkehr und nach jedem Chat: höchstens einmal je Minute.
+    private func abgemeldetNachfragen() {
+        if geladen, abs(koppelGefragt.timeIntervalSinceNow) > 60 { abgemeldetPruefen() }
+    }
+
+    /// Eine gespeicherte Seite öffnet sich auch auf einem abgemeldeten iPhone noch. Nur hubai selbst weiß es.
+    /// Zwei klare Antworten, dann kommt das Fenster für den Code. Bei einer Störung, ohne Netz oder über Tailscale nie.
+    /// Auf der Koppelseite steht die App nur, wenn hubai sie schon dorthin geschickt hat. Das ist die erste Antwort.
+    private func abgemeldetPruefen() {
+        guard !koppelFrageLaeuft, !(presentedViewController is KoppelController) else { return }
+        koppelFrageLaeuft = true
+        koppelGefragt = Date()
+        let hingeschickt = Self.istKoppelseite(web.url)
+        Task { [weak self] in
+            var abgemeldet = await Verbindung.abgemeldet()
+            if abgemeldet, !hingeschickt {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                abgemeldet = await Verbindung.abgemeldet(nachfrage: true)
+            }
+            guard let self else { return }
+            // Face ID oder ein offenes Blatt gehen vor. Dauert es länger als eine Minute, fragt die nächste Rückkehr erneut.
+            var geduld = 30
+            while abgemeldet, geduld > 0, !self.aktiv || self.presentedViewController != nil {
+                geduld -= 1
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+            self.koppelFrageLaeuft = false
+            guard abgemeldet, self.aktiv, self.presentedViewController == nil else { return }
+            let fenster = KoppelController { [weak self] in
+                Verbindung.ueberTailscale = false
+                self?.js("try { sessionStorage.removeItem('hubai:abgemeldet') } catch {}")   // sonst zeigt die Webseite noch kurz „abgemeldet“
+                self?.laden()
+            }
+            fenster.overrideUserInterfaceStyle = self.overrideUserInterfaceStyle
+            self.present(fenster, animated: true)
+        }
+    }
+
+    private var zugangHinweis: String {
+        Self.istKoppelseite(web.url) ? "Dieses iPhone ist in Hubai abgemeldet." : "Der Zugang konnte noch nicht geprüft werden."
+    }
+    private static func istKoppelseite(_ u: URL?) -> Bool { u?.host == Verbindung.oeffentlich.host && u?.path == "/z/koppeln" }
+
     private func zugangZeitlimit() {
         let dokument = seite
         let versuch = UUID()
@@ -778,7 +873,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             self.frist = nil
             self.startBildWeg()
             self.lade.stopAnimating()
-            self.offlineText.text = "Der Zugang konnte noch nicht geprüft werden."
+            self.offlineText.text = self.zugangHinweis
             self.view.bringSubviewToFront(self.offline)
             self.offline.isHidden = false
         }
@@ -789,12 +884,14 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         auffrischenBeenden()
         Push.nachholen()
         geladen = true
+        versuche = 0
         if !verdeckt { lade.stopAnimating(); offline.isHidden = true }
+        neuerVersuch = nil
         if Verbindung.schluessel == nil, w.url?.host == Verbindung.oeffentlich.host {
             w.configuration.websiteDataStore.httpCookieStore.getAllCookies { cs in
                 if let c = cs.first(where: { $0.name == "hubai_geraet" && !$0.value.isEmpty }) { Verbindung.schluessel = c.value; Verbindung.cookieSetzen() }
             }
-        }
+        } else { abgemeldetPruefen() }
         randMelden(erzwingen: true)
         weitergeben()
     }
@@ -831,6 +928,8 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
 
     func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = a.request.url else { return decisionHandler(.cancel) }
+        // „Zurück“ führt nach dem Koppeln nicht wieder auf die Koppelseite
+        if a.navigationType == .backForward, Self.istKoppelseite(url) { return decisionHandler(.cancel) }
         if ["tel", "mailto", "sms"].contains(url.scheme ?? "") { UIApplication.shared.open(url); return decisionHandler(.cancel) }
         if a.targetFrame?.isMainFrame == true && !istZentrale(url) && url.scheme != "about" && url.scheme != "blob" && url.scheme != "data" {
             UIApplication.shared.open(url); return decisionHandler(.cancel)
@@ -1242,7 +1341,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         vc.zu = { [weak self] in
             guard self?.seite == chatSeite else { return }
             self?.js("window.hubaiZurueck && window.hubaiZurueck()")
-            DispatchQueue.main.async { self?.weitergeben() }
+            DispatchQueue.main.async { self?.weitergeben(); self?.abgemeldetNachfragen() }
         }
         vc.modalPresentationStyle = .pageSheet
         if let s = vc.sheetPresentationController {

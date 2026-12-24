@@ -49,7 +49,7 @@ test('Im Chat bewegt nur die neueste oder entstehende Antwort ihre Kugel', () =>
 });
 
 test('Ein zweiter schneller Tipp nach dem Senden öffnet kein Live-Gespräch und stoppt nichts', () => {
-  assert.match(nativ, /var geradeGesendet: Bool \{ umgebung\.neu && Date\(\)\.timeIntervalSince\(gesendetUm\) < 0\.6 \}/);
+  assert.match(nativ, /var geradeGesendet: Bool \{ umgebung\.neu && \(0\.\.<0\.6\)\.contains\(Date\(\)\.timeIntervalSince\(gesendetUm\)\) \}/);
   assert.match(nativ, /Button \{ if !geradeGesendet \{ Task \{ await m\.stoppen\(\) \} \} \} label:/);
   assert.match(nativ, /guard !geradeGesendet else \{ return \}\s+fokus = false; sprachmodus = true/);
 });

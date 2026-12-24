@@ -52,6 +52,40 @@ enum Verbindung {
     }
     static func cookieSetzen() { if let c = cookie { HTTPCookieStorage.shared.setCookie(c) } }
 
+    /// Mit einem Code von einem anderen Gerät koppeln. Der alte Schlüssel weicht erst, wenn der neue da ist.
+    static func koppeln(code: String, name: String) async throws {
+        var r = URLRequest(url: oeffentlich.appendingPathComponent("z/koppeln"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        r.httpMethod = "POST"
+        r.httpShouldHandleCookies = false
+        r.setValue("application/json", forHTTPHeaderField: "content-type")
+        r.httpBody = try JSONSerialization.data(withJSONObject: ["code": code, "name": name, "art": "iPhone"])
+        let (d, antwort) = try await URLSession.shared.data(for: r)
+        let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] ?? [:]
+        guard (antwort as? HTTPURLResponse)?.statusCode == 200, let s = j["token"] as? String, !s.isEmpty else {
+            throw KoppelFehler(errorDescription: (j["fehler"] as? String) ?? "Das Koppeln ging nicht. Bitte versuch es gleich noch einmal.")
+        }
+        schluessel = s
+        guard schluessel == s else { throw KoppelFehler(errorDescription: "Das iPhone konnte den Zugang nicht speichern. Hol dir bitte einen neuen Code und versuch es noch einmal.") }
+        cookieSetzen()
+    }
+
+    /// Kennt hubai den gespeicherten Schlüssel ausdrücklich nicht mehr? Ohne Netz und bei jedem anderen Fehler: false.
+    /// nachfrage: derselbe Schlüssel auf dem zweiten Weg, über den Cookie-Speicher. Ein Fehler beim Mitschicken meldet so niemanden ab.
+    static func abgemeldet(nachfrage: Bool = false) async -> Bool {
+        guard let s = schluessel, !ueberTailscale else { return false }
+        var r = URLRequest(url: oeffentlich.appendingPathComponent("z/version"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        if nachfrage { cookieSetzen() } else {
+            r.httpShouldHandleCookies = false
+            r.setValue("hubai_geraet=\(s)", forHTTPHeaderField: "Cookie")
+        }
+        r.setValue("application/json", forHTTPHeaderField: "Accept")
+        guard let antwort = try? await URLSession.shared.data(for: r),
+              (antwort.1 as? HTTPURLResponse)?.statusCode == 401,
+              let j = (try? JSONSerialization.jsonObject(with: antwort.0)) as? [String: Any],
+              j["koppeln"] as? String == "/z/koppeln" else { return false }
+        return s == schluessel
+    }
+
     /// Einmal von selbst koppeln, solange Tailscale noch geht: Code über Tailscale holen, damit bei der öffentlichen Adresse koppeln.
     static func automatischKoppeln(name: String) async -> Bool {
         if schluessel != nil { return true }
@@ -72,5 +106,15 @@ enum Verbindung {
         schluessel = s
         cookieSetzen()
         return true
+    }
+}
+
+struct KoppelFehler: LocalizedError { let errorDescription: String? }
+
+/// Der Code aus „Einstellungen → Geräte“: acht Zeichen, dort mit Strich oder Leerzeichen gezeigt.
+enum KoppelCode {
+    static let laenge = 8
+    static func sauber(_ t: String) -> String {
+        String(t.uppercased().unicodeScalars.filter { ("A"..."Z").contains($0) || ("0"..."9").contains($0) })
     }
 }

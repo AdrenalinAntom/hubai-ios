@@ -1640,6 +1640,8 @@ final class FragenSammler: ObservableObject {
     }
 
     @Published var antworten: [Int: (String, String)] = [:]
+    /// Angefangene eigene Antworten. Hier bleiben sie auch stehen, wenn der Chat zwischendurch zugeht.
+    @Published var eigene: [Int: String] = [:]
 }
 
 struct FrageKarte: View {
@@ -1651,7 +1653,6 @@ struct FrageKarte: View {
     let stil: ChatStil
     let aktionen: ChatAktionen
     private let vorschau: Bool
-    @State private var eigen = ""
     @State private var eigenAuf = false
     private var schrift = ChatSchrift()
     @ObservedObject private var sammler: FragenSammler
@@ -1660,6 +1661,14 @@ struct FrageKarte: View {
         self.art = art; self.wert = wert; self.nr = nr; self.anzahl = anzahl; self.antwort = antwort; self.stil = stil; self.aktionen = aktionen
         vorschau = gruppe == nil
         _sammler = ObservedObject(wrappedValue: FragenSammler.fuer(gruppe))
+    }
+
+    private var eigen: String {
+        get { sammler.eigene[nr] ?? "" }
+        nonmutating set { sammler.eigene[nr] = newValue }
+    }
+    private var eigenFeld: Binding<String> {
+        Binding(get: { [sammler, nr] in sammler.eigene[nr] ?? "" }, set: { [sammler, nr] in sammler.eigene[nr] = $0 })
     }
 
     private var teile: [String] { wert.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
@@ -1920,7 +1929,7 @@ struct FrageKarte: View {
         let eigene = eigeneAntwort
         return ZStack(alignment: .topLeading) {
             VStack(alignment: .trailing, spacing: 8) {
-                TextField(hinweis.isEmpty ? "Eigene Antwort" : hinweis, text: $eigen)
+                TextField(hinweis.isEmpty ? "Eigene Antwort" : hinweis, text: eigenFeld)
                     .padding(.horizontal, 12).padding(.vertical, 9)
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(stil.fl2))
@@ -1994,7 +2003,7 @@ struct FrageKarte: View {
         if anzahl > 1, antwort == nil, let auswahl = eigeneAntwort { deineAntwort(auswahl) }
         if let e = eigenOpt, !fertig {
             HStack(spacing: 8) {
-                TextField(String(e.dropFirst(6)).isEmpty ? "Eigene Antwort" : String(e.dropFirst(6)), text: $eigen)
+                TextField(String(e.dropFirst(6)).isEmpty ? "Eigene Antwort" : String(e.dropFirst(6)), text: eigenFeld)
                     .padding(.horizontal, 12).padding(.vertical, 9)
                     .background(RoundedRectangle(cornerRadius: 12).fill(stil.fl2))
                     .submitLabel(.send)
@@ -2315,6 +2324,8 @@ final class Vorleser: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, A
 
     func lesen(_ text: String, id: String, fertig: (() -> Void)? = nil) {
         if aktiv == id {
+            // In der Pause darf das Weckwort wieder zuhören
+            if pausiert { sitzungAn() } else { weckPause = false }
             if !stuecke.isEmpty {
                 if pausiert { pausiert = false; if let p = spieler { p.play() } else { spielen() } } else { pausiert = true; spieler?.pause() }
             } else if synth.isPaused { synth.continueSpeaking(); pausiert = false } else { synth.pauseSpeaking(at: .word); pausiert = true }
@@ -2341,12 +2352,21 @@ final class Vorleser: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, A
         }
         wahlAbgleichen()
     }
+    /// Das Weckwort nähme der Stimme sonst den Ton weg und hörte Hubai selbst. Danach hört es wieder zu.
+    private var weckPause = false {
+        didSet {
+            guard weckPause != oldValue else { return }
+            if weckPause { Weckwort.shared.pause() } else { Weckwort.shared.weiter() }
+        }
+    }
     private func sitzungAn() {
         guard !fremdeSitzung else { return }
+        weckPause = true
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
         try? AVAudioSession.sharedInstance().setActive(true)
     }
     private func sitzungAus() {
+        defer { weckPause = false }
         guard !fremdeSitzung else { return }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
@@ -2367,6 +2387,7 @@ final class Vorleser: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, A
         if synth.isSpeaking || synth.isPaused { synth.stopSpeaking(at: .immediate) }
         aktiv = nil; fortschritt = 0; pausiert = false
         strom = false; endeDa = true; stromText = []; stromWeg = 0
+        weckPause = false
     }
 
     // MARK: Mitlesen im Sprachmodus

@@ -20,7 +20,7 @@ test('Nach einem Ladefehler geht es von selbst weiter, nie nach einer Sperre und
 });
 
 test('Chat und Chatliste sagen im Funkloch ruhig, was los ist', () => {
-  assert.match(nativ, /fehler = neuesAussehen && Self\.funkloch\(error\) \? Self\.funklochText : error\.localizedDescription/);
+  assert.match(nativ, /fehler = e\.domain == SendeFehler\.domain && e\.code == 404 \? "Diesen Chat gibt es nicht mehr\."\s+: neuesAussehen && Self\.funkloch\(error\) \? Self\.funklochText : error\.localizedDescription/);
   assert.match(nativ, /func funkloch\(_ e: Error\) -> Bool \{ \(e as NSError\)\.domain == NSURLErrorDomain && \(e as NSError\)\.code != NSURLErrorCancelled \}/, 'Fehler von hubai bleiben im Wortlaut stehen');
   const extras = lesen('Hubai/ChatExtras.swift');
   assert.match(extras, /else if !Task\.isCancelled, chats\.isEmpty, !ladeFehler \{ ladeFehler = true \}/);

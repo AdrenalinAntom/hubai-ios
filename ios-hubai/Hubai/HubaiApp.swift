@@ -24,6 +24,12 @@ let HINTERGRUND: UIColor = {
     }
     return UIColor(red: 0x0B / 255, green: 0x0D / 255, blue: 0x12 / 255, alpha: 1)
 }()
+/// Schrift, die auf dieser Farbe lesbar ist (die Designs sind mal hell, mal dunkel)
+func schriftAuf(_ farbe: UIColor) -> UIColor {
+    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
+    farbe.getRed(&r, green: &g, blue: &b, alpha: nil)
+    return 0.299 * r + 0.587 * g + 0.114 * b > 0.6 ? .black : .white
+}
 let AKZENT = UIColor(red: 0x4C / 255, green: 0x8D / 255, blue: 0xFF / 255, alpha: 1)
 
 /// Push (Antonius 26.11.: „Push-Nachrichten … wenn jetzt was fertig ist, Saugroboter abgeschlossen“).
@@ -35,6 +41,8 @@ enum Push {
     static var sprachstart = Sprachstart()
     static var links: [(id: String, ziel: String)] = []
     static var zurueckgestellt: [(id: String, ziel: String)] = []
+    /// Der jüngste Wunsch von ihm selbst. Nur dafür darf sich ein offener Chat schließen, nicht für einen alten, der noch wartet.
+    static var angetippt: (id: String, um: Date)?
     static func nachholen() {
         links.append(contentsOf: zurueckgestellt)
         zurueckgestellt.removeAll()
@@ -76,7 +84,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
     private let schutz: UIView = {
         let v = UIView(); v.backgroundColor = HINTERGRUND
         v.accessibilityViewIsModal = true
-        let l = UILabel(); l.text = "Hubai"; l.textColor = .white; l.font = .systemFont(ofSize: 28, weight: .bold)
+        let l = UILabel(); l.text = "Hubai"; l.textColor = schriftAuf(HINTERGRUND); l.font = .systemFont(ofSize: 28, weight: .bold)
         l.translatesAutoresizingMaskIntoConstraints = false; v.addSubview(l)
         NSLayoutConstraint.activate([l.centerXAnchor.constraint(equalTo: v.centerXAnchor), l.centerYAnchor.constraint(equalTo: v.centerYAnchor)])
         return v
@@ -137,7 +145,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
             // Keine automatische Aufnahme hinter einem anderen Auftrag.
             if Push.links.isEmpty { Push.sprachstart.vormerken() }
         } else {
-            Push.links.append((UUID().uuidString, link))
+            let id = UUID().uuidString
+            Push.links.append((id, link))
+            Push.angetippt = (id, Date())
         }
         hauptController?.weitergeben()
     }
@@ -185,7 +195,9 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .portrait }
     private var web: WKWebView!
     private let offline = UIView()
+    private let offlineTitel = UILabel()
     private let offlineText = UILabel()
+    private let tailscale = UIButton()
     private let lade = UIActivityIndicatorView(style: .large)
     private var geladen = false
     private var koppelnVersucht = false
@@ -242,7 +254,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
     private var frist: UUID?
     private var verdeckt = false
     private func verdecken(_ wert: Bool) {
-        if !wert { frist = nil }
+        if !wert { frist = nil; laedtSelbst = false }
         verdeckt = wert
         web.alpha = wert ? 0 : 1
         web.isUserInteractionEnabled = !wert
@@ -295,6 +307,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
 
     func fortsetzen(_ schutz: UIView) {
         zugangErneut?.removeFromSuperview()
+        if beendetImHintergrund { beendetImHintergrund = false; selbstLaden() }
         Push.nachholen()
         abgemeldetNachfragen()
         guard chatSchutz.wartet || schutz.superview != nil else {
@@ -321,11 +334,14 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             self.leiste.isUserInteractionEnabled = self.frei
             if !self.frei && !sperrbild {
                 self.startBildWeg()
-                self.lade.stopAnimating()
-                // Keine Eingaben durch automatisches Neuladen verlieren.
-                self.offlineText.text = self.zugangHinweis
-                self.view.bringSubviewToFront(self.offline)
-                self.offline.isHidden = false
+                // Lädt die Seite gerade von selbst neu, dreht sich der Kreisel weiter, bis sie da ist.
+                if !self.laedtSelbst {
+                    self.lade.stopAnimating()
+                    // Keine Eingaben durch automatisches Neuladen verlieren.
+                    self.offlineText.text = self.zugangHinweis
+                    self.view.bringSubviewToFront(self.offline)
+                    self.offline.isHidden = false
+                }
                 self.js("window.hubaiUebergabe?.('erneut')")
             }
             RueckkehrAnzeige.anwenden(frei: self.frei, sperrbild: sperrbild, behalten: chatBehalten,
@@ -458,6 +474,11 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             Push.sprachstart.verwerfen()
         }
         guard geladen, aktiv, frei, !chatSchutz.wartet, !chatWechsel, linkLaeuft == nil else { return }
+        // Was er gerade angetippt hat, kommt vor einem älteren Wunsch dran, der noch auf das Schließen eines Chats wartet.
+        if let t = Push.angetippt, abs(t.um.timeIntervalSinceNow) < 120, let i = Push.links.firstIndex(where: { $0.id == t.id }), i > 0 {
+            let frisch = Push.links.remove(at: i)
+            Push.links.insert(frisch, at: 0)
+        }
         guard let link = Push.links.first else {
             // Nur einmal übergeben. Weder WebKit-Fehler noch eine erneute
             // Freigabe dürfen eine alte Mikrofonaktivierung nachholen.
@@ -467,6 +488,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             return
         }
         if let blatt = presentedViewController {
+            if let chat = blatt as? ChatController, chatMachtPlatz(chat, link) { return }
             if blattEnde?.superview !== blatt.view {
                 let ende = BlattEnde(frame: .zero)
                 ende.isUserInteractionEnabled = false
@@ -490,6 +512,32 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             }
         }
     }
+    private var platzGemeldet: String?
+
+    /// Er hat eine Mitteilung angetippt, während ein Chat offen ist. Ist es derselbe Chat, lädt er nur neu. Sonst geht er
+    /// zu und das Ziel auf. Offen bleibt er nur, wenn dabei etwas verloren ginge. true: Der Wunsch ist damit erledigt.
+    private func chatMachtPlatz(_ chat: ChatController, _ link: (id: String, ziel: String)) -> Bool {
+        let m = chat.modell
+        guard !chat.isBeingDismissed, !chat.isBeingPresented,
+              let t = Push.angetippt, t.id == link.id, abs(t.um.timeIntervalSinceNow) < 120 else { return false }
+        if link.ziel == "chat:" + m.id {
+            Push.links.removeAll { $0.id == link.id }
+            Task { await m.laden() }
+            weitergeben()
+            return true
+        }
+        guard chat.presentedViewController == nil, !m.entwurfOffen, !m.ungeklaert, !m.sendet, !m.loescht,
+              !chat.mikro.hoert, !chat.mikro.abgegeben, !chat.isModalInPresentation else {
+            if platzGemeldet != link.id {
+                platzGemeldet = link.id
+                m.melden("Schließ diesen Chat, dann öffnet sich die Mitteilung.", 4)
+            }
+            return false
+        }
+        chat.dismiss(animated: true)   // danach ruft das Ende des Blatts wieder hierher
+        return false
+    }
+
     // Hülle 6 (Antonius 27.11.: „unten verschoben … oben Hubai hinter der Notch … Gefühl wie ein Browser“)
     private var rand: UIEdgeInsets = .init(top: -1, left: 0, bottom: -1, right: 0)
     private let deckel = UIImageView()  // letztes Bild über der Seite, solange sie mit neuem Stand neu lädt
@@ -674,7 +722,9 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         }
         let los = {
             let anfrage = URLRequest(url: ZENTRALE, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 20)
-            if self.web.load(anfrage) == nil {
+            // Gleich merken: Der Abbruch eines älteren Versuchs kommt noch danach an und gilt dann nicht mehr.
+            if let neu = self.web.load(anfrage) { self.navigation = neu } else {
+                self.laedtSelbst = false
                 self.auffrischenBeenden()
                 self.startBildWeg()
                 self.lade.stopAnimating()
@@ -736,22 +786,26 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         UIView.animate(withDuration: 0.18, animations: { self.startBild.alpha = 0 }) { _ in self.startBild.removeFromSuperview() }
     }
 
+    private func offlineFaerben(_ farbe: UIColor) {
+        offline.backgroundColor = farbe
+        offlineTitel.textColor = schriftAuf(farbe)
+        offlineText.textColor = schriftAuf(farbe).withAlphaComponent(0.66)
+    }
+
     private func offlineBauen() {
-        offline.backgroundColor = HINTERGRUND
+        offlineFaerben(HINTERGRUND)
         offline.frame = view.bounds
         offline.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         offline.isHidden = true
-        let titel = UILabel()
+        let titel = offlineTitel
         titel.text = "Hubai ist nicht erreichbar"
         titel.font = UIFontMetrics(forTextStyle: .title2).scaledFont(for: .systemFont(ofSize: 22, weight: .bold))
         titel.adjustsFontForContentSizeCategory = true
         titel.numberOfLines = 0
         titel.textAlignment = .center
-        titel.textColor = .white
         offlineText.text = "Hubai ist gerade nicht erreichbar. Ist das Internet an?"
         offlineText.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15))
         offlineText.adjustsFontForContentSizeCategory = true
-        offlineText.textColor = UIColor(white: 0.62, alpha: 1)
         offlineText.numberOfLines = 0
         offlineText.textAlignment = .center
         var k = UIButton.Configuration.filled()
@@ -759,13 +813,16 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         k.baseBackgroundColor = AKZENT
         k.cornerStyle = .large
         k.buttonSize = .large
-        let knopf = UIButton(configuration: k, primaryAction: UIAction { [weak self] _ in Verbindung.ueberTailscale = false; self?.laden() })
+        let knopf = UIButton(configuration: k, primaryAction: UIAction { [weak self] _ in Verbindung.ueberTailscale = false; self?.ladenZeigen() })
         var t = UIButton.Configuration.plain()
         t.title = "Tailscale öffnen"
         t.baseForegroundColor = AKZENT
-        let ts = UIButton(configuration: t, primaryAction: UIAction { _ in
+        let ts = tailscale
+        ts.isHidden = Verbindung.schluessel != nil   // gekoppelt läuft Hubai ohne Tailscale
+        ts.configuration = t
+        ts.addAction(UIAction { _ in
             if let u = URL(string: "tailscale://") { UIApplication.shared.open(u) { ok in if !ok, let s = URL(string: "https://apps.apple.com/app/tailscale/id1470499037") { UIApplication.shared.open(s) } } }
-        })
+        }, for: .primaryActionTriggered)
         let stapel = UIStackView(arrangedSubviews: [titel, offlineText, knopf, ts])
         stapel.maximumContentSizeCategory = .accessibilityMedium   // darüber rutschten die Tasten aus dem Bild
         stapel.axis = .vertical
@@ -784,14 +841,22 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
     private func zeigeOffline(_ e: Error) {
         deckel.removeFromSuperview()
         deckel.image = nil
-        lade.stopAnimating()
-        startBildWeg()
         let n = e as NSError
-        if n.domain == NSURLErrorDomain && n.code == NSURLErrorCancelled { return }
+        if n.domain == NSURLErrorDomain && n.code == NSURLErrorCancelled {
+            laedtSelbst = false
+            lade.stopAnimating()
+            startBildWeg()
+            return
+        }
         geladen = false
         // Öffentliche Adresse geht gerade nicht: einmal über Tailscale versuchen
         if Verbindung.schluessel != nil && !Verbindung.ueberTailscale { Verbindung.ueberTailscale = true; laden(still: !offline.isHidden); return }
-        offlineText.text = (Verbindung.schluessel == nil ? "Dieses iPhone ist noch nicht gekoppelt. Mit Tailscale an koppelt es sich von selbst." : "Hubai ist gerade nicht erreichbar. Sobald es wieder geht, lädt die App von selbst weiter.") + "\n\n(" + e.localizedDescription + ")"
+        laedtSelbst = false
+        lade.stopAnimating()
+        startBildWeg()
+        let ohneNetz = netz.currentPath.status != .satisfied
+        tailscale.isHidden = Verbindung.schluessel != nil && ohneNetz   // mit Internet kann es noch über Tailscale gehen
+        offlineText.text = (Verbindung.schluessel == nil ? "Dieses iPhone ist noch nicht gekoppelt. Mit Tailscale an koppelt es sich von selbst." : ohneNetz ? "Das iPhone hat gerade kein Internet. Sobald es wieder geht, lädt die App von selbst weiter." : "Hubai ist gerade nicht erreichbar. Sobald es wieder geht, lädt die App von selbst weiter.") + "\n\n(" + e.localizedDescription + ")"
         offline.isHidden = false
         spaeterLaden(nach: min(60, 5 * pow(2, Double(min(versuche, 4)))))
     }
@@ -876,6 +941,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
             guard let self, self.seite == dokument, self.verdeckt, self.frist == versuch else { return }
             self.frist = nil
+            self.laedtSelbst = false
             self.startBildWeg()
             self.lade.stopAnimating()
             self.offlineText.text = self.zugangHinweis
@@ -925,10 +991,31 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         deckel.image = nil
         verdecken(true)
         startBildWeg()
+        // Nach einer langen Pause räumt iOS die Seite weg, dann lädt sie einfach neu. Passiert es gleich noch einmal, liegt es an der Seite selbst.
+        let wiederholt = abs(beendetUm.timeIntervalSinceNow) < 60
+        beendetUm = Date()
+        if !wiederholt {
+            if UIApplication.shared.applicationState == .background { beendetImHintergrund = true } else { selbstLaden() }
+            return
+        }
+        laedtSelbst = false
         lade.stopAnimating()
         offlineText.text = "Die Seite wurde beendet. Bitte lade sie erneut."
         view.bringSubviewToFront(offline)
         offline.isHidden = false
+    }
+    private var beendetUm = Date.distantPast
+    private var beendetImHintergrund = false
+    private var laedtSelbst = false   // bis die Seite frei zu sehen ist, das Laden scheitert oder die Prüfung zu lange dauert
+    private func selbstLaden() {
+        laedtSelbst = true
+        ladenZeigen()
+    }
+    /// Laden mit Kreisel, statt einer leeren Seite
+    private func ladenZeigen() {
+        lade.startAnimating()
+        view.bringSubviewToFront(lade)
+        laden()
     }
 
     func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -1088,6 +1175,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             view.backgroundColor = farbe; web.backgroundColor = farbe; web.scrollView.backgroundColor = farbe
             if #available(iOS 15.0, *) { web.underPageBackgroundColor = farbe }
             view.window?.backgroundColor = farbe
+            offlineFaerben(farbe)
             setNeedsStatusBarAppearanceUpdate()
             antwort(id, [:])
         case "leisten-ziel":
@@ -1233,7 +1321,9 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
                           sperre: chatSchutz.sperre, adresse: chat == nil ? web.url : nil,
                           chat: chat?.modell.dateiStand)
     }
+    private static let dateiLaedt = "Datei wird geladen …"
     private var dateiAuftrag: UUID?
+    private var vorschauLaedt: (auftrag: UUID?, adresse: URL)?
     private var dateiDownload: URLSessionDownloadTask?
     private func dateiAbbrechen() {
         dateiAuftrag = nil
@@ -1249,8 +1339,14 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         dateiAbbrechen()
         let nr = UUID()
         dateiAuftrag = nr
+        let chat = (oben as? ChatController)?.modell
+        // Große Videos brauchen. Bis dahin steht im Chat, dass etwas passiert.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            if self?.dateiAuftrag == nr { chat?.melden(Self.dateiLaedt, 120) }
+        }
         let fertig: (URL?, String?) -> Void = { [weak oben] datei, fehler in
             DispatchQueue.main.async {
+                if chat?.hinweis == Self.dateiLaedt { chat?.hinweis = nil }
                 let aktuell = self.dateiAuftrag == nr
                 if aktuell {
                     self.dateiAuftrag = nil
@@ -1265,7 +1361,8 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
                     return self.fehler(id, "abgebrochen")
                 }
                 guard let datei else {
-                    if let id { self.fehler(id, fehler ?? "Laden ging nicht") }
+                    if let chat { chat.melden("Die Datei ließ sich nicht laden. Bitte tippe noch einmal darauf.", 4) }
+                    else if let id { self.fehler(id, fehler ?? "Laden ging nicht") }
                     else { self.senden(["art": "meldung", "text": fehler ?? "Laden ging nicht"]) }
                     return
                 }
@@ -1365,6 +1462,9 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         }
     }
     private func vorschau(_ url: URL) {
+        // Zweiter Tipp auf dieselbe Datei, die schon lädt: nicht von vorn anfangen
+        if let v = vorschauLaedt, v.adresse == url, v.auftrag != nil, v.auftrag == dateiAuftrag { return }
+        defer { vorschauLaedt = (dateiAuftrag, url) }
         holen(url, name: nil, id: nil) { datei, oben in
             let ql = QLPreviewController()
             let quelle = VorschauQuelle(datei)
@@ -1560,6 +1660,55 @@ private struct DiktatAbschnitt {
 /// als Aufnahme an hubai (/z/erkennen). Das manuelle Diktat prüft die Vollständigkeit vor dem Ersetzen.
 final class Sprache {
     static let shared = Sprache()
+    /// Ein Anruf, eine andere App, die Sperre oder andere Kopfhörer nehmen das Mikrofon weg. Ohne das hier
+    /// liefe nur noch die Anzeige weiter. So endet das Diktat, und was er bis dahin gesagt hat, bleibt erhalten.
+    /// Hat er noch nichts gesagt, beginnt die Aufnahme einfach neu: Kopfhörer schalten oft erst jetzt ihr Mikrofon ein.
+    private init() {
+        let z = NotificationCenter.default
+        z.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
+            guard let typ = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  typ == AVAudioSession.InterruptionType.began.rawValue else { return }
+            self?.unterbrechen()
+        }
+        z.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.unterbrechen()
+        }
+        z.addObserver(forName: .AVAudioEngineConfigurationChange, object: motor, queue: nil) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                guard let self, self.laeuftNoch, !self.motor.isRunning else { return }
+                if self.neustarts < 2, self.gesamt().isEmpty {
+                    self.neustarts += 1
+                    self.los(id: nil)
+                } else {
+                    self.unterbrechen()
+                }
+            }
+        }
+    }
+    private var unterbrochen = false
+    private var neustarts = 0
+    /// Er spricht oder soll gleich sprechen. Hört das Mikrofon nur mit, während Hubai redet, regelt das der Sprachmodus.
+    private var laeuftNoch: Bool { anfrage != nil && !mithoeren && !nutzerStop && !schliesst && !fertigGemeldet }
+    private func unterbrechen() {
+        guard laeuftNoch else { return }
+        if pauseBeendet {
+            // Sprachmodus: keinen halben Satz abschicken, sondern zeigen, dass gerade niemand zuhört
+            lauf += 1
+            fertigGemeldet = true
+            vorabWeg()
+            stopIntern()
+            melden(["art": "mic", "text": "", "fertig": true, "fehler": "Das Mikrofon wurde unterbrochen. Tippe auf das Mikrofon, dann höre ich wieder zu."])
+            return
+        }
+        unterbrochen = true
+        stop()
+    }
+    private var wachSeit = Date.distantPast
+    /// Ohne neue Wörter gilt nach fünf Minuten wieder die normale Sperre.
+    private func wach(_ an: Bool) {
+        wachSeit = an ? Date() : .distantPast
+        Task { @MainActor in Wach.halten("mikrofon", an, hoechstens: 300) }
+    }
     private let motor = AVAudioEngine()
     private var anfrage: SFSpeechAudioBufferRecognitionRequest?
     private var aufgabe: SFSpeechRecognitionTask?
@@ -1635,6 +1784,8 @@ final class Sprache {
         start(melden: { meldung in
             var daten = meldung
             if let aufnahme { daten["aufnahme"] = aufnahme }
+            // Ein Ende ohne Fehler hält die Seite für eine Sprechpause und schaltet das Mikrofon gleich wieder ein.
+            if daten["unterbrochen"] as? Bool == true { daten["fehler"] = "Die Aufnahme wurde unterbrochen." }
             c?.senden(daten, dokument: dokument)
         }, bereit: { c?.antwort(id, [:]) }, scheitern: { c?.fehler(id, $0) }, pauseBeendet: false)
         webBesitzer = controller
@@ -1675,6 +1826,7 @@ final class Sprache {
         self.mithoeren = mithoeren != nil
         hubaiSagt = mithoeren ?? { "" }
         startNr += 1
+        neustarts = 0
         let nr = startNr
         SFSpeechRecognizer.requestAuthorization { st in
             DispatchQueue.main.async {
@@ -1693,7 +1845,7 @@ final class Sprache {
         if !weckPausiert { weckPausiert = true; Weckwort.shared.pause() }
         lauf += 1
         text = ""; teilText = ""; roh = []; genau = [:]; offen = 0; stoppNr = nil; schliesst = false; warten = 6
-        nutzerStop = false; fertigGemeldet = false
+        nutzerStop = false; fertigGemeldet = false; unterbrochen = false
         gesprochen = false; letzteSprache = Date(); rauschen = -60; wortStand = ""; vorabWeg()
         fremdZuvor = 0; vorlauf = 0; unterbrochenNr = []
         aufnahme.leeren()
@@ -1711,6 +1863,10 @@ final class Sprache {
             }
             echoAn = eingang.isVoiceProcessingEnabled
             let format = eingang.outputFormat(forBus: 0)
+            // Mitten in einem Gerätewechsel gibt es kurz kein Mikrofon. Damit zu starten, beendete die App.
+            guard format.sampleRate > 0, format.channelCount > 0 else {
+                throw NSError(domain: "Hubai", code: 0, userInfo: [NSLocalizedDescriptionKey: "gerade nicht bereit. Bitte noch einmal tippen."])
+            }
             eingang.removeTap(onBus: 0)
             eingang.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] puffer, _ in
                 self?.anfrage?.append(puffer)
@@ -1719,6 +1875,7 @@ final class Sprache {
             }
             motor.prepare()
             try motor.start()
+            wach(true)
             neueAufgabe()
             bereit()
         } catch {
@@ -1760,6 +1917,7 @@ final class Sprache {
                 // Hubai spricht: nichts melden, nur prüfen, ob er dazwischenredet (dann geht es gleich normal weiter)
                 if let r = r, !self.mithoeren || self.dazwischen(r.bestTranscription) {
                     let transkript = r.bestTranscription
+                    if abs(self.wachSeit.timeIntervalSinceNow) > 10 { self.wach(true) }
                     if self.pauseBeendet {
                         self.teilText = self.vorlauf > 0
                             ? transkript.segments.dropFirst(self.vorlauf).map { $0.substring }.joined(separator: " ")
@@ -1955,7 +2113,9 @@ final class Sprache {
         webBesitzer = nil
         webAufnahme = nil
         text = gesamt()
-        melden(["art": "mic", "text": text, "fertig": true, "genau": true])
+        var d: [String: Any] = ["art": "mic", "text": text, "fertig": true, "genau": true]
+        if unterbrochen { d["unterbrochen"] = true }
+        melden(d)
     }
     private func pegel(_ p: AVAudioPCMBuffer) {
         guard Date().timeIntervalSince(letzterPegel) > 0.1, let d = p.floatChannelData?[0] else { return }
@@ -1992,6 +2152,7 @@ final class Sprache {
         }
     }
     private func stopIntern() {
+        wach(false)
         if motor.isRunning { motor.stop(); motor.inputNode.removeTap(onBus: 0) }
         anfrage?.endAudio(); anfrage = nil
         aufgabe?.cancel(); aufgabe = nil
@@ -2002,6 +2163,12 @@ final class Sprache {
         startErsetzt = nil
         webBesitzer = nil
         webAufnahme = nil
+        // Ging das Mikrofon nicht an, ist die Leitung wieder frei: für andere Musik und für das Weckwort
+        if weckPausiert {
+            weckPausiert = false
+            if !mithoeren { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+            Weckwort.shared.weiter()
+        }
         scheitern(fehler)
         melden(["art": "mic", "text": "", "fertig": true, "fehler": fehler])
     }

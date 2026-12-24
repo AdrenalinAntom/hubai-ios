@@ -19,8 +19,9 @@ test('Teilen behält Text, Einrückung und Notiz bis zu beiden Versandwegen',()=
 
 test('Plätze werden vor dem Laden reserviert, Fehler sperren die gesamte Auswahl',()=>{
   assert.match(modell,/let platz = auswahl\.textPlatz\(\)[\s\S]*p\.loadItem[\s\S]*self\.auswahl\.text\(t, an: platz/);
-  assert.match(modell,/guard let platz = auswahl\.bildPlatz\(\)[\s\S]*p\.loadDataRepresentation[\s\S]*self\.auswahl\.bild\(jpg, an: platz\)/);
-  assert.match(modell,/if platz == 0 \{ self\.vorschau = b \}/);
+  assert.match(modell,/guard let platz = auswahl\.bildPlatz\(\)[\s\S]*fotos\.append\(\(p, platz\)\)/);
+  assert.match(modell,/for \(p, platz\) in fotos \{ await fotoLesen\(p, platz\) \}[\s\S]*p\.loadDataRepresentation[\s\S]*auswahl\.bild\(foto\.jpg, an: platz\)/, 'eins nach dem anderen');
+  assert.match(modell,/if platz == 0 \{ vorschau = foto\.klein \}/);
   assert.match(modell,/guard offen == 0, lesefehler == nil[\s\S]*guard let inhalt = auswahl\.vollstaendig\(\) else \{\s*lesefehler/);
   assert.match(modell,/bilder = inhalt\.bilder\.enumerated\(\)\.map/);
   assert.match(inhalt,/guard bilder\.count < 10 else/);

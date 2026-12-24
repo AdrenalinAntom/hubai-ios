@@ -37,7 +37,7 @@ test('Ausfall unterwegs heißt Offline oder Tailscale, eine Sperre bleibt eine S
   const holen = teil('private static func holen(', 'private static func koppeln()');
   assert.match(holen, /if code >= 500 \{ throw URLError\(\.badServerResponse\) \}\s+if code == 401, await entkoppelt\(\) \{ throw URLError\(\.userAuthenticationRequired\) \}\s+return \(daten, code == 200\)/);
   const abrufen = teil('private static func abrufen(', 'private static func einAbruf(');
-  assert.match(abrufen, /if oeffentlich, Date\(\)\.timeIntervalSince\(beginn\) < 8 \{\s+Verbindung\.ueberTailscale = true\s+if let w = try\? await einAbruf\(stand\) \{ return w \}\s+guard stand == abruf\.stand/);
+  assert.match(abrufen, /if oeffentlich, Date\(\)\.timeIntervalSince\(beginn\) < 10 \{\s+Verbindung\.ueberTailscale = true\s+if let w = try\? await einAbruf\(stand\) \{ return w \}\s+guard stand == abruf\.stand/);
   const einmal = teil('private static func einAbruf(', 'static func tun(');
   // Freigabe vor und nach den Daten, wie bisher
   assert.equal(einmal.match(/guard try await zugelassen\(\), stand == abruf\.stand/g).length, 2);

@@ -12,7 +12,7 @@ const abschnitt = (anfang, ende) => app.split(anfang)[1].split(ende)[0];
 test('Die native Warteschlange enthält keine automatischen Sprachstarts', () => {
   const neu = abschnitt('func oeffne(_ link:', 'private var mitteilungen').replace(/^\s*\/\/.*$/gm, '');
   assert.match(neu, /Push\.links\.isEmpty && !Push\.sprachstart\.wartet\(\)/);
-  assert.match(neu, /Push\.sprachstart\.verwerfen\(\)\s+if Sprachstart\.istSprache\(link\) \{\s*if Push\.links\.isEmpty \{ Push\.sprachstart\.vormerken\(\) \}\s*\} else \{\s*Push\.links\.append/);
+  assert.match(neu, /Push\.sprachstart\.verwerfen\(\)\s+if Sprachstart\.istSprache\(link\) \{\s*if Push\.links\.isEmpty \{ Push\.sprachstart\.vormerken\(\) \}\s*\} else \{\s*let id = UUID\(\)\.uuidString\s+Push\.links\.append\(\(id, link\)\)/);
   assert.match(bruecke, /ziel == "sprechen" \|\| ziel\.utf8\.starts\(with: "sprechen:"\.utf8\)/);
   assert.match(bruecke, /jetzt >= beginn[\s\S]*jetzt - beginn < 8000/);
   assert.match(bruecke, /func nehmen\([^{]*\{\s*defer \{ verwerfen\(\) \}/);

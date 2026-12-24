@@ -2,6 +2,7 @@
 // so an einen neuen Chat“; Entwurf T1–T3 in /mnt/project-files/teilen-entwurf/, „passt“). Teilen-Erweiterung: Vorschau, Satz dazu,
 // Schnellknöpfe, Ziel (neuer Chat, Chat, Projekt), dann über /z/chat-senden bzw. /z/projekt-senden an hubai.
 // Die Erweiterung hat einen eigenen Schlüsselbund: Beim ersten Mal koppelt sie sich selbst über Tailscale als eigenes Gerät.
+import ImageIO
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -57,6 +58,30 @@ struct TeilenZiel: Identifiable, Equatable {
     let unter: String
     let symbol: String
     var istBereich = false
+}
+
+/// Fotos in einer Größe, die in den knappen Speicher des Teilen-Fensters passt
+enum TeilenFoto {
+    /// Seitenlänge, mit der ein Bild höchstens so viele Punkte hat. Ein langes Bildschirmfoto bleibt damit lesbar.
+    static func seite(_ breite: Double, _ hoehe: Double, punkte: Double) -> Int {
+        let lang = max(breite, hoehe)
+        guard breite > 0, hoehe > 0, breite * hoehe > punkte else { return max(1, Int(lang)) }
+        return max(1, Int(lang * (punkte / (breite * hoehe)).squareRoot()))
+    }
+
+    /// Richtig herum gedreht. ImageIO holt das Foto dafür nicht erst in voller Größe in den Speicher.
+    static func lesen(_ d: Data, punkte: Double) -> UIImage? {
+        guard let q = CGImageSourceCreateWithData(d as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let m = CGImageSourceCopyPropertiesAtIndex(q, 0, nil) as? [CFString: Any],
+              let breite = (m[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+              let hoehe = (m[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
+              let b = CGImageSourceCreateThumbnailAtIndex(q, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: seite(breite, hoehe, punkte: punkte),
+              ] as [CFString: Any] as CFDictionary) else { return UIImage(data: d) }
+        return UIImage(cgImage: b)
+    }
 }
 
 @MainActor
@@ -117,6 +142,7 @@ final class TeilenModell: ObservableObject {
     }
 
     func einlesen(_ items: [NSExtensionItem]) {
+        var fotos: [(NSItemProvider, Int)] = []
         for item in items {
             var begleittext = item.attributedContentText?.string
             auswahl.begleittext(begleittext)
@@ -153,19 +179,7 @@ final class TeilenModell: ObservableObject {
                         lesefehler = "Bitte höchstens zehn Bilder auf einmal teilen."
                         continue
                     }
-                    p.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { d, fehler in
-                        let b = d.flatMap { UIImage(data: $0) }
-                        let daten = b?.jpegData(compressionQuality: 0.85)
-                        Task { @MainActor in
-                            defer { self.offen -= 1; self.inhaltPruefen() }
-                            guard fehler == nil, let jpg = daten, !jpg.isEmpty else {
-                                self.lesefehler = "Ein Bild fehlt. Bitte die Bilder erneut teilen."
-                                return
-                            }
-                            self.auswahl.bild(jpg, an: platz)
-                            if platz == 0 { self.vorschau = b }
-                        }
-                    }
+                    fotos.append((p, platz))
                 } else if p.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
                     let platz = auswahl.textPlatz()
                     let vergleich = begleittext
@@ -188,6 +202,26 @@ final class TeilenModell: ObservableObject {
             }
         }
         inhaltPruefen()
+        // Eins nach dem anderen: iOS beendet das Teilen, sobald mehrere große Fotos gleichzeitig im Speicher liegen.
+        Task { for (p, platz) in fotos { await fotoLesen(p, platz) } }
+    }
+
+    private func fotoLesen(_ p: NSItemProvider, _ platz: Int) async {
+        defer { offen -= 1; inhaltPruefen() }
+        let foto: (jpg: Data, klein: UIImage?)? = await withCheckedContinuation { weiter in
+            p.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { d, _ in
+                weiter.resume(returning: autoreleasepool { () -> (jpg: Data, klein: UIImage?)? in
+                    guard let d, let jpg = TeilenFoto.lesen(d, punkte: 12_500_000)?.jpegData(compressionQuality: 0.85), !jpg.isEmpty else { return nil }
+                    return (jpg, platz == 0 ? TeilenFoto.lesen(jpg, punkte: 500_000) : nil)
+                })
+            }
+        }
+        guard let foto else {
+            lesefehler = "Ein Bild fehlt. Bitte die Bilder erneut teilen."
+            return
+        }
+        auswahl.bild(foto.jpg, an: platz)
+        if platz == 0 { vorschau = foto.klein }
     }
 
     static func ersterLink(_ t: String) -> URL? {
@@ -259,7 +293,9 @@ final class TeilenModell: ObservableObject {
         let uhr = DateFormatter(); uhr.dateFormat = "dd.MM. HH:mm"
         do {
             let c = try await anfrage("chats")
-            let l = (c["gespraeche"] as? [[String: Any]] ?? []).compactMap { g -> TeilenZiel? in
+            // Zuletzt benutzte zuerst, wie in der App. hubai schickt die Reihenfolge des Anlegens.
+            let zuletzt = (c["gespraeche"] as? [[String: Any]] ?? []).sorted { ($0["zeit"] as? Double ?? 0) > ($1["zeit"] as? Double ?? 0) }
+            let l = zuletzt.compactMap { g -> TeilenZiel? in
                 guard let id = g["id"] as? String else { return nil }
                 let z = (g["zeit"] as? Double).map { uhr.string(from: Date(timeIntervalSince1970: $0 / 1000)) } ?? ""
                 return TeilenZiel(id: "chat:\(id)", titel: g["titel"] as? String ?? "Chat", unter: "Chat · \(z)", symbol: "bubble.left")
@@ -302,6 +338,8 @@ final class TeilenModell: ObservableObject {
         sucheOffen = false
         UISelectionFeedbackGenerator().selectionChanged()
     }
+
+    private var unbestaetigt = false   // ein Versuch blieb ohne klare Antwort
 
     func senden() async {
         guard !sendet, fertig == nil, offen == 0, lesefehler == nil else { return }
@@ -381,7 +419,16 @@ final class TeilenModell: ObservableObject {
             if ohne {
                 fehler = (error as? URLError)?.code == .notConnectedToInternet ? "Gerade kein Internet. Bitte gleich noch einmal senden." : Self.ohneSchluessel
             } else {
-                fehler = abgeschickt ? "Versand nicht bestätigt. Bitte vor erneutem Senden den Verlauf prüfen. " + error.localizedDescription : error.localizedDescription
+                // Sagt hubai selbst Nein, etwa weil es in dem Chat noch antwortet, ist sicher nichts angekommen.
+                let n = error as NSError
+                let klar = n.domain == "Hubai" && (400..<500).contains(n.code) && n.code != 408 && n.code != 429
+                if klar { abgeschickt = false }
+                if abgeschickt { unbestaetigt = true }
+                let satz = error.localizedDescription
+                fehler = abgeschickt ? "Versand nicht bestätigt. Bitte vor erneutem Senden den Verlauf prüfen. " + satz
+                    // Blieb ein früherer Versuch offen, kann er angekommen sein. Dann nie „nichts gesendet“ behaupten.
+                    : klar && unbestaetigt ? satz + (satz.hasSuffix(".") ? "" : ".") + " Dein erster Versuch ist vielleicht schon angekommen. Bitte den Verlauf prüfen."
+                    : !klar || satz.lowercased().contains("gesendet") ? satz : satz + (satz.hasSuffix(".") ? "" : ".") + " Es wurde nichts gesendet."
             }
             UINotificationFeedbackGenerator().notificationOccurred(.error)
         }

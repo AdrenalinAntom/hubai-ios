@@ -380,8 +380,7 @@ final class LiveGeraet: ObservableObject {
     }
     /// Wer Hubai bei der Arbeit oder im Gespräch zusieht, tippt nicht: Der Bildschirm bleibt so lange an. Danach gilt wieder die normale Sperre.
     private static func wachHalten() {
-        let an = alle.values.contains { $0.live && $0.platz?.art == .lauf }
-        if UIApplication.shared.isIdleTimerDisabled != an { UIApplication.shared.isIdleTimerDisabled = an }
+        Wach.halten("zusehen", alle.values.contains { $0.live && $0.platz?.art == .lauf })
     }
     @Published private(set) var hinweis: String?        // steht über dem Bild, z. B. „Verbinde …“
     @Published private(set) var seiten: CGFloat = 16 / 9

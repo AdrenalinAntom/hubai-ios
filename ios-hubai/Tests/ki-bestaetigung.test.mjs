@@ -21,7 +21,7 @@ test('Bestehender Chat zeigt die KI erst nach passender Bestätigung',()=>{
 test('Keine konkurrierende Wahl oder veraltete Abfrage und keine Übernahme in einen anderen Chat',()=>{
   assert.match(wahl,/guard !gesperrt, !sendet, !kiWechselt, geladen/);
   assert.match(s,/if !m\.geladen \{ return "Lädt …" \}/);
-  assert.match(s,/if !geladen \{ return "Bitte warten, bis der Chat geladen ist\."/);
+  assert.match(s,/if !geladen \{ return fehler \?\? "Bitte warten, bis der Chat geladen ist\."/);
   assert.match(wahl,/kiWechselt = true[\s\S]*abruf \+= 1\s*defer \{\s*if gen == generation \{\s*abruf \+= 1\s*kiWechselt = false/);
   assert.match(laden,/if !kiWechselt, let k = j\["ki"\]/);
   assert.match(teil('func wechseln(_ neu:', 'func laden() async'),/generation \+= 1[\s\S]*kiWechselt = false\s*kiUnklar = false/);

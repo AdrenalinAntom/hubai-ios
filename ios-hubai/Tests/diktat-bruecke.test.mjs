@@ -60,7 +60,9 @@ test('Diktat – Kennung bleibt an der Rückmeldung der ursprünglichen Aufnahme
   assert.match(swift,/UUID\(uuidString: \$0\)/);
   assert.match(swift,/Sprache\.shared\.start\(controller: self, id: id, aufnahme: aufnahme, dokument: seite\)/);
   const start = swift.slice(swift.indexOf('func start(controller:'),swift.indexOf('func webStopp('));
-  assert.match(start,/if let aufnahme \{ daten\["aufnahme"\] = aufnahme \}\s+c\?\.senden\(daten, dokument: dokument\)/);
+  assert.match(start,/if let aufnahme \{ daten\["aufnahme"\] = aufnahme \}[\s\S]*c\?\.senden\(daten, dokument: dokument\)/);
+  // Ohne Fehler hielte die Seite das Ende für eine Sprechpause und schaltete das Mikrofon gleich wieder ein.
+  assert.match(start,/if daten\["unterbrochen"\] as\? Bool == true \{ daten\["fehler"\] = "[^"]+" \}\s+c\?\.senden/);
   assert.match(swift,/DispatchQueue\.main\.async \{\s*if let dokument, self\.seite != dokument \{ return \}\s*self\.web\.evaluateJavaScript/);
   assert.doesNotMatch(start,/daten\["aufnahme"\] = (self\.)?webAufnahme/);
 });

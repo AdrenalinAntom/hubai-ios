@@ -402,6 +402,14 @@ struct AufgabenAnsicht: View {
         case .einkaufen: return (e.d.einkauf ?? []).map { ($0.id, $0.titel, $0.menge ?? "") }
         }
     }
+    /// Alle, nicht nur die, die hubai fürs Widget mitschickt
+    var anzahl: Int {
+        switch e.k.liste {
+        case .heute: return e.d.zahlHeute
+        case .alle: return max(e.d.aufgaben?.offen ?? 0, eintraege.count)
+        case .einkaufen: return e.d.zahlEinkauf
+        }
+    }
     static func wann(_ x: WAufgabe) -> String {
         guard let f = x.faellig, let d = Zeit.datum(f) else { return "" }
         return Zeit.tagName(d)
@@ -420,7 +428,7 @@ struct AufgabenAnsicht: View {
                     AccessoryWidgetBackground()
                     VStack(spacing: 0) {
                         Image(systemName: symbol).font(.system(size: 10, weight: .bold)).frame(height: 11)
-                        Text("\(eintraege.count)").font(.system(size: 14, weight: .bold))
+                        Text("\(anzahl)").font(.system(size: 14, weight: .bold))
                             .lineLimit(1).minimumScaleFactor(0.65).frame(height: 16)
                         KompaktStand(stand: e.d.stand)
                     }
@@ -428,7 +436,7 @@ struct AufgabenAnsicht: View {
             case .accessoryRectangular:
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 3) {
-                        Label(titel + " · \(eintraege.count)", systemImage: symbol)
+                        Label(titel + " · \(anzahl)", systemImage: symbol)
                             .font(.system(size: 12, weight: .semibold)).opacity(0.85)
                             .lineLimit(1).minimumScaleFactor(0.8)
                         Spacer(minLength: 0)
@@ -441,7 +449,7 @@ struct AufgabenAnsicht: View {
             default:
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Kopf(symbol: symbol, titel: titel, farbe: farbe, rechts: "\(eintraege.count)")
+                        Kopf(symbol: symbol, titel: titel, farbe: farbe, rechts: "\(anzahl)")
                         if familie != .systemSmall {
                             Link(destination: neu) {
                                 Image(systemName: "plus").font(.system(size: 13, weight: .bold))
@@ -650,7 +658,7 @@ struct EinkaufAnsicht: View {
         let farbe = farben.warm(e.d)
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Kopf(symbol: "cart.fill", titel: "Einkauf", farbe: farbe, rechts: "\(l.count)")
+                Kopf(symbol: "cart.fill", titel: "Einkauf", farbe: farbe, rechts: "\(e.d.zahlEinkauf)")
             }
             if l.isEmpty { Leer(text: "Nichts auf der Liste") }
             let n = familie == .systemLarge ? 10 : (familie == .systemMedium ? 4 : 3)
@@ -857,10 +865,10 @@ struct KurzAnsicht: View {
             let t = d.kommende(ab: e.date).first
             return ("calendar", t.map { $0.istGanztag ? "•" : Zeit.uhr.string(from: $0.beginn) } ?? "–", t.map { $0.titel } ?? "Keine Termine", "kalender")
         case .aufgaben:
-            let n = d.aufgaben?.heute?.count ?? 0
+            let n = d.zahlHeute
             return ("checkmark.circle", "\(n)", n == 1 ? "1 Aufgabe heute" : "\(n) Aufgaben heute", "aufgaben")
         case .einkauf:
-            let n = d.einkauf?.count ?? 0
+            let n = d.zahlEinkauf
             return ("cart", "\(n)", n == 1 ? "1 Sache einkaufen" : "\(n) Sachen einkaufen", "einkauf")
         case .geraet:
             let g = d.geraet(e.k.geraet?.id) ?? d.zuhause?.first { $0.art == "climate" }

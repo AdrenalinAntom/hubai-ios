@@ -154,11 +154,13 @@ final class ChatListe: ObservableObject {
     @Published private(set) var laeufe: [LaufKurz] = []
     @Published private(set) var liveFehler = false
 
+    /// hubai schickt die Reihenfolge des Anlegens. Oben steht, was zuletzt benutzt wurde, auch in der Suche.
     static func eintraege(_ j: [String: Any]) -> [ChatEintrag] {
-        (j["gespraeche"] as? [[String: Any]] ?? []).compactMap { g in
+        let alle = (j["gespraeche"] as? [[String: Any]] ?? []).compactMap { g -> ChatEintrag? in
             guard let id = g["id"] as? String else { return nil }
             return ChatEintrag(id: id, titel: g["titel"] as? String ?? "Chat", zeit: Date(timeIntervalSince1970: (g["zeit"] as? Double ?? 0) / 1000), projekt: g["projekt"] as? String, projektInfo: ProjektInfo(g["projektInfo"]), angeheftet: g["angeheftet"] != nil && !(g["angeheftet"] is NSNull), treffer: g["treffer"] as? String, ki: g["ki"] as? String)
         }
+        return alle.sorted { $0.zeit > $1.zeit }
     }
 
     /// Noch keine Liste da und der Abruf ging schief: Dann steht das da, statt einer leeren Seite.
@@ -686,7 +688,9 @@ extension ChatSeitenleiste {
 
 @MainActor
 final class SprachSteuerung: ObservableObject {
-    @Published var zustand: KugelZustand = .stumm
+    @Published var zustand: KugelZustand = .stumm {
+        didSet { if zustand != oldValue { Wach.halten("sprachmodus", aktiv && zustand != .stumm, hoechstens: 600) } }
+    }
     @Published private(set) var mikroBereit = false
     @Published var pegel: Double = 0
     @Published var duText = ""
@@ -936,6 +940,7 @@ final class SprachSteuerung: ObservableObject {
 
     func ende() {
         aktiv = false
+        Wach.halten("sprachmodus", false)
         runde += 1
         if zustand == .hoert || prueft || mikroMit || mikroStartet { aufnahmeVerwerfen() }
         mikroMit = false; mikroStartet = false; wartet = nil

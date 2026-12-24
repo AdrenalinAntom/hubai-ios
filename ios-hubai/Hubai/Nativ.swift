@@ -974,7 +974,7 @@ final class ChatModell: ObservableObject {
     var kiSperrhinweis: String? {
         if kiWechselt { return "Die KI wird gerade gewechselt." }
         if kiUnklar { return "KI-Wechsel unbestätigt. Bitte die KI erneut auswählen." }
-        if !geladen { return "Bitte warten, bis der Chat geladen ist." }
+        if !geladen { return fehler ?? "Bitte warten, bis der Chat geladen ist." }
         return nil
     }
     @Published var angeheftet = false
@@ -985,6 +985,8 @@ final class ChatModell: ObservableObject {
     private var generation = 0
     var menueStand: ChatStand { ChatStand(id: id, generation: generation) }
     private var menueAktiv = false
+    /// Im Feld steht noch etwas, das beim Schließen verloren ginge (setzt die Ansicht)
+    var entwurfOffen = false
     @Published private(set) var loescht = false
     // Ein Wechsel A → B → A ist für einen ausstehenden Download ebenfalls ein Wechsel.
     var dateiStand: Int? { gesperrt ? nil : generation }
@@ -1007,11 +1009,18 @@ final class ChatModell: ObservableObject {
         abfrage = Task { [weak self] in
             while !Task.isCancelled, let s = self {
                 await s.laden()
-                let pause: UInt64 = s.laeuft ? 700_000_000 : s.freigaben.contains(where: \.offen) ? 1_200_000_000 : 6_000_000_000
-                try? await Task.sleep(nanoseconds: pause)
+                await s.neuenChatFinden()
+                // Die Pause richtet sich nach dem Stand von jetzt: Nach dem Senden zählt sofort der kurze Takt, nicht der Rest der langen Ruhe.
+                let seit = Date()
+                while !Task.isCancelled, (0..<s.takt).contains(Date().timeIntervalSince(seit)) {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
             }
         }
     }
+    /// Sekunden bis zum nächsten Nachladen
+    private var takt: Double { laeuft ? 0.7 : freigaben.contains(where: \.offen) ? 1.2 : 6 }
+
     // Eine Fotoauswahl pausiert nur das Nachladen. Eine echte Sperre
     // beendet diesen Controller dauerhaft, auch für ausstehende Antworten.
     func stopp() {
@@ -1123,7 +1132,9 @@ final class ChatModell: ObservableObject {
             geladen = true
         } catch {
             guard gen == generation, nummer == abruf else { return }
-            fehler = neuesAussehen && Self.funkloch(error) ? Self.funklochText : error.localizedDescription
+            let e = error as NSError
+            fehler = e.domain == SendeFehler.domain && e.code == 404 ? "Diesen Chat gibt es nicht mehr."
+                : neuesAussehen && Self.funkloch(error) ? Self.funklochText : error.localizedDescription
         }
     }
 
@@ -1353,6 +1364,16 @@ final class ChatModell: ObservableObject {
         _ = await anwenden(kennung, s)
     }
 
+    /// Ein neuer Chat hat noch keinen Verlauf, in dem sich die Nachricht nach einem Funkloch wiederfinden ließe.
+    /// Darum liest die Abfrage hier den Status. Sie sendet nie und übernimmt nur ein klares „angekommen“.
+    private func neuenChatFinden() async {
+        guard !gesperrt, istNeu, let v = vorgaenge.first(where: { sichtbar($0) && !$0.laeuft && ($0.zustand == .unklar || $0.zustand == .arbeit) }) else { return }
+        let kennung = v.auftrag.kennung
+        guard let s = await SendeAblauf.pruefen(v.auftrag, zustand: v.zustand, api: transport), s.zustand == .gesendet,
+              !gesperrt, let i = index(kennung), !vorgaenge[i].laeuft, vorgaenge[i].zustand == v.zustand else { return }
+        _ = await anwenden(kennung, s)
+    }
+
     /// Auf Tippen: Prüfen, dann mit derselben Kennung erneut senden, falls nichts angekommen ist.
     func sendungErneut(_ kennung: String) async {
         guard let i = index(kennung), vorgaenge[i].zustand.kannErneut else { return }
@@ -1423,9 +1444,12 @@ final class ChatModell: ObservableObject {
         guard !gesperrt else { return }
         let gen = generation
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        _ = try? await HubaiAPI.post("chat-stopp", ["id": id])
+        var offen = false
+        do { _ = try await HubaiAPI.post("chat-stopp", ["id": id]) } catch { offen = true }
         guard gen == generation else { return }
         await laden()
+        // Erst nach dem Nachladen: Oft ist Hubai da schon fertig, nur die Antwort ging verloren.
+        if offen, gen == generation, laeuft { melden("Stopp ist nicht bestätigt. Bitte noch einmal tippen.", 4) }
     }
 
     /// Nur die Frage zur weiterhin angezeigten letzten Antwort wiederholen.
@@ -1513,6 +1537,7 @@ final class ChatModell: ObservableObject {
         defer { menueAktiv = false; if loescht { loescht = false } }
         do {
             let j: [String: Any]
+            var schonWeg = false
             switch aktion {
             case .umbenennen(let name):
                 guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -1524,7 +1549,12 @@ final class ChatModell: ObservableObject {
                 j = try await HubaiAPI.post("chat-anheften", ["id": chat, "an": an])
             case .loeschen:
                 loescht = true
-                j = try await HubaiAPI.post("chat-loeschen", ["id": chat])
+                do { j = try await HubaiAPI.post("chat-loeschen", ["id": chat]) }
+                catch let e as NSError where e.domain == SendeFehler.domain && e.code == 404 {
+                    // hubai kennt ihn nicht mehr, etwa weil die Antwort auf den ersten Tipp verloren ging. Dann ist er gelöscht.
+                    schonWeg = true
+                    j = ["ok": true]
+                }
             }
             guard stand == menueStand else { return false }
             guard stimmt(j["ok"], true), j["fehler"] == nil else { throw URLError(.badServerResponse) }
@@ -1541,11 +1571,15 @@ final class ChatModell: ObservableObject {
             case .loeschen:
                 vorgaenge.removeAll { $0.chat == chat } // Mit dem Chat ist auch seine offene Nachricht weg
                 if hier { wechseln("neu") }
+                if schonWeg { melden("Diesen Chat gibt es nicht mehr.", 4) }
             }
             return true
         } catch {
             guard stand == menueStand else { return false }
-            melden("Änderung unbestätigt. Bitte prüfe die Chatliste.")
+            // Sagt hubai selbst klar Nein, steht der Grund da. Nur ohne klare Antwort ist es offen.
+            let e = error as NSError
+            let klar = e.domain == SendeFehler.domain && [400, 403, 404, 409, 422].contains(e.code)
+            melden(klar ? "Nicht geändert: " + e.localizedDescription : "Änderung unbestätigt. Bitte prüfe die Chatliste.", 4)
             return false
         }
     }
@@ -1582,7 +1616,12 @@ final class ChatModell: ObservableObject {
             let schon = stand == "abgelaufen" ? "Diese Anfrage war schon abgelaufen. Es ist nichts passiert."
                 : ja && stand == "nein" ? "Das hast du schon abgelehnt."
                 : !ja && ["ja", "erledigt", "fehler"].contains(stand) ? "Das hast du schon bestätigt." : nil
-            UINotificationFeedbackGenerator().notificationOccurred(stand == "fehler" ? .error : ja && schon == nil ? .success : .warning)
+            // Ein Befehl kann durchgelaufen und trotzdem gescheitert sein, dann steht sein Fehlercode dabei
+            // oder statt des Codes steht „null“ da, wenn hubai ihn nach der Zeitgrenze abgebrochen hat
+            let roh = f.aufgabe == "befehl" ? (r["ergebnis"] as? [String: Any])?["code"] : nil
+            let code = roh is NSNull ? -1 : ChatNachricht.ganz(roh) ?? 0
+            let schief = stand == "fehler" || (stand == "erledigt" && code != 0)
+            UINotificationFeedbackGenerator().notificationOccurred(schief ? .error : ja && schon == nil ? .success : .warning)
             if let schon { melden(schon, 4) }
         } catch {
             guard gen == generation else { return }
@@ -1604,7 +1643,9 @@ final class ChatModell: ObservableObject {
         }
     }
 
-    func melden(_ t: String, _ sekunden: Double = 1.8) {
+    /// Mindestens so lange, wie man zum Lesen braucht
+    func melden(_ t: String, _ mindestens: Double = 1.8) {
+        let sekunden = max(mindestens, min(8, Double(t.count) * 0.06))
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { hinweis = t }
         let jetzt = t
         DispatchQueue.main.asyncAfter(deadline: .now() + sekunden) { [weak self] in if self?.hinweis == jetzt { withAnimation(.easeOut(duration: 0.25)) { self?.hinweis = nil } } }
@@ -2039,25 +2080,29 @@ struct ChatAnsicht: View {
                 .transition(.move(edge: .leading))
                 .gesture(DragGesture(minimumDistance: 16).onEnded { v in if v.translation.width < -60 { withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = false } } })
             }
-            if m.loescht || m.hinweis != nil {
-                HStack(spacing: 8) {
-                    if m.loescht {
-                        ProgressView().tint(stil.text)
-                        Text("Löschen läuft …")
-                    } else if let h = m.hinweis {
-                        Text(h)
-                    }
+            hinweisBlase
+        }
+    }
+
+    @ViewBuilder private var hinweisBlase: some View {
+        if m.loescht || m.hinweis != nil {
+            HStack(spacing: 8) {
+                if m.loescht {
+                    ProgressView().tint(stil.text)
+                    Text("Löschen läuft …")
+                } else if let h = m.hinweis {
+                    Text(h)
                 }
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(stil.text)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 16).padding(.vertical, 10)
-                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(stil.fl).shadow(color: .black.opacity(0.25), radius: 12, y: 4))
-                .padding(.horizontal, 12)
-                .frame(maxWidth: .infinity).padding(.top, 58)
-                .allowsHitTesting(false)
-                .transition(.move(edge: .top).combined(with: .opacity))
             }
+            .font(.subheadline.weight(.semibold))
+            .foregroundColor(stil.text)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(stil.fl).shadow(color: .black.opacity(0.25), radius: 12, y: 4))
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity).padding(.top, 58)
+            .allowsHitTesting(false)
+            .transition(.move(edge: .top).combined(with: .opacity))
         }
     }
 
@@ -2190,6 +2235,7 @@ struct ChatAnsicht: View {
     private func galerie(_ v: VollbildAuswahl) -> some View {
         BildVollbild(auswahl: v, aktionen: aktionen, stil: stil, schliessen: { vollbild = nil })
             .overlay(alignment: .top) { aufnahmeImBild }
+            .overlay(alignment: .top) { hinweisBlase }   // „Gesichert“ und Fehler stünden sonst unsichtbar hinter dem Bild
     }
 
     @ViewBuilder private var aufnahmeImBild: some View {
@@ -2647,7 +2693,7 @@ struct ChatAnsicht: View {
     private func verlaufListe(_ leser: ScrollViewProxy) -> some View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: umgebung.neu ? 13 : 18) {
-                    if !m.geladen && m.nachrichten.isEmpty {
+                    if !m.geladen && m.nachrichten.isEmpty && m.fehler == nil {
                         HStack(spacing: 10) { ProgressView(); Text("Chat wird geladen …").font(.subheadline).foregroundColor(stil.leise) }
                             .frame(maxWidth: .infinity).padding(.top, 40).transition(.opacity)
                     }
@@ -3382,6 +3428,7 @@ struct ChatAnsicht: View {
         }
         .onGeometryChange(for: Bool.self) { $0.size.width >= 350 } action: { platzFuerKamera = $0 }
         .onChange(of: angebot) { _ in vorschlagsBlatt = nil }
+        .onChange(of: entwurfAktiv) { m.entwurfOffen = $0 }
     }
 
     private var eingabeRand: some View {
@@ -4248,7 +4295,9 @@ final class ChatMikro: ObservableObject {
         if d["fertig"] as? Bool == true {
             hoert = false; prueft = false; abgegeben = false; zwischenstand = nil
             let f = fertig; fertig = nil
-            f?(text, d["fehler"] as? String)
+            let ab = d["unterbrochen"] as? Bool == true
+                ? "Die Aufnahme wurde unterbrochen." + (text.isEmpty ? "" : " Dein Text bis dahin steht im Feld.") : nil
+            f?(text, d["fehler"] as? String ?? ab)
         }
     }
     func stop() {

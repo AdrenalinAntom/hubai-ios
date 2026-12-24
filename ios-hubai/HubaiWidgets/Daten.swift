@@ -42,6 +42,7 @@ struct WAufgaben: Codable {
     var offen: Int?
     var ueberfaellig: Int?
     var naechste: [WAufgabe]?
+    var heute_anzahl: Int?
 }
 struct WEinkauf: Codable, Hashable {
     var id: String
@@ -152,6 +153,11 @@ struct WDaten: Codable {
     var termine: [WTermin]?
     var aufgaben: WAufgaben?
     var einkauf: [WEinkauf]?
+    // Die Listen sind gekürzt. Diese Zahlen zählen alles, sobald hubai sie mitschickt.
+    var einkauf_anzahl: Int?
+    var heute_anzahl: Int?
+    var zahlEinkauf: Int { max(einkauf_anzahl ?? 0, einkauf?.count ?? 0) }
+    var zahlHeute: Int { max(heute_anzahl ?? aufgaben?.heute_anzahl ?? 0, aufgaben?.heute?.count ?? 0) }
     var zuhause: [WGeraet]?
     var konto: WKonto?
     var projekte: WProjekte?
@@ -290,8 +296,12 @@ enum Hubai {
 
     // Gleichzeitige Widgets teilen genau eine Anfrage und damit dasselbe Ergebnis.
     static func laden() async -> WDaten {
-        let wert = await abruf.laden { stand in await abrufen(stand) }
-        return wert ?? WDaten(gesperrt: true)
+        // Ein Tipp entwertet den Abruf, der gerade läuft. Dann gleich noch einmal, sonst stünde statt der Liste kurz das Schloss da.
+        // Ob die App-Sperre an ist, prüft jeder Abruf neu.
+        for _ in 0..<3 {
+            if let wert = await abruf.laden({ stand in await abrufen(stand) }) { return wert }
+        }
+        return WDaten(gesperrt: true)
     }
 
     private static func abrufen(_ stand: UUID) async -> WDaten {
@@ -304,7 +314,7 @@ enum Hubai {
             guard stand == abruf.stand else { return WDaten(gesperrt: true) }
             // Geht die öffentliche Adresse gerade nicht, einmal wie früher über Tailscale. iOS lässt Widgets nur kurz laufen.
             let oeffentlich = Verbindung.schluessel != nil || (error as? URLError)?.code == .userAuthenticationRequired
-            if oeffentlich, Date().timeIntervalSince(beginn) < 8 {
+            if oeffentlich, Date().timeIntervalSince(beginn) < 10 {
                 Verbindung.ueberTailscale = true
                 if let w = try? await einAbruf(stand) { return w }
                 guard stand == abruf.stand else { return WDaten(gesperrt: true) }
@@ -319,7 +329,8 @@ enum Hubai {
             if stand == abruf.stand { verwerfen() }
             return WDaten(gesperrt: true)
         }
-        let (data, ok) = try await holen("widget")
+        // Bleibt nur dieser zweite Abruf hängen, reicht die Zeit so ebenfalls noch für den Weg über Tailscale
+        let (data, ok) = try await holen("widget", zeit: Verbindung.schluessel != nil && !Verbindung.ueberTailscale ? 9 : 15)
         guard stand == abruf.stand else { return WDaten(gesperrt: true) }
         guard ok, let w = try? JSONDecoder().decode(WDaten.self, from: data),
               w.heute?.isEmpty == false, w.gesperrt != true, w.alt != true,
@@ -338,15 +349,40 @@ enum Hubai {
         return w
     }
 
+    // Er hakt gern mehrere Sachen hintereinander ab. Jede wartet, bis die vorige ganz durch ist, statt verloren zu gehen.
+    private static var reihe: Task<Void, Error>?
+    private static var wartend: Set<String> = []
+
     static func tun(_ body: [String: Any]) async throws {
-        try await aktion {
-            let (daten, antwort) = try await URLSession.shared.data(for: anfrage("widget-tun", body))
-            guard (antwort as? HTTPURLResponse)?.statusCode == 200,
-                  let ergebnis = try JSONSerialization.jsonObject(with: daten) as? [String: Any],
-                  !ergebnis.isEmpty, ergebnis["gesperrt"] as? Bool != true,
-                  ergebnis["ok"] as? Bool != false, ergebnis["fehler"] == nil else {
-                throw URLError(.badServerResponse)
+        // Derselbe Tipp noch einmal, bevor das Widget neu gezeichnet ist, zählt nicht. Nur bei der Heizung ist jeder eine Stufe,
+        // und bei Schaltern gilt immer der letzte.
+        let was = body["art"] as? String == "heizung" || body["an"] != nil ? UUID().uuidString : body.keys.sorted().map { "\($0)=\(body[$0] ?? "")" }.joined(separator: "&")
+        guard wartend.insert(was).inserted else { return }
+        defer { wartend.remove(was) }
+        let davor = reihe
+        let lauf = Task {
+            _ = await davor?.result
+            try await einzeln(body)
+        }
+        reihe = lauf
+        try await lauf.value
+    }
+
+    private static func einzeln(_ body: [String: Any]) async throws {
+        do {
+            try await aktion {
+                let (daten, antwort) = try await URLSession.shared.data(for: anfrage("widget-tun", body))
+                guard (antwort as? HTTPURLResponse)?.statusCode == 200,
+                      let ergebnis = try JSONSerialization.jsonObject(with: daten) as? [String: Any],
+                      !ergebnis.isEmpty, ergebnis["gesperrt"] as? Bool != true,
+                      ergebnis["ok"] as? Bool != false, ergebnis["fehler"] == nil else {
+                    throw URLError(.badServerResponse)
+                }
             }
+        } catch {
+            // Wartet noch ein Tipp, braucht er frische Daten, sonst ginge er mit verloren
+            if wartend.count > 1 { _ = await laden() }
+            throw error
         }
         _ = await laden()
     }
@@ -358,6 +394,17 @@ enum Hubai {
         if let m = FragenMeldung.lesen(Date()), (m.stand == .unterwegs && m.frisch(Date())) || (m.danach == nil && m.k == a.k && m.v == a.v) { return }
         // Vor dem Senden merken: Bis die Antwort feststeht, hat das Widget keine Knöpfe.
         FragenMeldung.merken(.unterwegs, a)
+        // Auch die Antwort stellt sich an. Was er danach abhakt, wartet so auf sie.
+        let davor = reihe
+        let lauf = Task<Void, Error> {
+            if let davor, case .failure = await davor.result { _ = await laden() }
+            await beantworten(a)
+        }
+        reihe = lauf
+        _ = await lauf.result
+    }
+
+    private static func beantworten(_ a: FrageAntwort) async {
         var ergebnis = FrageErgebnis.nichtGesendet
         try? await aktion {
             ergebnis = .unklar

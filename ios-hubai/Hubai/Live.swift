@@ -43,6 +43,10 @@ final class LiveTon {
 
     var mikro: ((Data, Int) -> Void)?          // ~100 ms PCM16 16 kHz
     var pegel: ((Double, Int) -> Void)?
+    /// iOS hat die Tonmaschine angehalten, etwa weil Kopfhörer dazukamen oder weg sind. Kommt nicht vom Hauptthread.
+    var gewechselt: (() -> Void)?
+    private var beobachter: NSObjectProtocol?
+    var laeuft: Bool { motor.isRunning }
 
     func start() throws {
         let s = AVAudioSession.sharedInstance()
@@ -50,10 +54,33 @@ final class LiveTon {
         try s.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth, .duckOthers])
         try s.setActive(true)
         sitzungAktiv = true
+        beobachter = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: motor, queue: nil) { [weak self] _ in
+            self?.gewechselt?()
+        }
+        try aufbauen()
+    }
+
+    /// Nach einem Wechsel der Kopfhörer: dieselbe Sitzung, aber mit dem Format des neuen Geräts. Stumm bleibt stumm.
+    func neuStarten() throws {
+        guard sitzungAktiv else { throw TonFehler.geraet }
+        if tapAktiv {
+            motor.inputNode.removeTap(onBus: 0)
+            tapAktiv = false
+        }
+        spieler.stop()
+        motor.stop()
+        sperre.lock()
+        sammel.removeAll(keepingCapacity: true)
+        sperre.unlock()
+        try aufbauen()
+    }
+
+    private func aufbauen() throws {
+        let s = AVAudioSession.sharedInstance()
         guard s.isInputAvailable, !s.currentRoute.inputs.isEmpty,
               !s.currentRoute.outputs.isEmpty else { throw TonFehler.geraet }
         let eingang = motor.inputNode
-        try eingang.setVoiceProcessingEnabled(true)
+        if !echoAktiv { try eingang.setVoiceProcessingEnabled(true) }
         echoAktiv = true
         let format = eingang.outputFormat(forBus: 0)
         let ausgang = motor.outputNode.inputFormat(forBus: 0)
@@ -61,7 +88,7 @@ final class LiveTon {
               ausgang.channelCount > 0, ausgang.sampleRate > 0,
               let konverter = AVAudioConverter(from: format, to: ziel) else { throw TonFehler.format }
         wandler = konverter
-        motor.attach(spieler)
+        if spieler.engine == nil { motor.attach(spieler) }
         motor.connect(spieler, to: motor.mainMixerNode, format: tonFormat)
         eingang.installTap(onBus: 0, bufferSize: 1600, format: format) { [weak self] puffer, _ in self?.aufgenommen(puffer) }
         tapAktiv = true
@@ -74,6 +101,8 @@ final class LiveTon {
     func stopp() {
         guard sitzungAktiv else { return }
         sitzungAktiv = false
+        if let beobachter { NotificationCenter.default.removeObserver(beobachter) }
+        beobachter = nil
         if tapAktiv {
             motor.inputNode.removeTap(onBus: 0)
             tapAktiv = false
@@ -190,7 +219,10 @@ final class LiveSteuerung: ObservableObject {
     private var ausgabeNummer = 0
     private var offenePuffer = 0
     private var spricht: Bool { offenePuffer > 0 }
-    private var aktiv = false
+    private var aktiv = false {
+        didSet { if aktiv != oldValue { Wach.halten("live", aktiv) } }
+    }
+    private var wechsel: Task<Void, Never>?     // der Ton geht gleich neu an
     private var neuDu = true
     private var neuHubai = true
 
@@ -295,6 +327,11 @@ final class LiveSteuerung: ObservableObject {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         case "ton":
             guard bereit, let ton, antwortTon != .ueberspringen else { return }
+            // Die Kopfhörer wechseln gerade: Dieses Stück fällt aus, das Gespräch geht gleich weiter
+            guard ton.laeuft else {
+                if wechsel == nil { tonWechseln() }
+                return
+            }
             guard let b = j["daten"] as? String, let d = Data(base64Encoded: b) else {
                 aufgeben(TonFehler.format.localizedDescription)
                 return
@@ -376,8 +413,37 @@ final class LiveSteuerung: ObservableObject {
                 self.aufgeben("Der Ton wurde unterbrochen. Bitte starte das Gespräch erneut.")
             }
         }
+        ton.gewechselt = { [weak self] in
+            Task { @MainActor in
+                guard let self, self.versuch == nr else { return }
+                self.tonWechseln()
+            }
+        }
         try ton.start()
         tonWacheSetzen()
+    }
+
+    /// AirPods rein oder raus: iOS meldet das oft mehrmals hintereinander. Erst wenn Ruhe ist, geht der Ton einmal neu an.
+    private func tonWechseln() {
+        guard aktiv, bereit else { return }
+        let nr = versuch
+        wechsel?.cancel()
+        wechsel = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled, let self, self.versuch == nr else { return }
+            self.wechsel = nil
+            guard self.aktiv, self.bereit, let ton = self.ton, !ton.laeuft else { return }
+            self.ausgabeStoppen()
+            // Kam seit dem letzten Neustart nichts vom Mikrofon, läuft dessen Frist weiter. So endet auch ein Hin und Her.
+            let lieferte = self.mikroLiefert
+            self.mikroLiefert = false
+            do {
+                try ton.neuStarten()
+                if lieferte { self.tonWacheSetzen() }
+            } catch {
+                self.aufgeben("Der Ton ging nach dem Wechsel der Kopfhörer nicht wieder an. Bitte starte das Gespräch erneut.")
+            }
+        }
     }
 
     private func tonWacheSetzen() {
@@ -447,6 +513,8 @@ final class LiveSteuerung: ObservableObject {
         guard aktiv else { return }
         aktiv = false
         schirm = nil
+        wechsel?.cancel()
+        wechsel = nil
         senden(["art": "ende"])
         task?.cancel(with: .normalClosure, reason: nil)
         task = nil

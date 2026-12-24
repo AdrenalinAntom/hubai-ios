@@ -245,9 +245,9 @@ test('Tonwache erneuert den Timer und ignoriert alte Abschnitte und Termine', ()
 test('Beim Teilen blockieren fehlende Inhalte den gesamten Versand', () => {
   const teilen = lesen('../HubaiTeilen/TeilenController.swift');
   assert.match(teilen, /nurMetadaten\(p.registeredTypeIdentifiers, name: p.suggestedName\) \{ continue \}/);
-  assert.equal(teilen.match(/defer \{ self.offen -= 1; self.inhaltPruefen\(\) \}/g)?.length, 3);
+  assert.equal(teilen.match(/defer \{ (self\.)?offen -= 1; (self\.)?inhaltPruefen\(\) \}/g)?.length, 3);
   assert.match(teilen, /UTType.pdf.identifier[\s\S]*UTType.fileURL.identifier[\s\S]*lesefehler = "Diese Datei/);
-  assert.match(teilen, /guard fehler == nil, let jpg = daten/);
+  assert.match(teilen, /guard let foto else \{\s+lesefehler = "Ein Bild fehlt\./);
   assert.match(teilen, /guard fehler == nil, !t.trimmingCharacters/);
   assert.match(teilen, /offen == 0, lesefehler == nil else \{ return \}\s+guard TeilenPruefung.hatInhalt/);
 });

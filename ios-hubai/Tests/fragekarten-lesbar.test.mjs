@@ -43,7 +43,7 @@ test('Beschriebene und gemischte Optionen im neuen Stil', () => {
 });
 
 test('Eigene Antwort und OK in getrennten Zeilen, Senden unverändert', () => {
-  assert.match(feld, /VStack\(alignment: \.trailing, spacing: 8\) \{\s*TextField\([^]*text: \$eigen\)[^]*\.frame\(maxWidth: \.infinity, minHeight: 44\)/);
+  assert.match(feld, /VStack\(alignment: \.trailing, spacing: 8\) \{\s*TextField\([^]*text: eigenFeld\)[^]*\.frame\(maxWidth: \.infinity, minHeight: 44\)/);
   assert.match(feld, /\.submitLabel\(\.send\)\s*\.onSubmit \{ if !eigen.isEmpty \{ waehlen\(eigen\) \} \}/);
   assert.match(eigen, /\.disabled\(fertig\)[^]*\.accessibilityHidden\(fertig\)/);
   assert.match(ok, /if !eigen.isEmpty \{ waehlen\(eigen\) \} \} label: \{\s*Text\("OK"\)[^]*\.frame\(minWidth: 44, minHeight: 44\)[^]*\.contentShape\(Rectangle\(\)\)\s*\}/);

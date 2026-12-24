@@ -43,6 +43,8 @@ enum Push {
     static var zurueckgestellt: [(id: String, ziel: String)] = []
     /// Der jüngste Wunsch von ihm selbst. Nur dafür darf sich ein offener Chat schließen, nicht für einen alten, der noch wartet.
     static var angetippt: (id: String, um: Date)?
+    /// Der eine Wunsch, der hinter der Sperre auf Freigabe wartet. Ältere, die nur auf das Schließen eines Chats warten, zählen nicht mit.
+    static var hinterSperre: String?
     static func nachholen() {
         links.append(contentsOf: zurueckgestellt)
         zurueckgestellt.removeAll()
@@ -138,8 +140,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
               link.utf8.count <= 2048, link.rangeOfCharacter(from: .controlCharacters) == nil else { return }
         Push.nachholen()
         // Hinter der Sperre darf nur der erste Wunsch auf Freigabe warten.
-        guard hauptController?.nimmtWeitereZieleAn == true ||
-                (Push.links.isEmpty && !Push.sprachstart.wartet()) else { return }
+        let offen = hauptController?.nimmtWeitereZieleAn == true
+        guard offen || (!Push.links.contains(where: { $0.id == Push.hinterSperre }) && !Push.sprachstart.wartet()) else { return }
         Push.sprachstart.verwerfen()
         if Sprachstart.istSprache(link) {
             // Keine automatische Aufnahme hinter einem anderen Auftrag.
@@ -148,6 +150,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
             let id = UUID().uuidString
             Push.links.append((id, link))
             Push.angetippt = (id, Date())
+            if !offen { Push.hinterSperre = id }
         }
         hauptController?.weitergeben()
     }
@@ -474,10 +477,10 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             Push.sprachstart.verwerfen()
         }
         guard geladen, aktiv, frei, !chatSchutz.wartet, !chatWechsel, linkLaeuft == nil else { return }
-        // Was er gerade angetippt hat, kommt vor einem älteren Wunsch dran, der noch auf das Schließen eines Chats wartet.
-        if let t = Push.angetippt, abs(t.um.timeIntervalSinceNow) < 120, let i = Push.links.firstIndex(where: { $0.id == t.id }), i > 0 {
-            let frisch = Push.links.remove(at: i)
-            Push.links.insert(frisch, at: 0)
+        Push.hinterSperre = nil
+        // Was er gerade angetippt hat, gilt. Ein älterer Wunsch, der noch auf das Schließen eines Chats wartet, legte sich sonst gleich darüber.
+        if let t = Push.angetippt, abs(t.um.timeIntervalSinceNow) < 120, let frisch = Push.links.first(where: { $0.id == t.id }), Push.links.count > 1 {
+            Push.links = [frisch]
         }
         guard let link = Push.links.first else {
             // Nur einmal übergeben. Weder WebKit-Fehler noch eine erneute

@@ -11,7 +11,10 @@ const abschnitt = (anfang, ende) => app.split(anfang)[1].split(ende)[0];
 
 test('Die native Warteschlange enthält keine automatischen Sprachstarts', () => {
   const neu = abschnitt('func oeffne(_ link:', 'private var mitteilungen').replace(/^\s*\/\/.*$/gm, '');
-  assert.match(neu, /Push\.links\.isEmpty && !Push\.sprachstart\.wartet\(\)/);
+  // Hinter der Sperre wartet höchstens ein Wunsch. Ein älterer, der schon vorher an einem offenen Chat hing, zählt nicht mit.
+  assert.match(neu, /guard offen \|\| \(!Push\.links\.contains\(where: \{ \$0\.id == Push\.hinterSperre \}\) && !Push\.sprachstart\.wartet\(\)\) else \{ return \}/);
+  assert.match(neu, /if !offen \{ Push\.hinterSperre = id \}/);
+  assert.match(abschnitt('func weitergeben() {', '// Hülle 6'), /linkLaeuft == nil else \{ return \}\s+Push\.hinterSperre = nil/);
   assert.match(neu, /Push\.sprachstart\.verwerfen\(\)\s+if Sprachstart\.istSprache\(link\) \{\s*if Push\.links\.isEmpty \{ Push\.sprachstart\.vormerken\(\) \}\s*\} else \{\s*let id = UUID\(\)\.uuidString\s+Push\.links\.append\(\(id, link\)\)/);
   assert.match(bruecke, /ziel == "sprechen" \|\| ziel\.utf8\.starts\(with: "sprechen:"\.utf8\)/);
   assert.match(bruecke, /jetzt >= beginn[\s\S]*jetzt - beginn < 8000/);

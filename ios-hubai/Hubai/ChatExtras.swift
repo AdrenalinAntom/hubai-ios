@@ -196,7 +196,7 @@ final class ChatListe: ObservableObject {
                 let schritte = x["schritte"] as? [[String: Any]] ?? []
                 let ziel = x["ziel"] as? [String: Any] ?? [:]
                 let chat: String? = (ziel["b"] as? String) == "hubai" ? (ziel["id"] as? String) : nil
-                l.append(LaufKurz(id: id, titel: x["titel"] as? String ?? "Hubai arbeitet", ki: x["ki"] as? String ?? "", schritt: schritte.last?["text"] as? String ?? "", stand: LaufStand(x, ziel: ziel), chat: chat,
+                l.append(LaufKurz(id: id, titel: x["titel"] as? String ?? "Hubai arbeitet", ki: x["ki"] as? String ?? "", schritt: (schritte.last(where: { $0["offen"] as? Bool == true }) ?? schritte.last)?["text"] as? String ?? "", stand: LaufStand(x, ziel: ziel), chat: chat,
                     pid: (ziel["pid"] ?? x["pid"]) as? String, tid: (ziel["tid"] ?? x["tid"]) as? String,
                     projektName: x["unter"] as? String, projektInfo: ProjektInfo(x["projektInfo"])))
             }
@@ -1254,7 +1254,9 @@ struct SprachModus: View {
         }
         switch s.zustand {
         case .hoert: return s.mikroBereit ? "Ich höre zu …" : "Mikrofon startet …"
-        case .denkt: return m.schritte.last?.jetzt.isEmpty == false ? m.schritte.last!.jetzt : "Hubai denkt nach …"
+        case .denkt:
+            let jetzt = m.schritte.aktuell?.jetzt ?? ""
+            return jetzt.isEmpty ? "Hubai denkt nach …" : jetzt
         case .spricht: return "Hubai spricht · tippen zum Unterbrechen"
         case .stumm: return "Mikro aus · tippe auf die Kugel"
         case .ruhe: return ""

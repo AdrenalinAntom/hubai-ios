@@ -83,6 +83,7 @@ protocol SendeTransport {
 enum SendeFehler {
     static let domain = "Hubai"
     static let artSchluessel = "art"
+    static let satzSchluessel = "satz"      // true = der Text kommt von hubai selbst, nicht vom Vorbau
 }
 
 enum SendeKennung {

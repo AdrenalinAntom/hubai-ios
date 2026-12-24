@@ -21,7 +21,8 @@ test('Ein abgemeldetes iPhone fragt nach dem Code, nie wegen einer Störung', ()
   assert.match(p, /let hingeschickt = Self\.istKoppelseite\(web\.url\)\s+Task \{ \[weak self\] in\s+var abgemeldet = await Verbindung\.abgemeldet\(\)\s+if abgemeldet, !hingeschickt \{\s+try\? await Task\.sleep\(nanoseconds: 2_000_000_000\)\s+abgemeldet = await Verbindung\.abgemeldet\(nachfrage: true\)\s+\}/);
   // Der Schlüssel geht einmal von Hand und einmal über den Cookie-Speicher mit: Fehlt er auf einem Weg, meldet das niemanden ab
   assert.match(verbindung, /if nachfrage \{ cookieSetzen\(\) \} else \{\s+r\.httpShouldHandleCookies = false\s+r\.setValue\("hubai_geraet=\\\(s\)", forHTTPHeaderField: "Cookie"\)\s+\}/);
-  assert.match(server, /res\.writeHead\(401,[^\n]*\); return res\.end\(JSON\.stringify\(\{ fehler: 'Gerät nicht gekoppelt', koppeln: '\/z\/koppeln' \}\)\)/);
+  assert.match(server, /const NICHT_GEKOPPELT = \{ fehler: 'Gerät nicht gekoppelt', koppeln: '\/z\/koppeln' \};/);
+  assert.match(server, /res\.writeHead\(401,[^\n]*\); return res\.end\(JSON\.stringify\(NICHT_GEKOPPELT\)\)/);
 });
 
 test('Face ID oder ein offenes Fenster schieben die Frage nur auf', () => {

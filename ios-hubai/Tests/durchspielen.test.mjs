@@ -19,6 +19,7 @@ test('Mitteilung antippen bei offenem Chat: derselbe lädt neu, ein anderer mach
   assert.match(nativ, /\.onChange\(of: entwurfAktiv\) \{ m\.entwurfOffen = \$0 \}/);
   assert.match(app, /Push\.links\.append\(\(id, link\)\)\s+Push\.angetippt = \(id, Date\(\)\)/);
   assert.equal(app.match(/Push\.angetippt = /g).length, 1, 'ein aufgeschobener Wunsch schließt keinen Chat');
+  assert.match(teil(app, '\n    func weitergeben() {', '\n    }\n'), /< 120, let frisch = Push\.links\.first\(where: \{ \$0\.id == t\.id \}\), Push\.links\.count > 1 \{\s+Push\.links = \[frisch\]\s+\}\s+guard let link = Push\.links\.first/, 'er landet beim zuletzt Angetippten');
 });
 
 test('Nach dem Senden zählt sofort der kurze Takt', () => {

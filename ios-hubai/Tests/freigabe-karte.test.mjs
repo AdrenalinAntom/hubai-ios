@@ -30,7 +30,7 @@ test('Lange Werte sind vor dem Ja ganz zu lesen', () => {
 test('Nur eine Antwort zur Zeit. Was schiefging, bleibt an der Karte stehen', () => {
   const f = teil(nativ, 'func freigabe(_ f: ChatFreigabe, ja: Bool) async {', 'func melden(');
   assert.match(f, /guard !gesperrt, !freigabeUnterwegs\.contains\(f\.id\) else \{ return \}[^]*freigabeUnterwegs\.insert\(f\.id\)\s+defer \{ freigabeUnterwegs\.remove\(f\.id\) \}/);
-  assert.match(f, /await laden\(\)[^]*guard gen == generation, let grund else \{ return \}[^]*case "wartet": freigabeFehler\[f\.id\] = grund\s+case "erledigt" where !ja: melden\("Das hast du schon bestätigt\.", 4\)\s+case "erledigt" where karte\?\.gut == true:[^]*melden\("Erledigt"\)\s+case nil: melden\(grund, 4\)/);
+  assert.match(f, /await laden\(\)[^]*guard gen == generation, let grund else \{ return \}[^]*case "wartet":\s+freigabeFehler\[f\.id\] = grund\s+if offen \{ unklar\.insert\(f\.id\) \}.*\s+case "erledigt" where !ja: melden\("Das hast du schon bestätigt\.", 4\)\s+case "erledigt" where karte\?\.gut == true:[^]*melden\("Erledigt"\)\s+case nil: melden\(grund, 4\)/);
   assert.match(karte, /\.disabled\(unterwegs\)/);
   assert.match(nativ, /\$0\.status == "ja" \|\| \(\$0\.status == "wartet" && freigabeFehler\[\$0\.id\] != nil\) \}\.map\(\\\.id\)\)\.subtracting\(freigabeUnterwegs\)/);
   // Die neue Karte zeigt ihren Anfang, auch wenn beim Öffnen noch ein Sprung ans Ende geplant ist
@@ -51,6 +51,6 @@ test('Abgelaufenes und Gescheitertes bleibt zu lesen, Erledigtes und Abgelehntes
 test('Ein Schritt, der auf sein Ja wartet, trägt keinen Haken und wird nicht abgeschnitten', () => {
   assert.match(nativ, /var zeichen: String \{ fehler \? "xmark" : wartet \? "clock" : "checkmark" \}/);
   assert.match(nativ, /wartet: s\["wartet"\] as\? Bool \?\? false/);
-  assert.equal(nativ.match(/Image\(systemName: [sf]\.zeichen\)/g).length, 2);
+  assert.match(nativ, /Image\(systemName: s\.zeichen\)/); assert.match(nativ, /Image\(systemName: f\.offen \? "circle\.fill" : f\.zeichen\)/);
   assert.match(nativ, /\.lineLimit\(f\.wartet \? nil : 1\)/);
 });

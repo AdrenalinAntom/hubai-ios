@@ -33,9 +33,16 @@ enum HubaiAPI {
         let (d, antwort) = try await URLSession.shared.data(for: r)
         let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] ?? [:]
         if let h = antwort as? HTTPURLResponse, h.statusCode >= 400 {
-            throw NSError(domain: SendeFehler.domain, code: h.statusCode, userInfo: [NSLocalizedDescriptionKey: (j["fehler"] as? String) ?? "Fehler \(h.statusCode)", SendeFehler.artSchluessel: (j["art"] as? String) ?? ""])
+            throw NSError(domain: SendeFehler.domain, code: h.statusCode, userInfo: [NSLocalizedDescriptionKey: (j["fehler"] as? String) ?? "Fehler \(h.statusCode)", SendeFehler.artSchluessel: (j["art"] as? String) ?? "", SendeFehler.satzSchluessel: j["fehler"] is String])
         }
         return j
+    }
+
+    /// Kein Netz, oder Hubai startet gerade neu (dann antwortet nur der Vorbau): Ob die Anfrage ankam, ist offen.
+    static func ohneAntwort(_ error: Error) -> Bool {
+        let e = error as NSError
+        if e.domain == NSURLErrorDomain { return true }
+        return e.domain == SendeFehler.domain && [502, 503, 504].contains(e.code) && e.userInfo[SendeFehler.satzSchluessel] as? Bool != true
     }
 
     /// Schutz je Sache (Umbau Schritt 3): mit Face ID entsperren (15 Minuten), z. B. vor dem Ja auf einer Karte im Chat.
@@ -725,6 +732,9 @@ struct ChatNachricht: Identifiable, Equatable {
     var live: [String] = []             // Geräte, die Hubai mit dieser Antwort live zeigt („pc“, „server“)
     var schirm: LiveSchirm? = nil       // was er dabei an einem Bildschirm getan hat
     var laufId: String? = nil
+    var teil: String? = nil             // was von der Antwort schon dastand, bevor sie abbrach
+    var startFehler = false             // gespeichert, aber die KI konnte gar nicht erst starten
+    var imGespraech = false             // mitgeschrieben im Live-Gespräch: Darauf antwortet der Chat nicht
 
     var spracheTitel: String {
         guard let s = laenge else { return "Sprachnachricht" }
@@ -881,6 +891,8 @@ struct ChatAbo: Equatable {
     let id: String
     let von: String
     let ziele: [String]
+    let bis: Double?        // wann die leere KI voraussichtlich wieder geht (Unix-Millisekunden)
+    let anmeldung: Bool     // nicht leer, sondern abgemeldet
 
     init?(_ roh: Any?) {
         guard let karte = roh as? [String: Any],
@@ -890,9 +902,13 @@ struct ChatAbo: Equatable {
         self.id = id
         self.von = von
         self.ziele = ziele
+        bis = (karte["bis"] as? Double).flatMap { $0 > 0 ? $0 : nil }
+        anmeldung = karte["anmeldung"] as? Bool ?? false
     }
 
     var auswahl: [String] { ziele + [von] }
+    /// Die gemeldete Zeit ist noch nicht um. Nur bis dahin kann der Chat bei der anderen KI bleiben.
+    var wartet: Bool { (bis ?? 0) > Date().timeIntervalSince1970 * 1000 }
 }
 
 /// Ein Schritt, den Hubai gemacht hat oder gerade macht (Entwürfe L1–L4). text = fertig, jetzt = laufend.
@@ -903,11 +919,12 @@ struct ChatSchritt: Identifiable, Equatable {
     let jetzt: String
     let fehler: Bool
     var wartet = false      // auf sein Ja: Es ist noch nichts geschehen
+    var offen = false       // läuft noch. Nutzt Hubai mehrere Werkzeuge zugleich, sind es mehrere
 
     static func liste(_ roh: Any?) -> [ChatSchritt] {
         (roh as? [[String: Any]] ?? []).enumerated().map { i, s in
             let z = s["zeit"] as? Double ?? 0
-            return ChatSchritt(id: "\(i)-\(Int(z))", zeit: z, text: s["text"] as? String ?? "", jetzt: s["jetzt"] as? String ?? "", fehler: s["fehler"] as? Bool ?? false, wartet: s["wartet"] as? Bool ?? false)
+            return ChatSchritt(id: "\(i)-\(Int(z))", zeit: z, text: s["text"] as? String ?? "", jetzt: s["jetzt"] as? String ?? "", fehler: s["fehler"] as? Bool ?? false, wartet: s["wartet"] as? Bool ?? false, offen: s["offen"] as? Bool ?? false)
         }
     }
 
@@ -929,6 +946,11 @@ struct ChatSchritt: Identifiable, Equatable {
         ]
         return tabelle.first { t.contains($0.0) }?.1 ?? "bolt"
     }
+}
+
+extension Array where Element == ChatSchritt {
+    /// Gerade dran ist, was noch offen ist. Hat alles geantwortet, gilt der letzte Schritt.
+    var aktuell: ChatSchritt? { last(where: { $0.offen }) ?? last }
 }
 
 struct ChatStand: Equatable {
@@ -957,6 +979,7 @@ final class ChatModell: ObservableObject {
     }
     @Published var freigaben: [ChatFreigabe] = []
     @Published private(set) var freigabeFehler: [String: String] = [:]     // je Karte, warum das Ja oder Nein nicht ankam
+    @Published private(set) var erneutGrund: [String: String] = [:]        // je Nachricht, warum es noch nicht weiterging
     @Published private(set) var freigabeUnterwegs: Set<String> = []
     private var kartenSeit = Date.distantPast     // seit wann die Ja-Karten so dastehen
     @Published var laeuft = false
@@ -983,6 +1006,8 @@ final class ChatModell: ObservableObject {
     private var abfrage: Task<Void, Never>?
     private(set) var gesperrt = false
     private var generation = 0
+    private var geladenUm = Date.distantPast      // wann hubai zuletzt den Stand geschickt hat
+    private var unklar: Set<String> = []          // Nachrichten und Ja-Karten, zu denen noch keine klare Antwort kam
     var menueStand: ChatStand { ChatStand(id: id, generation: generation) }
     private var menueAktiv = false
     /// Im Feld steht noch etwas, das beim Schließen verloren ginge (setzt die Ansicht)
@@ -1064,7 +1089,7 @@ final class ChatModell: ObservableObject {
         projekt = nil
         rueckgabe = nil
         frischVergessen()
-        id = neu; titel = t; nachrichten = []; freigaben = []; freigabeFehler = [:]; schritte = []; entwurf = ""; laeuft = false; fehler = nil; angeheftet = false
+        id = neu; titel = t; nachrichten = []; freigaben = []; freigabeFehler = [:]; erneutGrund = [:]; unklar = []; schritte = []; entwurf = ""; laeuft = false; fehler = nil; angeheftet = false
         geladen = neu == "neu"
         sendetAktualisieren()
         blasenMischen()
@@ -1088,7 +1113,9 @@ final class ChatModell: ObservableObject {
             let neu: [ChatNachricht] = roh.enumerated().map { i, n in
                 let zeit = ChatNachricht.ganz(n["zeit"]).map { String($0) } ?? String(i)
                 let live = n["live"] as? [String] ?? []
-                return ChatNachricht(id: "\(i)-\(zeit)", wer: n["wer"] as? String ?? "", text: n["text"] as? String ?? "", ki: n["ki"] as? String, schritte: ChatSchritt.liste(n["schritte"]), dauer: ChatNachricht.ganz(n["dauer"]), anhaenge: n["anhaenge"] as? [String] ?? [], sprache: n["sprache"] as? Bool ?? false, gestoppt: n["gestoppt"] as? Bool ?? false, abo: ChatAbo(n["abo"]), zeit: ChatZeit.gueltig(n["zeit"]), kennung: n["kennung"] as? String, live: live, schirm: LiveSchirm(n["schirm"]), laufId: n["laufId"] as? String)
+                return ChatNachricht(id: "\(i)-\(zeit)", wer: n["wer"] as? String ?? "", text: n["text"] as? String ?? "", ki: n["ki"] as? String, schritte: ChatSchritt.liste(n["schritte"]), dauer: ChatNachricht.ganz(n["dauer"]), anhaenge: n["anhaenge"] as? [String] ?? [], sprache: n["sprache"] as? Bool ?? false, gestoppt: n["gestoppt"] as? Bool ?? false, abo: ChatAbo(n["abo"]), zeit: ChatZeit.gueltig(n["zeit"]), kennung: n["kennung"] as? String, live: live, schirm: LiveSchirm(n["schirm"]), laufId: n["laufId"] as? String,
+                    teil: (n["teil"] as? String).flatMap { $0.isEmpty ? nil : $0 }, startFehler: n["startFehler"] as? Bool ?? false,
+                    imGespraech: n["live"] as? Bool ?? false)
             }
             angekommenErkennen(in: neu)
             if neuesAussehen {
@@ -1130,6 +1157,8 @@ final class ChatModell: ObservableObject {
             if an != angeheftet { angeheftet = an }
             fehler = nil
             geladen = true
+            geladenUm = Date()
+            unklaresKlaeren()
         } catch {
             guard gen == generation, nummer == abruf else { return }
             let e = error as NSError
@@ -1464,16 +1493,22 @@ final class ChatModell: ObservableObject {
         _ = await senden(du.text, anhaenge: du.anhaenge)
     }
 
-    func erneut(_ n: ChatNachricht, mit anbieter: String? = nil) async {
-        guard !gesperrt, !sendet, !laeuft, n.wer == "fehler", nachrichten.last(where: { $0.wer != "system" }) == n else { return }
+    /// Die letzte Frage noch einmal, nach einem Fehler oder wenn nie eine Antwort kam. Bei leerer oder abgemeldeter KI mit seiner Wahl.
+    /// bleiben: Bis die leere KI wieder geht, antwortet in diesem Chat die gewählte.
+    func erneut(_ n: ChatNachricht, mit anbieter: String? = nil, bleiben: Bool = false) async {
+        guard !gesperrt, !sendet, !laeuft, n.wer == "fehler" || (n.wer == "du" && n.sende == nil),
+              letzteNachricht == n, !n.imGespraech else { return }
         if let grund = kiSperrhinweis { melden(grund); return }
-        var daten = ["id": id]
+        var daten: [String: Any] = ["id": id]
         if let karte = n.abo {
             guard let k = anbieter, karte.auswahl.contains(k) else { return }
             daten["abo"] = karte.id
             daten["ki"] = k
-        }
+            if bleiben, karte.wartet, k != karte.von { daten["bleiben"] = true }
+        } else if n.startFehler, let lauf = n.laufId { daten["startFehler"] = lauf }
         sendet = true; erneutLaeuft = true
+        erneutGrund[n.id] = nil
+        unklar.remove(n.id)
         var gen = generation
         defer { if gen == generation { erneutLaeuft = false; sendetAktualisieren() } }
         do {
@@ -1485,8 +1520,57 @@ final class ChatModell: ObservableObject {
             await laden()
         } catch {
             guard gen == generation else { return }
-            fehler = error.localizedDescription
+            guard HubaiAPI.ohneAntwort(error) else {
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                erneutGrund[n.id] = error.localizedDescription
+                erneutLaeuft = false; sendetAktualisieren()
+                await laden()
+                if gen == generation, laeuft || letzteNachricht?.id != n.id { erneutGrund[n.id] = nil } // Es ging doch schon weiter
+                return
+            }
+            // Riss nur die Antwort ab, arbeitet Hubai vielleicht schon. Das zeigt das Nachladen.
+            let gesehen = await nachsehen()
+            guard gen == generation, !laeuft, letzteNachricht == n else { return }
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            erneutGrund[n.id] = gesehen ? Self.nichtAngekommen : "Hubai ist gerade nicht erreichbar. Ob es ankam, siehst du hier, sobald die Verbindung steht."
+            if !gesehen { unklar.insert(n.id) }
         }
+    }
+
+    /// Startet Hubai gerade neu oder fehlt kurz das Netz, sieht die App selbst nach, statt gleich noch einmal tippen zu lassen.
+    /// true: Ein neuer Stand ist da, er sagt, was wirklich ankam. Nach 15 Sekunden ist Schluss, auch wenn ein Abruf noch hängt.
+    private func nachsehen() async -> Bool {
+        let gen = generation, beginn = Date()
+        abruf += 1 // Eine Abfrage von vorher kennt seinen Tipp noch nicht
+        func offen() -> Bool { gen == generation && geladenUm < beginn && Date().timeIntervalSince(beginn) < 15 }
+        Task {
+            while offen() {
+                await laden()
+                if offen() { try? await Task.sleep(nanoseconds: 1_500_000_000) }
+            }
+        }
+        while offen(), !Task.isCancelled { try? await Task.sleep(nanoseconds: 100_000_000) }
+        return gen == generation && geladenUm >= beginn
+    }
+
+    /// Nach jedem gelungenen Abruf: Was bis dahin unklar war, ist es jetzt nicht mehr.
+    private func unklaresKlaeren() {
+        guard !unklar.isEmpty else { return }
+        for k in unklar {
+            if erneutGrund[k] != nil { erneutGrund[k] = !laeuft && letzteNachricht?.id == k ? Self.nichtAngekommen : nil }
+            if freigabeFehler[k] != nil { freigabeFehler[k] = freigaben.contains(where: { $0.id == k && $0.status == "wartet" }) ? Self.nichtAngekommen : nil }
+        }
+        unklar = []
+    }
+    static let nichtAngekommen = "Das kam nicht an. Bitte tipp noch einmal."
+    private var letzteNachricht: ChatNachricht? { nachrichten.last(where: { $0.wer != "system" }) }
+
+    /// Seine letzte Nachricht liegt auf hubai, aber niemand arbeitet daran, etwa nach einem Neustart.
+    /// Nie für Mitgeschriebenes aus einem Live-Gespräch: Dahinter kann ein älterer Auftrag stehen, der sonst zweimal liefe.
+    var ohneReaktion: ChatNachricht? {
+        guard geladen, !istNeu, !laeuft, let n = nachrichten.last, n.wer == "du", n.sende == nil, !n.imGespraech,
+              let zeit = n.zeit, Date().timeIntervalSince1970 * 1000 - zeit > 15_000 else { return nil }
+        return n
     }
 
     func kiSetzen(_ k: String) async {
@@ -1597,7 +1681,9 @@ final class ChatModell: ObservableObject {
         freigabeUnterwegs.insert(f.id)
         defer { freigabeUnterwegs.remove(f.id) }
         freigabeFehler[f.id] = nil
+        unklar.remove(f.id)
         var grund: String?
+        var offen = false
         do {
             var r: [String: Any]
             do {
@@ -1625,14 +1711,18 @@ final class ChatModell: ObservableObject {
             if let schon { melden(schon, 4) }
         } catch {
             guard gen == generation else { return }
-            grund = error.localizedDescription
+            offen = HubaiAPI.ohneAntwort(error)
+            grund = offen ? "Hubai war gerade nicht erreichbar. Ob dein \(ja ? "Ja" : "Nein") ankam, ist noch nicht bestätigt." : error.localizedDescription
         }
-        await laden()
+        if !offen { await laden() }
+        else if await nachsehen() { offen = false; if freigaben.contains(where: { $0.id == f.id && $0.status == "wartet" }) { grund = Self.nichtAngekommen } }
         // Das Nachladen räumt `fehler` auf. Was schiefging, steht darum an der Karte selbst.
         guard gen == generation, let grund else { return }
         let karte = freigaben.first(where: { $0.id == f.id })
         switch karte?.status {
-        case "wartet": freigabeFehler[f.id] = grund
+        case "wartet":
+            freigabeFehler[f.id] = grund
+            if offen { unklar.insert(f.id) }   // Der nächste gelungene Abruf sagt es
         case "erledigt" where !ja: melden("Das hast du schon bestätigt.", 4)
         case "erledigt" where karte?.gut == true:
             // Nur die Antwort ging verloren. Die Karte ist damit weg, also sagt es ein Hinweis.
@@ -1659,6 +1749,11 @@ final class ChatModell: ObservableObject {
 
 /// Text einer Nachricht: Dateipfade zu Bildern/Videos herausziehen (ältere Antworten ohne Karten)
 enum ChatText {
+    /// Meldungen vom Server nennen manchmal die Firma der KI. Im Chat heißt sie Hubai (Antonius 16.12.).
+    static func ohneFirma(_ t: String) -> String {
+        t.replacingOccurrences(of: #"\b(Claude|ChatGPT|Gemini)\b"#, with: "Hubai", options: .regularExpression)
+    }
+
     static let medienMuster = try! NSRegularExpression(pattern: "(?:^|[\\s(„\"`])((?:[\\wÄÖÜäöüß.\\-]+/)(?:[\\wÄÖÜäöüß.\\- ]+?/)*[\\wÄÖÜäöüß.\\- ]*?[\\wÄÖÜäöüß\\-]\\.(?:png|jpe?g|gif|webp|heic|mp4|mov|m4v))(?=$|[\\s),.;:!?“\"`])", options: [.caseInsensitive])
 
     static func medien(_ t: String) -> [String] {
@@ -2712,6 +2807,9 @@ struct ChatAnsicht: View {
                     }
                     ForEach(live.filter { $0.nachricht == nil }) { p in liveStelle(p, live, leser) }
                     ForEach(m.freigaben.filter(\.zeigen)) { f in freigabeKarte(f).id(f.id) }
+                    if let n = m.ohneReaktion, !m.freigaben.contains(where: \.zeigen) {
+                        VStack(alignment: .trailing, spacing: 6) { nochmalKnopf(n, "Nochmal senden") }.frame(maxWidth: .infinity, alignment: .trailing)
+                    }
                     if m.laeuft || (m.sendet && !m.schreibtMit) { liveTeil.id("denkt").transition(umgebung.neu ? .identity : .opacity) }
                     if let f = m.fehler {
                         Label(f, systemImage: "wifi.exclamationmark").font(.footnote)
@@ -2781,6 +2879,7 @@ struct ChatAnsicht: View {
             .onChange(of: m.schirm) { _ in if amEnde { leser.scrollTo("ende", anchor: .bottom) } }
             .onChange(of: offeneKarte) { id in zurKarte(id, leser) }
             .onChange(of: m.freigabeFehler) { _ in if amEnde { leser.scrollTo("ende", anchor: .bottom) } }
+            .onChange(of: m.erneutGrund) { _ in if amEnde { leser.scrollTo("ende", anchor: .bottom) } }
             .onChange(of: m.schritte.count) { _ in if amEnde { withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) } } }
             .onChange(of: m.entwurf.count / 40) { _ in if amEnde { withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.2)) { leser.scrollTo("ende", anchor: .bottom) } } }
             .onChange(of: m.sendet) { an in if an { withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) } } }
@@ -2846,28 +2945,38 @@ struct ChatAnsicht: View {
         else if n.wer == "system" {
             Text(ChatParser.inline(n.text)).font(.footnote).foregroundColor(stil.leise).multilineTextAlignment(.center).frame(maxWidth: .infinity)
         } else if n.wer == "fehler" {
-            VStack(alignment: .leading, spacing: 8) {
-                Label(n.text, systemImage: "exclamationmark.triangle.fill").font(.subheadline).foregroundColor(.red)
-                if i == m.nachrichten.lastIndex(where: { $0.wer != "system" }) && !m.laeuft && !m.sendet {
-                    if let karte = n.abo {
-                        ForEach(karte.auswahl, id: \.self) { k in
-                            let name = Self.kiNamen.first { $0.0 == k }?.1 ?? k
-                            Button { Task { await m.erneut(n, mit: k) } } label: {
-                                Label((k == karte.von ? "Erneut mit " : "Einmal weiter mit ") + name, systemImage: "arrow.clockwise")
-                                    .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 34)
-                            }
-                            .buttonStyle(.bordered).tint(akzent)
-                        }
-                        Text("Ohne Auswahl bleibt die Anfrage pausiert.").font(.footnote).foregroundColor(stil.leise)
-                    } else {
-                        Button { Task { await m.erneut(n) } } label: { Label("Nochmal versuchen", systemImage: "arrow.clockwise").font(.subheadline.weight(.semibold)) }
-                            .buttonStyle(.bordered).tint(akzent)
-                    }
-                }
-            }
+            fehlerKarte(n, dran: i == m.nachrichten.lastIndex(where: { $0.wer != "system" }) && !m.laeuft)
         } else {
             hubaiAntwort(n, i).auftritt(aktiv: istFrisch(n), ruhig: stil.wenigBewegung, anker: .bottomLeading) { m.gesehen(n.id) }
         }
+    }
+
+    /// Was von der Antwort schon dastand, bleibt über der Meldung stehen.
+    private func fehlerKarte(_ n: ChatNachricht, dran: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let t = n.teil {
+                VStack(alignment: .leading, spacing: 6) {
+                    AntwortInhalt(text: t, stil: stil, aktionen: aktionen)
+                    Text("So weit kam die Antwort").font(.caption).foregroundColor(stil.leise)
+                }
+                .antwortBlase(stil)
+            }
+            if let karte = n.abo {
+                KiPauseKarte(text: n.text, karte: karte, dran: dran, sendet: m.sendet, stil: stil, akzent: akzent, meldung: m.erneutGrund[n.id],
+                             namen: { k in Self.kiNamen.first { $0.0 == k }?.1 ?? k },
+                             anmelden: { aktionen.gehe(["b": "kikonten"]) }) { k, bleiben in Task { await m.erneut(n, mit: k, bleiben: bleiben) } }
+                    .id(karte.id)
+            } else {
+                Label(ChatText.ohneFirma(n.text), systemImage: "exclamationmark.triangle.fill").font(.subheadline).foregroundColor(.red)
+                if dran { nochmalKnopf(n, n.startFehler ? "KI erneut starten" : "Nochmal versuchen") }
+            }
+        }
+    }
+
+    @ViewBuilder private func nochmalKnopf(_ n: ChatNachricht, _ titel: String) -> some View {
+        Button { Task { await m.erneut(n) } } label: { Label(titel, systemImage: "arrow.clockwise").font(.subheadline.weight(.semibold)).frame(minHeight: 30) }
+            .buttonStyle(.bordered).tint(akzent).disabled(m.sendet)
+        if let grund = m.erneutGrund[n.id] { Text(grund).font(.footnote).foregroundColor(.red) }
     }
 
     private func istFrisch(_ n: ChatNachricht) -> Bool { umgebung.neu && m.istFrisch(n.id) }
@@ -4485,7 +4594,7 @@ private struct SchrittRing: View {
     }
 }
 
-/// Liste aller Schritte mit Uhrzeit (L3). laufend = der letzte Schritt läuft noch.
+/// Liste aller Schritte mit Uhrzeit (L3). laufend = Hubai arbeitet noch: Die offenen Schritte laufen, sonst der letzte.
 private struct SchrittVerlauf: View {
     let schritte: [ChatSchritt]
     let laufend: Bool
@@ -4493,10 +4602,11 @@ private struct SchrittVerlauf: View {
     var ruhig = false
     @State private var puls = false
     private static let uhr: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HH:mm"; return f }()
+    private var mehrere: Bool { schritte.contains(where: { $0.offen }) }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(schritte.enumerated()), id: \.element.id) { i, s in
-                let jetzt = laufend && i == schritte.count - 1
+                let jetzt = laufend && (mehrere ? s.offen : i == schritte.count - 1)
                 HStack(alignment: .top, spacing: 10) {
                     ZStack {
                         Circle().fill((jetzt ? akzent : s.farbe).opacity(jetzt ? 0.18 : 0.15))
@@ -4511,7 +4621,7 @@ private struct SchrittVerlauf: View {
                         }
                     }
                     .frame(width: 22, height: 22)
-                    Text(jetzt ? s.jetzt : s.text)
+                    Text(jetzt && !s.jetzt.isEmpty ? s.jetzt : s.text)
                         .font(.subheadline.weight(jetzt ? .semibold : .regular))
                         .foregroundColor(s.fehler ? .red : .primary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -4577,8 +4687,9 @@ struct LiveSchritte: View {
     @Environment(\.accessibilityReduceMotion) private var systemRuhe
     @Environment(\.scenePhase) private var phase
     private var schimmert: Bool { ruhig && !wenigBewegung && !systemRuhe && phase == .active }
-    private var aktuell: ChatSchritt { schritte.last ?? ChatSchritt(id: "start", zeit: 0, text: "", jetzt: sendet ? "Wird gesendet" : "Hubai überlegt", fehler: false) }
-    private var fertige: [ChatSchritt] { Array(schritte.dropLast()) }
+    private var aktuell: ChatSchritt { schritte.aktuell ?? ChatSchritt(id: "start", zeit: 0, text: "", jetzt: sendet ? "Wird gesendet" : "Hubai überlegt", fehler: false) }
+    /// Alles außer dem, was oben steht: Fertiges und was nebenher noch läuft
+    private var weitere: [ChatSchritt] { let a = aktuell.id; return schritte.filter { $0.id != a } }
     private func sekunden(_ jetzt: Date) -> Int {
         let s = start.map { jetzt.timeIntervalSince1970 - $0 / 1000 } ?? jetzt.timeIntervalSince(lokalStart)
         return max(0, Int(s < 0 || s > 3600 ? jetzt.timeIntervalSince(lokalStart) : s))
@@ -4634,18 +4745,19 @@ struct LiveSchritte: View {
             }
             .buttonStyle(.plain)
             // Antonius 13.12.: alles mitbeobachten wie in der Claude-App, die letzten erledigten Schritte stehen immer da
-            if !offen && !kompakt && !fertige.isEmpty {
+            if !offen && !kompakt && !weitere.isEmpty {
                 VStack(alignment: .leading, spacing: 5) {
-                    ForEach(fertige.suffix(3)) { f in
+                    ForEach(weitere.suffix(3)) { f in
                         HStack(spacing: 8) {
-                            Image(systemName: f.zeichen).font(.system(size: 9, weight: .bold)).foregroundColor(f.farbe)
+                            Image(systemName: f.offen ? "circle.fill" : f.zeichen).font(.system(size: f.offen ? 6 : 9, weight: .bold)).foregroundColor(f.offen ? akzent : f.farbe)
                                 .frame(width: 26)
-                            Text(f.text.isEmpty ? f.jetzt : f.text).font(.footnote).foregroundColor(.secondary).lineLimit(f.wartet ? nil : 1)
+                                .accessibilityLabel(f.offen ? "Läuft noch" : f.fehler ? "Ging nicht" : f.wartet ? "Wartet auf dein Ja" : "Fertig")
+                            Text(f.text.isEmpty || (f.offen && !f.jetzt.isEmpty) ? f.jetzt : f.text).font(.footnote).foregroundColor(.secondary).lineLimit(f.wartet ? nil : 1)
                         }
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
-                    if fertige.count > 3 {
-                        Text("+ \(fertige.count - 3) weitere").font(.caption).foregroundColor(.secondary).padding(.leading, 34)
+                    if weitere.count > 3 {
+                        Text("+ \(weitere.count - 3) weitere").font(.caption).foregroundColor(.secondary).padding(.leading, 34)
                     }
                 }
                 .padding(.leading, 4)

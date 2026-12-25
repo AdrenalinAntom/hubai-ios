@@ -63,19 +63,14 @@ test('Drücken verkleinert nur den Inhalt, damit Markierung und Ziel beim Ziehen
   assert.match(leiste, /\} else \{\s+b\.addAction\(UIAction \{ \[weak b\] _ in b\?\.alpha = 0\.5 \}, for: \.touchDown\)/);
 });
 
-test('Der Ring lässt 3 Punkte Abstand und bleibt auch im Live-Gespräch in der 64 Punkte hohen Leiste', () => {
+test('Der Ring lässt 3 Punkte Abstand und bleibt in der 64 Punkte hohen Leiste', () => {
   const strich = zahl(leiste, /ring\.layer\.borderWidth = ([\d.]+)/);
   const kugel = zahl(layout, /fab\.bounds = CGRect\(x: 0, y: 0, width: (\d+)/) - 2 * zahl(layout, /kugelbild\.frame = fab\.bounds\.insetBy\(dx: (\d+)/);
   const ueber = zahl(layout, /ring\.frame = kugelbild\.frame\.insetBy\(dx: -([\d.]+)/);
   assert.equal(strich, 1.5);
   assert.equal(ueber - strich, 3);
   assert.match(leiste, /ring\.layer\.borderColor = UIColor\(hubaiHex: "#659CFF"\)/);
-  const puls = teil('func livePuls(', '@objc private func kugelHalten');
-  const weit = [...puls.matchAll(/(?:puls|weit)\.toValue = ([\d.]+)/g)].map(t => Number(t[1]));
-  assert.equal(weit.length, 2);
-  assert.ok((kugel + 2 * ueber) * weit[0] * weit[1] <= 64);
   assert.ok(kugel + 2 * ueber <= zahl(layout, /let kugelPlatz: CGFloat = (\d+)/));
-  assert.match(puls, /ring\.layer\.removeAnimation\(forKey: name\)\s+[\s\S]*?guard aktiv, neu, !still else \{ return \}/);
   assert.match(setzen, /ring\.isHidden = !neu/);
 });
 
@@ -99,11 +94,11 @@ test('„Bewegung reduzieren“ und Hubais „Weniger“ halten jede Bewegung de
 });
 
 test('Die Kugel dreht sich nur in der sichtbaren neuen Leiste und reagiert auf den Finger', () => {
-  assert.match(leiste, /kugelbild\.bewegen\(neu && !ruhig && !isHidden\)/);
+  assert.match(leiste, /kugelbild\.bewegen\(neu && !ruhig && !isHidden\)\s+drehen\.isEnabled = neu && !still/);
   assert.match(leiste, /override var isHidden: Bool \{ didSet \{ kugelAbgleichen\(\) \} \}/);
   assert.match(setzen, /kugelbild\.isHidden = !neu[\s\S]*?kugelAbgleichen\(\)/);
   assert.match(leiste, /func loslassen\(\) \{\s+kugelbild\.gedrueckt = false/);
-  assert.match(teil('func kugelHalten(', 'private func loslassen()'), /loslassen\(\)\s+liveStart\?\(\)/);
+  assert.match(teil('func kugelHalten(', 'private func kugelDrehen('), /loslassen\(\)\s+liveStart\?\(\)/);
   assert.match(leiste, /schwung\(\) \}, for: \.touchUpInside\)/);
   // Auch die alte Ansicht lässt los, sonst rast die Kugel nach dem Umschalten
   assert.match(leiste, /self\.kugelbild\.gedrueckt = false\s+if self\.neu \{ self\.loslassen\(\) \}/);

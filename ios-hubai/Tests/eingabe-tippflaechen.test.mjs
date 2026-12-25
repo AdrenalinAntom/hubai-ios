@@ -26,28 +26,26 @@ test('Alle sechs Trefferbereiche liegen im Label bzw. vor der Mikrofon-Geste', (
   assert.equal(flaechen[6].trim(), '');
 });
 
-test('Kamera nur in Ruhe, eigene 44pt-Taste und ein einziges stabiles Schreibfeld', () => {
+test('Kamera steht im Plus-Menü, daneben ein einziges stabiles Schreibfeld', () => {
   const zeile = bereich.match(/HStack\(alignment: \.center, spacing: (\d+)\) \{\s*anhangMenue\s*TextField[\s\S]+?eingabeAktionen\s*\}\s*\.padding\(\.horizontal, (-?\d+)\)/);
   assert.ok(zeile);
   assert.equal(zeile[0].match(/TextField\(/g).length,1);
-  assert.match(zeile[0], /TextField\("Frag Hubai"[\s\S]*\.focused\(\$fokus\)[\s\S]*padding\(\.horizontal, 10\)[\s\S]*if kameraDirekt \{[\s\S]+guard kameraDirekt else \{ return \}\s*kameraAuf = true[\s\S]*frame\(width: 44, height: 44\)/);
-  assert.match(bereich, /size\.width >= 350 \} action: \{ platzFuerKamera = \$0 \}/);
-  assert.match(bereich, /umgebung\.neu && platzFuerKamera && schriftstufe <= \.large && kameraFrei &&\s*!fokus && !wechselGesperrt && !wechselt &&\s*!m\.laeuft && !m\.laedtHoch && !sprachmodus && !fotosAuf && !dateienAuf &&\s*UIImagePickerController\.isSourceTypeAvailable\(\.camera\)/);
+  assert.match(zeile[0], /TextField\("Frag Hubai"[\s\S]*\.focused\(\$fokus\)[\s\S]*padding\(\.horizontal, 10\)/);
+  assert.doesNotMatch(bereich, /kameraAuf/);
   assert.match(bereich, /private var kameraFrei: Bool \{\s*!mikroBeruehrt && !druck\.aktiv && !mic\.hoert && !mic\.prueft && !mic\.sendenNachStopp\s*\}/);
   assert.match(tasten,/guard !umgebung\.neu \|\| kameraFrei else \{ return \}\s*kameraAuf = true\s*\} label: \{ Label\("Kamera"[^\n]+\s*\.disabled\(umgebung\.neu && !kameraFrei\)/);
   assert.match(zeile[0], /\.lineLimit\(1\.\.\.zeilenImEntwurf\).*\s+\.frame\(maxWidth: \.infinity, minHeight: 34, alignment: \.leading\)/);
   assert.match(bereich, /\.padding\(\.horizontal, umgebung.neu \? 7 : 12\)[^{}]+\.padding\(\.horizontal, 10\)/);
-  assert.match(tasten, /if mic\.hoert \|\| \(leer \? !m\.laeuft : umgebung\.neu\) \{\s*micKnopf\s*\}\s*if m\.laeuft && leer && !mic\.hoert/);
+  assert.match(tasten, /if mic\.hoert \|\| \(leer \? !m\.belegt : umgebung\.neu\) \{\s*micKnopf\s*\}\s*if m\.laeuft && leer && !mic\.hoert/);
   const abstand = Number(zeile[1]), aussen = 10 + 7 + Number(zeile[2]);
   const taste = 34 + 2 * rand;
   assert.ok(aussen >= 10);
   for (const breite of [320, 349, 350, 375, 390, 393, 430]) {
-    for (const zustand of ['leer', 'Kamera', 'Entwurf', 'Aufnahme', 'Stopp']) {
-      const kamera = zustand === 'Kamera' && breite >= 350;
-      const anzahl = zustand === 'Stopp' ? 2 : kamera ? 4 : 3;
+    for (const zustand of ['leer', 'Entwurf', 'Aufnahme', 'Stopp']) {
+      const anzahl = zustand === 'Stopp' ? 2 : 3;
       const feld = breite - 2 * aussen - anzahl * (taste + abstand);
-      if (!kamera) assert.ok(feld >= breite - 34 - anzahl * (34 + 6));
-      assert.ok(feld - 20 >= (kamera ? 132 : 146));
+      assert.ok(feld >= breite - 34 - anzahl * (34 + 6));
+      assert.ok(feld - 20 >= 146);
       for (const schrift of [21, 42]) for (const zeilen of [1, 3, 6]) {
         const text = Math.max(34, schrift * zeilen);
         const hoehe = Math.max(taste, text);

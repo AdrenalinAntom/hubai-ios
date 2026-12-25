@@ -65,12 +65,16 @@ struct LaufKurz: Identifiable, Equatable {
     let tid: String?
     let projektName: String?
     let projektInfo: ProjektInfo?
-}
 
-struct LaufGruppe: Identifiable {
-    let id: String
-    let projekt: ProjektInfo?
-    var laeufe: [LaufKurz]
+    /// Was darunter steht: was zu tun ist, wie weit es ist, sonst woran gearbeitet wird
+    var kurz: String {
+        switch stand {
+        case .freigabe: return "Braucht dein Ja"
+        case .abruf: return "Ausgabe steht aus"
+        case .checkliste(let fertig, let alle): return "\(fertig) von \(alle)"
+        case .aktiv: return schritt
+        }
+    }
 }
 
 enum KiFarbe {
@@ -113,25 +117,6 @@ final class ChatListe: ObservableObject {
         projekte.first { $0.id == id }
     }
 
-    // Reihenfolge des ersten Auftretens behalten. Einzelchats bleiben einzeln.
-    var gruppiert: [LaufGruppe] {
-        var ergebnis: [LaufGruppe] = []
-        var index: [String: Int] = [:]
-        for lauf in laeufe {
-            guard let pid = lauf.pid, !pid.isEmpty, lauf.chat == nil else {
-                ergebnis.append(LaufGruppe(id: "lauf-" + lauf.id, projekt: nil, laeufe: [lauf]))
-                continue
-            }
-            if let i = index[pid] {
-                ergebnis[i].laeufe.append(lauf)
-            } else {
-                index[pid] = ergebnis.count
-                let info = lauf.projektInfo ?? projekt(pid) ?? ProjektInfo(id: pid, name: lauf.projektName ?? "Projekt")
-                ergebnis.append(LaufGruppe(id: "projekt-" + pid, projekt: info, laeufe: [lauf]))
-            }
-        }
-        return ergebnis
-    }
     enum Suchstand {
         case wartet
         case fertig([ChatEintrag])
@@ -149,6 +134,12 @@ final class ChatListe: ObservableObject {
         if case .fertig(let liste) = suchstand { return liste }
         // Bis zur Antwort und bei Ausfall bleiben passende geladene Titel erreichbar.
         return chats.filter { $0.titel.localizedCaseInsensitiveContains(s) }
+    }
+
+    /// Projekte, deren Name zur Suche passt
+    var passendeProjekte: [ProjektInfo] {
+        let s = begriff
+        return s.count < 2 ? [] : hauptprojekte.filter { $0.name.localizedCaseInsensitiveContains(s) }
     }
 
     @Published private(set) var laeufe: [LaufKurz] = []
@@ -246,24 +237,6 @@ private extension View {
     }
 }
 
-/// Balken der Checkliste: wächst weich mit jedem erledigten Punkt.
-private struct Fortschrittsbalken: View {
-    let anteil: Double
-    let farbe: Color
-    let grund: Color
-    let ruhig: Bool
-    @Environment(\.accessibilityReduceMotion) private var systemRuhe
-
-    var body: some View {
-        Rectangle().fill(farbe)
-            .scaleEffect(x: CGFloat(min(1, max(0.001, anteil))), anchor: .leading)
-            .frame(height: 4)
-            .background(grund)
-            .clipShape(Capsule())
-            .animation(ruhig || systemRuhe ? nil : Animation.easeOut(duration: 0.5), value: anteil)
-    }
-}
-
 struct ChatSeitenleiste: View {
     let stil: ChatStil
     let neu: Bool
@@ -281,17 +254,10 @@ struct ChatSeitenleiste: View {
     @State private var loeschen: ChatEintrag?
     @FocusState private var suchFokus: Bool
     @Environment(\.dynamicTypeSize) fileprivate var schriftgrad
-    @State private var titelDetails: TitelDetails?
     // Nur beim Öffnen gleiten die ersten Zeilen herein
     @State private var aufgetreten = false
     // Links in jeder Zeile gleich viel Platz, damit beim Wechsel nichts verrutscht
     private static let spalte: CGFloat = 28
-
-    private struct TitelDetails: Identifiable {
-        let id = UUID()
-        let titel: String
-        let projekt: String?
-    }
 
     private var gruppen: [(String, [ChatEintrag])] {
         let k = Calendar.current
@@ -313,13 +279,7 @@ struct ChatSeitenleiste: View {
 
     /// Die ersten acht Zeilen von oben, in der Reihenfolge der Anzeige
     private func ersteZeilen(mitLaeufen: Bool) -> [String] {
-        var zeilen: [String] = ["neu", "sprache", "live"]
-        if mitLaeufen {
-            for gruppe in liste.gruppiert {
-                if let info = gruppe.projekt { zeilen.append("a-" + info.id) }
-                zeilen += gruppe.laeufe.map { "l-" + $0.id }
-            }
-        }
+        var zeilen: [String] = mitLaeufen ? liste.laeufe.map { "l-" + $0.id } : []
         zeilen += liste.hauptprojekte.map { "p-" + $0.id }
         for g in gruppen { zeilen += g.1.map { "c-" + $0.id } }
         return Array(zeilen.prefix(8))
@@ -331,146 +291,38 @@ struct ChatSeitenleiste: View {
         return zeile.auftritt(nr ?? 7, aktiv: !erste.isEmpty, ruhig: stil.wenigBewegung)
     }
 
-    @ViewBuilder private func listenTitel(_ titel: String, schrift: Font = .body) -> some View {
-        if neu {
-            Text(verbatim: titel).font(schrift).foregroundColor(stil.text)
-                .lineLimit(schriftgrad.isAccessibilitySize ? 3 : 2)
-                .truncationMode(.middle)
-                .fixedSize(horizontal: false, vertical: true)
-        } else {
-            Text(titel).font(schrift).foregroundColor(stil.text).lineLimit(1)
-        }
-    }
-
-    private func titelAnzeigen(_ titel: String, projekt: String? = nil) -> some View {
-        Button {
-            titelDetails = TitelDetails(titel: titel, projekt: projekt)
-        } label: { Label("Vollständigen Titel anzeigen", systemImage: "info.circle") }
-    }
-
-    private func titelAnsicht(_ eintrag: TitelDetails) -> some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Text(verbatim: eintrag.titel).font(.body)
-                    if let projekt = eintrag.projekt, !projekt.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Projekt").font(.caption).foregroundColor(.secondary)
-                            Text(verbatim: projekt)
-                        }
-                    }
-                }
-                .lineLimit(nil)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding()
-            }
-            .navigationTitle("Titel")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { titelDetails = nil } } }
-        }
-    }
-
-    @ViewBuilder private func seitenSymbol(_ name: String) -> some View {
-        if neu {
-            Image(systemName: name).font(.system(size: 18)).foregroundColor(stil.leise)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        } else {
-            Image(systemName: name).foregroundColor(stil.leise)
-        }
-    }
-
     var body: some View {
         let breite = min(330, UIScreen.main.bounds.width * 0.84)
         let suchlauf = liste.suchlauf
-        let treffer = liste.treffer
-        let laufSichtbar = phase == .active && treffer == nil && titelDetails == nil
-        let erste: [String] = neu && !aufgetreten && treffer == nil ? ersteZeilen(mitLaeufen: laufSichtbar) : []
+        let laufSichtbar = phase == .active && liste.treffer == nil
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundColor(stil.leise)
-                TextField("Chats durchsuchen", text: Binding(get: { liste.suchtext }, set: { liste.suchen($0) }))
-                    .focused($suchFokus).foregroundColor(stil.text).submitLabel(.search)
-                    .frame(minHeight: neu ? 44 : nil)
-                if !liste.suchtext.isEmpty {
-                    Button { liste.suchen("") } label: { seitenSymbol("xmark.circle.fill") }
-                        .accessibilityLabel("Suche löschen")
-                        .nachgeben(neu, ruhig: stil.wenigBewegung)
+            if neu {
+                HStack(spacing: 0) {
+                    Text("Chats").font(.title2.weight(.bold)).foregroundColor(stil.text).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    Button { waehlen("neu", "") } label: {
+                        Image(systemName: "square.and.pencil").font(.system(size: 18, weight: .medium)).foregroundColor(stil.akzent)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(DruckStil(ruhig: stil.wenigBewegung))
+                    .accessibilityLabel("Neuer Chat")
                 }
+                .padding(.leading, 18).padding(.trailing, 6).padding(.top, 8)
             }
-            .padding(.leading, 12).padding(.trailing, neu && !liste.suchtext.isEmpty ? 0 : 12)
-            .padding(.vertical, neu ? 0 : 10)
-            .background(RoundedRectangle(cornerRadius: neu ? 14 : 12, style: .continuous).fill(stil.fl2))
-            .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 8)
-
+            suchfeld
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if let t = treffer {
-                        abschnitt("Treffer")
-                        suchhinweis(leer: t.isEmpty)
-                        ForEach(t) { c in chatZeile(c) }
+                    if let t = liste.treffer {
+                        trefferListe(t)
+                    } else if neu {
+                        neueListe(laufSichtbar)
                     } else {
-                        gleitend(aktion("square.and.pencil", "Neuer Chat", Color(red: 0.3, green: 0.55, blue: 1)) { waehlen("neu", "") }, "neu", erste)
-                        gleitend(aktion("waveform", "Sprachmodus", Color(red: 0.96, green: 0.65, blue: 0.14)) { sprachmodus() }, "sprache", erste)
-                        gleitend(aktion("bolt.fill", "Live & Verlauf", Color(red: 0.24, green: 0.84, blue: 0.55)) { gehe(["b": "live", "hb": 1]) }, "live", erste)
-                        if neu && liste.ladeFehler {
-                            Text("Die Chats laden gerade nicht. Sobald es wieder geht, stehen sie hier.").font(.subheadline).foregroundColor(stil.leise)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .padding(.horizontal, 18).padding(.vertical, 8)
-                        } else if laufSichtbar && liste.liveFehler {
-                            Text("Aktivität nicht verfügbar").font(.caption).foregroundColor(stil.leise)
-                                .padding(.horizontal, 18).padding(.vertical, 8)
-                        }
-                        if laufSichtbar && !liste.laeufe.isEmpty {
-                            gleitend(abschnitt("Aktivität"), erste.dropFirst(3).first, erste)
-                            if neu {
-                                ForEach(liste.gruppiert) { gruppe in
-                                    if let info = gruppe.projekt { gleitend(projektZeile(info), "a-" + info.id, erste) }
-                                    ForEach(gruppe.laeufe) { l in
-                                        gleitend(gruppenLauf(l, projekt: gruppe.projekt), "l-" + l.id, erste)
-                                    }
-                                }
-                            } else { ForEach(liste.laeufe) { l in laufZeile(l) } }
-                        }
-                        if !liste.projekte.isEmpty {
-                            gleitend(abschnitt("Projekte"), liste.hauptprojekte.first.map { "p-" + $0.id }, erste)
-                            ForEach(Array(liste.hauptprojekte.enumerated()), id: \.element.id) { i, p in
-                                if neu { gleitend(projektZeile(p), "p-" + p.id, erste) }
-                                else { aktion("folder.fill", p.name, BalkenAnsicht.farben[(i + 1) % BalkenAnsicht.farben.count]) { gehe(["b": "projekte", "pid": p.id]) } }
-                            }
-                        }
-                        ForEach(gruppen, id: \.0) { g in
-                            gleitend(abschnitt(g.0), g.1.first.map { "c-" + $0.id }, erste)
-                            ForEach(g.1) { c in gleitend(chatZeile(c), "c-" + c.id, erste) }
-                        }
+                        alteListe(laufSichtbar)
                     }
                 }
                 .padding(.bottom, 12)
             }
-            Divider().overlay(stil.rand)
-            HStack(spacing: neu ? 6 : 18) {
-                Button { gehe(["b": "start"]) } label: {
-                    if neu {
-                        ViewThatFits(in: .horizontal) {
-                            Label("Zur App", systemImage: "house").fixedSize()
-                            Text("Zur App").fixedSize()
-                            Image(systemName: "house").font(.system(size: 18))
-                        }
-                        .font(.subheadline.weight(.medium)).foregroundColor(stil.text)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                        .accessibilityLabel("Zur App")
-                    } else {
-                        Label("Zur App", systemImage: "house").font(.subheadline.weight(.medium)).foregroundColor(stil.text)
-                    }
-                }
-                .layoutPriority(neu ? 1 : 0)
-                Spacer(minLength: neu ? 0 : nil)
-                Button { gehe(["b": "aussehen"]) } label: { seitenSymbol("paintbrush") }.accessibilityLabel("Aussehen")
-                Button { gehe(["b": "hubai"]) } label: { seitenSymbol("square.grid.2x2") }.accessibilityLabel("Hubai: Chats, Projekte, Live")
-            }
-            .padding(.horizontal, neu ? 12 : 18).padding(.vertical, neu ? 4 : 14)
-            .nachgeben(neu, ruhig: stil.wenigBewegung)
+            if !neu { fusszeile }
         }
         .frame(width: breite)
         .frame(maxHeight: .infinity)
@@ -490,8 +342,7 @@ struct ChatSeitenleiste: View {
         .onChange(of: suchlauf) { _ in aufgetreten = true }
         .task(id: laufSichtbar) { await liste.laeufeBeobachten(sichtbar: laufSichtbar) }
         .task(id: suchlauf) { await liste.trefferLaden(suchlauf) }
-        .sheet(item: $titelDetails) { eintrag in titelAnsicht(eintrag) }
-        .alert("Chat umbenennen", isPresented: Binding(get: { umbenennen != nil }, set: { if !$0 { umbenennen = nil } }), presenting: umbenennen) { c in
+        .alert("Umbenennen", isPresented: Binding(get: { umbenennen != nil }, set: { if !$0 { umbenennen = nil } }), presenting: umbenennen) { c in
             TextField("Name", text: $neuerName)
             Button("Sichern") {
                 let t = neuerName
@@ -529,159 +380,257 @@ struct ChatSeitenleiste: View {
         }
     }
 
+    private var suchfeld: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundColor(stil.leise)
+            TextField(neu ? "Suchen" : "Chats durchsuchen", text: Binding(get: { liste.suchtext }, set: { liste.suchen($0) }))
+                .focused($suchFokus).foregroundColor(stil.text).submitLabel(.search)
+                .frame(minHeight: neu ? 44 : nil)
+            if !liste.suchtext.isEmpty {
+                Button { liste.suchen("") } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundColor(stil.leise)
+                        .frame(width: neu ? 44 : nil, height: neu ? 44 : nil).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Suche löschen")
+                .nachgeben(neu, ruhig: stil.wenigBewegung)
+            }
+        }
+        .padding(.leading, 12).padding(.trailing, neu && !liste.suchtext.isEmpty ? 0 : 12)
+        .padding(.vertical, neu ? 0 : 10)
+        .background(RoundedRectangle(cornerRadius: neu ? 14 : 12, style: .continuous).fill(stil.fl2))
+        .padding(.horizontal, 14).padding(.top, neu ? 4 : 14).padding(.bottom, 8)
+    }
+
+    @ViewBuilder private func trefferListe(_ t: [ChatEintrag]) -> some View {
+        abschnitt("Treffer")
+        if neu { ForEach(liste.passendeProjekte) { p in projektZeile(p) } }
+        suchhinweis(leer: t.isEmpty && !(neu && !liste.passendeProjekte.isEmpty))
+        ForEach(t) { c in if neu { chatZeileNeu(c) } else { chatZeile(c) } }
+    }
+
     private func abschnitt(_ t: String) -> some View {
         Text(neu ? t : t.uppercased(with: Locale(identifier: "de_DE")))
             .font(neu ? Font.footnote.weight(.medium) : Font.caption.weight(.semibold))
             .foregroundColor(neu ? stil.leise : stil.leise.opacity(0.8))
-            .padding(.horizontal, 18).padding(.top, neu ? 20 : 16).padding(.bottom, neu ? 6 : 4)
+            .padding(.horizontal, 18).padding(.top, 16).padding(.bottom, 4)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+// MARK: Neues Aussehen (Antonius 25.12.): was läuft, Projekte, Chats. Alles öffnet dieselbe Ansicht, jede Zeile sagt nur das Nötigste.
+extension ChatSeitenleiste {
+    @ViewBuilder private func neueListe(_ laufSichtbar: Bool) -> some View {
+        let erste: [String] = aufgetreten ? [] : ersteZeilen(mitLaeufen: laufSichtbar)
+        if liste.ladeFehler {
+            Text("Die Chats laden gerade nicht. Sobald es wieder geht, stehen sie hier.").font(.subheadline).foregroundColor(stil.leise)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 18).padding(.vertical, 8)
+        }
+        if laufSichtbar && !liste.laeufe.isEmpty {
+            gleitend(abschnitt("Läuft gerade"), erste.first, erste)
+            ForEach(liste.laeufe) { l in gleitend(laufZeileNeu(l), "l-" + l.id, erste) }
+        }
+        if !liste.projekte.isEmpty {
+            gleitend(abschnitt("Projekte"), liste.hauptprojekte.first.map { "p-" + $0.id }, erste)
+            ForEach(liste.hauptprojekte) { p in gleitend(projektZeile(p), "p-" + p.id, erste) }
+        }
+        ForEach(gruppen, id: \.0) { g in
+            gleitend(abschnitt(g.0), g.1.first.map { "c-" + $0.id }, erste)
+            ForEach(g.1) { c in gleitend(chatZeileNeu(c), "c-" + c.id, erste) }
+        }
     }
 
-    private func aktion(_ s: String, _ t: String, _ farbe: Color, _ tippen: @escaping () -> Void) -> some View {
+    /// Eine Zeile, der offene Chat liegt auf getönter Fläche.
+    private func zeile<Links: View, Mitte: View>(hier: Bool, _ tippen: @escaping () -> Void, @ViewBuilder links: () -> Links, @ViewBuilder mitte: () -> Mitte) -> some View {
         Button(action: tippen) {
-            HStack(spacing: neu ? 10 : 11) {
-                if neu {
-                    Image(systemName: s).font(.system(size: 18, weight: .medium)).foregroundColor(stil.akzent)
-                        .frame(width: Self.spalte, height: 28)
-                } else {
-                    Image(systemName: s).font(.system(size: 14, weight: .semibold)).foregroundColor(farbe)
-                        .frame(width: 30, height: 30).background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(farbe.opacity(0.16)))
-                }
-                Text(t).font(.body).foregroundColor(stil.text).lineLimit(neu ? nil : 1)
-                Spacer(minLength: 0)
+            HStack(spacing: 10) {
+                links().frame(width: Self.spalte, height: Self.spalte)
+                mitte()
             }
-            .padding(.horizontal, neu ? 18 : 16).padding(.vertical, neu ? 8 : 6)
-            .frame(minHeight: neu ? 44 : nil)
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(hier ? stil.akzent.opacity(stil.hell ? 0.1 : 0.16) : Color.clear))
+            .padding(.horizontal, 8)
             .contentShape(Rectangle())
         }
-        .nachgeben(neu, ruhig: stil.wenigBewegung, zeile: true)
+        .nachgeben(true, ruhig: stil.wenigBewegung, zeile: true)
+        .accessibilityAddTraits(hier ? .isSelected : [])
+    }
+    private func titel(_ t: String) -> some View {
+        Text(verbatim: t).font(.body).foregroundColor(stil.text).lineLimit(schriftgrad.isAccessibilitySize ? 2 : 1).truncationMode(.tail)
+    }
+    /// Auf der getönten Fläche braucht die kleine Schrift mehr Kontrast.
+    private func klein(_ t: String, hier: Bool = false) -> some View {
+        Text(verbatim: t).font(.caption).monospacedDigit().foregroundColor(hier ? stil.text.opacity(0.75) : stil.leise).lineLimit(schriftgrad.isAccessibilitySize ? 3 : 1)
     }
 
-    /// Springende Punkte bei Arbeit, sonst ein ruhiger Punkt, immer auf derselben Breite.
-    private func zeilenZeichen(arbeitet: Bool, farbe: Color) -> some View {
+    private func projektZeile(_ info: ProjektInfo) -> some View {
+        zeile(hier: ChatOrt(aktuell).pid == info.id) { waehlen("projekt:" + info.id, info.name) } links: {
+            ProjektIcon(info: info, groesse: Self.spalte)
+        } mitte: { titel(info.name) }
+    }
+
+    /// Springende Punkte bei Arbeit, orange, wenn es auf ihn wartet
+    private func laufZeileNeu(_ l: LaufKurz) -> some View {
+        let ort = l.chat ?? l.pid.flatMap { p in p.isEmpty ? nil : "projekt:" + p + (l.tid.map { "/" + $0 } ?? "") }
+        let unten = [l.chat == nil ? l.projektInfo?.name ?? liste.projekt(l.pid)?.name ?? l.projektName : nil, l.kurz].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        return zeile(hier: ort == aktuell) {
+            if let ort { waehlen(ort, l.titel) } else { gehe(["b": "live", "hb": 1]) }
+        } links: {
+            punkt(arbeitet: !l.stand.wartend, farbe: .orange)
+        } mitte: {
+            VStack(alignment: .leading, spacing: 1) {
+                titel(l.titel)
+                if !unten.isEmpty { klein(unten, hier: ort == aktuell) }
+            }
+        }
+    }
+
+    private func chatZeileNeu(_ c: ChatEintrag) -> some View {
+        let laeuft = liste.laeuft.contains(c.id) || (c.id == aktuell && laeuftHier), hier = c.id == aktuell
+        return zeile(hier: hier) { waehlen(c.id, c.titel) } links: {
+            punkt(arbeitet: laeuft, farbe: KiFarbe.farbe(c.ki))
+        } mitte: {
+            VStack(alignment: .leading, spacing: 1) {
+                titel(c.titel)
+                if let t = c.treffer, !t.isEmpty { klein(t, hier: hier) }
+            }
+            Spacer(minLength: 0)
+            klein(KiFarbe.wann(c.zeit), hier: hier).fixedSize()
+        }
+        .accessibilityValue(laeuft ? "Hubai arbeitet" : "")
+        .contextMenu {
+            // Der ganze Titel, falls er in der Zeile abgeschnitten ist
+            Section { chatMenue(c, laeuft: laeuft, loesen: "Lösen") } header: { Text(verbatim: c.titel) }
+        }
+    }
+
+    private func punkt(arbeitet: Bool, farbe: Color) -> some View {
         ZStack {
             if arbeitet { Arbeitspunkte(farbe: stil.akzent, wenigBewegung: stil.wenigBewegung) }
             else { Circle().fill(farbe).frame(width: 8, height: 8) }
         }
-        .frame(width: Self.spalte, height: 26)
     }
 
-    private func gruppenLauf(_ l: LaufKurz, projekt: ProjektInfo?) -> some View {
-        let info: ProjektInfo? = l.chat == nil ? nil : (l.projektInfo ?? liste.projekt(liste.chats.first { $0.id == l.chat }?.projekt))
-        return laufZeile(l, info: info)
-            .contextMenu { titelAnzeigen(l.titel, projekt: projekt?.name ?? info?.name) }
-            .padding(.leading, projekt == nil ? 0 : 20)
+    @ViewBuilder fileprivate func chatMenue(_ c: ChatEintrag, laeuft: Bool, loesen: String) -> some View {
+        Button { neuerName = c.titel; umbenennen = c } label: { Label("Umbenennen", systemImage: "pencil") }
+        Button {
+            Task {
+                if await aendern(.anheften(!c.angeheftet), c.id) { await liste.laden(nachAenderung: true) }
+            }
+        } label: { Label(c.angeheftet ? loesen : "Anheften", systemImage: c.angeheftet ? "pin.slash" : "pin") }
+        Button(role: .destructive) { loeschen = c } label: { Label("Löschen", systemImage: "trash") }
+            .disabled(laeuft)
+    }
+}
+
+// MARK: Altes Aussehen (Entwurf H3, U2)
+extension ChatSeitenleiste {
+    @ViewBuilder private func alteListe(_ laufSichtbar: Bool) -> some View {
+        aktion("square.and.pencil", "Neuer Chat", Color(red: 0.3, green: 0.55, blue: 1)) { waehlen("neu", "") }
+        aktion("waveform", "Sprachmodus", Color(red: 0.96, green: 0.65, blue: 0.14)) { sprachmodus() }
+        aktion("bolt.fill", "Live & Verlauf", Color(red: 0.24, green: 0.84, blue: 0.55)) { gehe(["b": "live", "hb": 1]) }
+        if laufSichtbar && liste.liveFehler {
+            Text("Aktivität nicht verfügbar").font(.caption).foregroundColor(stil.leise)
+                .padding(.horizontal, 18).padding(.vertical, 8)
+        }
+        if laufSichtbar && !liste.laeufe.isEmpty {
+            abschnitt("Aktivität")
+            ForEach(liste.laeufe) { l in laufZeile(l) }
+        }
+        if !liste.projekte.isEmpty {
+            abschnitt("Projekte")
+            ForEach(Array(liste.hauptprojekte.enumerated()), id: \.element.id) { i, p in
+                aktion("folder.fill", p.name, BalkenAnsicht.farben[(i + 1) % BalkenAnsicht.farben.count]) { gehe(["b": "projekte", "pid": p.id]) }
+            }
+        }
+        ForEach(gruppen, id: \.0) { g in
+            abschnitt(g.0)
+            ForEach(g.1) { c in chatZeile(c) }
+        }
     }
 
-    private func projektZeile(_ info: ProjektInfo) -> some View {
-        Button { gehe(["b": "projekte", "pid": info.id]) } label: {
-            HStack(spacing: 10) {
-                ProjektIcon(info: info, groesse: Self.spalte)
-                listenTitel(info.name, schrift: .body.weight(.medium))
+    private var fusszeile: some View {
+        VStack(spacing: 0) {
+            Divider().overlay(stil.rand)
+            HStack(spacing: 18) {
+                Button { gehe(["b": "start"]) } label: { Label("Zur App", systemImage: "house").font(.subheadline.weight(.medium)).foregroundColor(stil.text) }
+                Spacer()
+                Button { gehe(["b": "aussehen"]) } label: { Image(systemName: "paintbrush").foregroundColor(stil.leise) }.accessibilityLabel("Aussehen")
+                Button { gehe(["b": "hubai"]) } label: { Image(systemName: "square.grid.2x2").foregroundColor(stil.leise) }.accessibilityLabel("Hubai: Chats, Projekte, Live")
+            }
+            .padding(.horizontal, 18).padding(.vertical, 14)
+        }
+    }
+
+    private func aktion(_ s: String, _ t: String, _ farbe: Color, _ tippen: @escaping () -> Void) -> some View {
+        Button(action: tippen) {
+            HStack(spacing: 11) {
+                Image(systemName: s).font(.system(size: 14, weight: .semibold)).foregroundColor(farbe)
+                    .frame(width: 30, height: 30).background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(farbe.opacity(0.16)))
+                Text(t).font(.body).foregroundColor(stil.text).lineLimit(1)
                 Spacer(minLength: 0)
-            }.padding(.horizontal, 18).padding(.vertical, 8).contentShape(Rectangle())
-        }.nachgeben(neu, ruhig: stil.wenigBewegung, zeile: true)
-        .contextMenu { titelAnzeigen(info.name) }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func chatZeile(_ c: ChatEintrag) -> some View {
         let laeuft = liste.laeuft.contains(c.id) || (c.id == aktuell && laeuftHier)
-        let info = neu ? (c.projektInfo ?? liste.projekt(c.projekt)) : nil
-        let hier = c.id == aktuell
-        let flaeche: Color = !hier ? Color.clear : neu ? stil.akzent.opacity(stil.hell ? 0.1 : 0.16) : stil.fl2
-        // Auf der getönten Fläche braucht die kleine Schrift mehr Kontrast
-        let leise: Color = neu && hier ? stil.text.opacity(0.75) : stil.leise
         return Button { waehlen(c.id, c.titel) } label: {
             HStack(spacing: 10) {
-                if neu { zeilenZeichen(arbeitet: laeuft, farbe: KiFarbe.farbe(c.ki)) }
-                else if laeuft { Circle().fill(Color.green).frame(width: 7, height: 7).shadow(color: .green, radius: 4) }
+                if laeuft { Circle().fill(Color.green).frame(width: 7, height: 7).shadow(color: .green, radius: 4) }
                 else { Circle().fill(KiFarbe.farbe(c.ki)).frame(width: 7, height: 7) }
                 VStack(alignment: .leading, spacing: 2) {
-                    if let info { ProjektLabel(info: info) }
-                    listenTitel(c.titel)
-                    if let t = c.treffer, !t.isEmpty { Text(t).font(.caption).foregroundColor(leise).lineLimit(2) }
-                    else { Text(laeuft ? "Hubai arbeitet" : unterzeile(c)).font(.caption).foregroundColor(leise).lineLimit(schriftgrad.isAccessibilitySize ? nil : 1) }
+                    Text(c.titel).font(.body).foregroundColor(stil.text).lineLimit(1)
+                    if let t = c.treffer, !t.isEmpty { Text(t).font(.caption).foregroundColor(stil.leise).lineLimit(2) }
+                    else { Text(laeuft ? "Hubai arbeitet" : unterzeile(c)).font(.caption).foregroundColor(stil.leise).lineLimit(1) }
                 }
                 Spacer(minLength: 0)
-                if c.angeheftet { Image(systemName: "pin.fill").font(.caption2).foregroundColor(leise) }
+                if c.angeheftet { Image(systemName: "pin.fill").font(.caption2).foregroundColor(stil.leise) }
             }
             .padding(.horizontal, 10).padding(.vertical, 9)
-            .background(RoundedRectangle(cornerRadius: neu ? 14 : 10, style: .continuous).fill(flaeche))
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(c.id == aktuell ? stil.fl2 : Color.clear))
             .padding(.horizontal, 8)
             .contentShape(Rectangle())
         }
-        .nachgeben(neu, ruhig: stil.wenigBewegung, zeile: true)
-        .accessibilityAddTraits(hier ? .isSelected : [])
-        .contextMenu {
-            if neu { titelAnzeigen(c.titel, projekt: info?.name) }
-            Button { neuerName = c.titel; umbenennen = c } label: { Label("Umbenennen", systemImage: "pencil") }
-            Button {
-                Task {
-                    if await aendern(.anheften(!c.angeheftet), c.id) { await liste.laden(nachAenderung: true) }
-                }
-            } label: { Label(c.angeheftet ? "Nicht mehr anheften" : "Anheften", systemImage: c.angeheftet ? "pin.slash" : "pin") }
-            Button(role: .destructive) { loeschen = c } label: { Label("Löschen", systemImage: "trash") }
-                .disabled(laeuft)
-        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(c.id == aktuell ? .isSelected : [])
+        .contextMenu { chatMenue(c, laeuft: laeuft, loesen: "Nicht mehr anheften") }
     }
-}
 
-extension ChatSeitenleiste {
     /// „Claude · 14:12“ (Entwurf U2)
-    func unterzeile(_ c: ChatEintrag) -> String {
+    private func unterzeile(_ c: ChatEintrag) -> String {
         let n = KiFarbe.name(c.ki)
         let w = KiFarbe.wann(c.zeit)
         return n.isEmpty ? w : n + " · " + w
     }
 
     /// Ein laufender Lauf: Tipp öffnet den Chat dazu, sonst die Live-Seite
-    func laufZeile(_ l: LaufKurz, info: ProjektInfo? = nil) -> some View {
+    private func laufZeile(_ l: LaufKurz) -> some View {
         let unten: String = [KiFarbe.name(l.ki), l.schritt].filter { !$0.isEmpty }.joined(separator: " · ")
         return Button {
-            if let c = l.chat { waehlen(c, l.titel) }
-            else if neu, let pid = l.pid, !pid.isEmpty {
-                var ziel = ["b": "projekte", "pid": pid]
-                ziel["tid"] = l.tid
-                gehe(ziel)
-            } else { gehe(["b": "live", "hb": 1]) }
+            if let c = l.chat { waehlen(c, l.titel) } else { gehe(["b": "live", "hb": 1]) }
         } label: {
             HStack(spacing: 10) {
-                if neu { zeilenZeichen(arbeitet: !l.stand.wartend, farbe: Color.orange) }
-                else { Circle().fill(KiFarbe.farbe(l.ki)).frame(width: 7, height: 7) }
+                Circle().fill(KiFarbe.farbe(l.ki)).frame(width: 7, height: 7)
                 VStack(alignment: .leading, spacing: 2) {
-                    if let info { ProjektLabel(info: info) }
-                    listenTitel(l.titel)
-                    if !unten.isEmpty { Text(unten).font(.caption).foregroundColor(stil.leise).lineLimit(schriftgrad.isAccessibilitySize ? 3 : 1) }
-                    switch l.stand {
-                    case .checkliste(let fertig, let alle):
-                        Text("Checkliste · \(fertig) von \(alle)")
-                            .font(.caption.monospacedDigit()).foregroundColor(stil.text)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Group {
-                            if neu {
-                                Fortschrittsbalken(anteil: Double(fertig) / Double(alle), farbe: stil.akzent, grund: stil.fl2, ruhig: stil.wenigBewegung)
-                            } else {
-                                ProgressView(value: Double(fertig), total: Double(alle))
-                                    .progressViewStyle(.linear).tint(KiFarbe.farbe(l.ki))
-                            }
-                        }
-                        .accessibilityHidden(true)
-                    case .abruf:
-                        Text("Ausgabe steht aus").font(.caption).foregroundColor(stil.text)
-                    case .freigabe:
-                        Text("Wartet auf Freigabe").font(.caption).foregroundColor(stil.text)
-                    case .aktiv:
-                        EmptyView()
-                    }
+                    Text(l.titel).font(.body).foregroundColor(stil.text).lineLimit(1)
+                    if !unten.isEmpty { Text(unten).font(.caption).foregroundColor(stil.leise).lineLimit(1) }
+                    if case .checkliste(let fertig, let alle) = l.stand {
+                        Text("Checkliste · \(fertig) von \(alle)").font(.caption.monospacedDigit()).foregroundColor(stil.text)
+                        ProgressView(value: Double(fertig), total: Double(alle)).progressViewStyle(.linear).tint(KiFarbe.farbe(l.ki)).accessibilityHidden(true)
+                    } else if l.stand.wartend { Text(l.kurz).font(.caption).foregroundColor(stil.text) }
                 }
                 Spacer(minLength: 0)
-                if !neu { Circle().fill(l.stand.wartend ? Color.orange : Color.green).frame(width: 7, height: 7) }
+                Circle().fill(l.stand.wartend ? Color.orange : Color.green).frame(width: 7, height: 7)
             }
-            .padding(.horizontal, 10).padding(.vertical, 9)
-            .padding(.horizontal, 8)
-            .frame(minHeight: neu ? 44 : nil)
+            .padding(.horizontal, 18).padding(.vertical, 9)
             .contentShape(Rectangle())
         }
-        .nachgeben(neu, ruhig: stil.wenigBewegung, zeile: true)
+        .buttonStyle(.plain)
     }
 }
 
@@ -820,7 +769,7 @@ final class SprachSteuerung: ObservableObject {
                 if m.laeuft, m.entwurf != letzter { letzter = m.entwurf; mitlesen(letzter, id: id, ende: false, runde: r) }
             }
             guard aktiv, runde == r else { return }
-            guard let a = m.nachrichten.last(where: { !$0.geteilt }), a.wer != "du" else {
+            guard let a = m.nachrichten.last(where: { !$0.geteilt && $0.wer != "threads" && !(m.imProjekt && $0.wer == "system") }), a.wer != "du" else {
                 if zustand == .spricht { mitlesen("", id: id, ende: true, runde: r) } else { zustand = .stumm }
                 return
             }
@@ -916,7 +865,8 @@ final class SprachSteuerung: ObservableObject {
 
     /// Schreibt Hubai noch an der Antwort, die er gerade nicht mehr hören will: abbrechen, damit die neue Frage gleich losgehen kann
     private func antwortStoppen() {
-        guard let m = m, m.laeuft else { return }
+        // Ein Projekt arbeitet weiter, dort reiht sich die neue Frage ein
+        guard let m = m, m.laeuft, !m.imProjekt else { return }
         Task { await m.stoppen() }
     }
 
@@ -954,7 +904,6 @@ final class SprachSteuerung: ObservableObject {
 private struct LiveMitschrift: View {
     @ObservedObject var live: LiveSteuerung
     let hoehe: CGFloat
-    let kompakt: Bool
     let neuesAussehen: Bool
     let wenigBewegung: Bool
     private struct Lesestand {
@@ -1009,7 +958,7 @@ private struct LiveMitschrift: View {
                         HStack(spacing: 8) {
                             if neuesAussehen {
                                 Arbeitspunkte(farbe: .primary, wenigBewegung: wenigBewegung)
-                            } else if !kompakt {
+                            } else {
                                 ProgressView().tint(.white)
                             }
                             Text("Hubai arbeitet im Hintergrund").font(.caption)
@@ -1182,45 +1131,10 @@ private struct Sprachschein: View {
     }
 }
 
-/// Neben dem Zustand auf der Karte: Balken mit dem echten Mikrofonpegel, sonst Punkte. Immer gleich groß.
-private struct SprachZeichen: View {
-    let zustand: KugelZustand
-    let mikro: Bool
-    let pegel: Double
-    let ruhig: Bool
-    private static let gewichte: [Double] = [0.7, 1, 0.85, 0.55]
-
-    var body: some View {
-        ZStack {
-            if zustand == .hoert && mikro {
-                HStack(spacing: 3) {
-                    ForEach(0..<4, id: \.self) { i in
-                        RoundedRectangle(cornerRadius: 1.5).fill(Color.accentColor)
-                            .frame(width: 3, height: 18)
-                            .scaleEffect(y: hoehe(i))
-                    }
-                }
-                .animation(ruhig ? nil : Animation.easeOut(duration: 0.12), value: pegel)
-            } else {
-                Arbeitspunkte(farbe: .primary, wenigBewegung: ruhig || zustand == .stumm)
-                    .opacity(zustand == .stumm ? 0.45 : 1)
-            }
-        }
-        .frame(width: 26, height: 26)
-        .accessibilityHidden(true)
-    }
-
-    private func hoehe(_ i: Int) -> CGFloat {
-        ruhig ? 0.5 : CGFloat(0.22 + 0.78 * min(1, pegel * Self.gewichte[i]))
-    }
-}
-
 struct SprachModus: View {
     @ObservedObject var m: ChatModell
     let stil: ChatStil
     let schliessen: () -> Void
-    var ausKugel = false
-    var puls: ((Bool) -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var wenigerBewegung
     @Environment(\.scenePhase) private var phase
     @StateObject private var s = SprachSteuerung()
@@ -1236,10 +1150,6 @@ struct SprachModus: View {
     private var ruhe: Bool { wenigerBewegung || stil.wenigBewegung }
     // Der bisherige Weg meldet Dezibel: Raumrauschen liegt dort bei etwa einem Drittel, Live meldet dann fast 0
     private var lautstaerke: Double { mitLive ? live.pegel : max(0, (s.pegel - 0.35) / 0.65) }
-    private var liveTextVorhanden: Bool {
-        !live.frage.vorschau.isEmpty || !live.antwort.vorschau.isEmpty || !live.auftraege.isEmpty
-    }
-
     private var zustandText: String {
         if mitLive {
             if live.meldung != nil { return "Live-Gespräch gestoppt" }
@@ -1264,11 +1174,6 @@ struct SprachModus: View {
         }
     }
 
-    private var pulsAktiv: Bool {
-        ausKugel && phase == .active && !wenigerBewegung && mitLive &&
-            live.bereit && live.mikroLiefert && !live.stumm && live.meldung == nil
-    }
-
     /// Was Hubai gerade am PC oder Home-Server zeigt und tut (Entwurf G3)
     private func schirmKarte(_ schirm: LiveSchirm, hoehe: CGFloat) -> some View {
         // Der Chat dahinter kann hell sein, das Vollbild ist immer dunkel: Farben, die sich selbst anpassen
@@ -1284,53 +1189,6 @@ struct SprachModus: View {
             .frame(maxWidth: 560)
             .auftritt(ruhig: stil.wenigBewegung, anker: .top)
             .id(schirm.nr)
-    }
-
-    // Nur der Aufruf über die Startleiste lässt die bisherige Seite sichtbar.
-    // Fehler und der alternative Sprachmodus behalten ihre vollständige Ansicht.
-    private var gespraechskarte: some View {
-        GeometryReader { platz in
-            ZStack(alignment: .bottom) {
-                Color.black.opacity(0.18).ignoresSafeArea()
-                VStack(spacing: 10) {
-                    if let schirm = live.schirm { schirmKarte(schirm, hoehe: platz.size.height).layoutPriority(0.5) }
-                    if liveTextVorhanden {
-                        LiveMitschrift(live: live, hoehe: platz.size.height, kompakt: true, neuesAussehen: m.neuesAussehen, wenigBewegung: stil.wenigBewegung)
-                    }
-                    HStack(spacing: 8) {
-                        Button { live.stummSchalten() } label: {
-                            Image(systemName: live.stumm ? "mic.slash.fill" : "mic.fill")
-                                .frame(width: 44, height: 44).background(.thinMaterial, in: Circle())
-                                .symbolWechsel(live.stumm ? "aus" : "an", ruhig: ruhe)
-                        }
-                        .disabled(!live.bereit)
-                        .accessibilityLabel(live.stumm ? "Mikrofon einschalten" : "Stummschalten")
-                        Button { live.kugelTippen() } label: {
-                            VStack(spacing: 3) {
-                                HStack(spacing: 6) {
-                                    SprachZeichen(zustand: live.zustand, mikro: live.mikroLiefert, pegel: live.pegel, ruhig: ruhe)
-                                    Text("Hubai Live").font(.subheadline.weight(.semibold))
-                                }
-                                Zustandstext(text: zustandText, ruhig: ruhe).font(.caption)
-                            }.frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
-                        }
-                        .accessibilityLabel("Hubai Live, \(zustandText)")
-                        .accessibilityHint("Beim Sprechen zum Unterbrechen tippen")
-                        Button { beenden() } label: {
-                            Image(systemName: "xmark").font(.body.bold()).foregroundStyle(.white)
-                                .frame(width: 44, height: 44).background(Color(red: 0.79, green: 0.17, blue: 0.24), in: Circle())
-                        }.accessibilityLabel("Gespräch beenden")
-                    }.layoutPriority(1)
-                }
-                .buttonStyle(DruckStil(ruhig: stil.wenigBewegung))
-                .padding(14)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
-                .auftritt(ruhig: stil.wenigBewegung, anker: .bottom)
-                .padding(.horizontal, 14)
-                .padding(.bottom, platz.size.height > 260 ? 84 : 8)
-            }
-        }
     }
 
     private var vollbild: some View {
@@ -1385,7 +1243,7 @@ struct SprachModus: View {
                         .padding(.top, luft).animation(.easeOut, value: zustand)
                 }
                 if zeigtLive {
-                    LiveMitschrift(live: live, hoehe: schirm != nil ? hoehe * 0.6 : hoehe, kompakt: false, neuesAussehen: m.neuesAussehen, wenigBewegung: stil.wenigBewegung)
+                    LiveMitschrift(live: live, hoehe: schirm != nil ? hoehe * 0.6 : hoehe, neuesAussehen: m.neuesAussehen, wenigBewegung: stil.wenigBewegung)
                         .padding(.horizontal, 24).padding(.vertical, 12)
                 } else {
                     weitereSprache
@@ -1427,8 +1285,7 @@ struct SprachModus: View {
 
     var body: some View {
         ZStack {
-            if ausKugel && mitLive && live.meldung == nil { gespraechskarte }
-            else { vollbild }
+            vollbild
             if schirmGross || quer, mitLive, let schirm = live.schirm {
                 GespraechsSchirmGross(schirm: schirm, ruhig: stil.wenigBewegung, zurueck: quer ? nil : { schirmGross = false },
                                       schliessen: { live.schirmZu() }, geraet: LiveGeraet.von(schirm.id))
@@ -1441,14 +1298,13 @@ struct SprachModus: View {
                 .onChange(of: platz.size) { neu in gedreht(neu) }
         })
         .onChange(of: live.schirm == nil) { zu in if zu { schirmGross = false; LiveGeraet.gespraechVorbei() } }
-        .onChange(of: pulsAktiv) { aktiv in puls?(aktiv) }
         .onAppear {
             Weckwort.shared.pause()
             Vorleser.shared.stopp()
             mitLive = true
             live.start()
         }
-        .onDisappear { puls?(false); live.ende(); s.ende(); LiveGeraet.gespraechVorbei(); Weckwort.shared.weiter() }
+        .onDisappear { live.ende(); s.ende(); LiveGeraet.gespraechVorbei(); Weckwort.shared.weiter() }
     }
 
     /// Quer zeigt gleich „Groß“, zurückgedreht steht wieder das Gespräch da. Ein iPad hat auch quer Platz für beides.
@@ -1459,10 +1315,9 @@ struct SprachModus: View {
 
     /// Nach einem Live-Gespräch steht die Mitschrift als Chat „Live-Gespräch …“ da: den zeigen
     private func beenden() {
-        puls?(false)
         let id = mitLive ? live.chatID : nil
         live.ende(); s.ende()
-        if !ausKugel, let id = id { m.wechseln(id, titel: "Live-Gespräch") }
+        if let id = id { m.hinein(id, titel: "Live-Gespräch") }
         schliessen()
     }
 

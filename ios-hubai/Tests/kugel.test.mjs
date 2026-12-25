@@ -21,8 +21,8 @@ test('Die Kugel steht still, wenn Bewegung unerwünscht oder nicht sichtbar ist'
   for (const teil of ['gewollt', 'window != nil', 'KugelMaler.geteilt.bereit', '!UIAccessibility.isReduceMotionEnabled', 'applicationState != .background'])
     assert.ok(abgleich.includes(teil), teil);
   assert.match(abgleich, /!= \.background\s+&& KugelMaler\.geteilt\.bereit/, 'im Hintergrund wird nichts übersetzt');
-  assert.match(abgleich, /takt\?\.invalidate\(\)\s*takt = nil\s*zeigen\(bewegt: false\)/);
-  assert.match(swift, /KugelBild\(zustand: zustand, bewegt: !ohneAnimation\)/);
+  assert.match(abgleich, /takt\?\.invalidate\(\)\s*takt = nil\s*drehung = KugelDrehung\(\)\s*zeigen\(bewegt: false\)/);
+  assert.match(swift, /KugelBild\(zustand: zustand, bewegt: !ohneAnimation, griff: griff\)/);
   assert.match(swift, /ohneAnimation: Bool \{ systemRuhe \|\| wenigBewegung \}/);
 });
 
@@ -42,7 +42,7 @@ test('Verdeckt oder weggescrollt zeichnet die Kugel nicht, und Fehlschläge halt
   assert.match(swift, /&& fehlschlaege < 3\s/);
   assert.match(swift, /selector\(neuVersuchen\), name: UIApplication\.didBecomeActiveNotification/);
   const app = readFileSync(new URL('../Hubai/HubaiApp.swift', import.meta.url), 'utf8');
-  assert.match(app, /leiste\.verdeckt = \{ \[weak self\] in\s+guard let chat = self\?\.presentedViewController as\? ChatController else \{ return false \}\s+return !chat\.isBeingPresented && !chat\.isBeingDismissed/);
+  assert.match(app, /leiste\.verdeckt = \{ \[weak self\] in\s+guard let oben = self\?\.presentedViewController, oben is ChatController \|\| oben is KugelGespräch else \{ return false \}\s+return !oben\.isBeingPresented && !oben\.isBeingDismissed/);
 });
 
 test('Das feste Bild weicht erst, wenn die Grafikkarte drei Bilder wirklich fertig hat', () => {

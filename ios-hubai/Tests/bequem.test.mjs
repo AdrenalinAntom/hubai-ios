@@ -28,10 +28,10 @@ test('Offene Chatliste: VoiceOver bleibt darin und kommt wieder heraus', () => {
 
 test('VoiceOver sagt, wer spricht, und große Schrift bekommt den Platz', () => {
   assert.match(nativ, /\.padding\(\.leading, schriftstufe\.isAccessibilitySize \? 12 : 48\)\s+\.accessibilityElement\(children: \.contain\)\.accessibilityLabel\("Deine Nachricht"\)/);
-  assert.match(nativ, /\.accessibilityElement\(children: \.contain\)\.accessibilityLabel\("Antwort von Hubai"\)/);
-  assert.match(nativ, /Text\("\\\(gruss\), Antonius"\)\.font\(umgebung\.neu \? \.title\.weight\(\.bold\)/);
+  assert.match(nativ, /\.accessibilityElement\(children: \.contain\)\.accessibilityLabel\(n\.von\.map \{ "Antwort, " \+ \$0 \} \?\? "Antwort von Hubai"\)/);
+  assert.match(nativ, /Text\("Was soll ich für dich tun\?"\)\.font\(\.title2\.weight\(\.bold\)/);
   assert.match(nativ, /lineLimit\(f\.wartet \|\| schrift\.isAccessibilitySize \? nil : 1\)/);
-  assert.match(extras, /unterzeile\(c\)\)\.font\(\.caption\)\.foregroundColor\(leise\)\.lineLimit\(schriftgrad\.isAccessibilitySize \? nil : 1\)/);
+  assert.match(extras, /private func klein\([^\n]*\n[^\n]*\.lineLimit\(schriftgrad\.isAccessibilitySize \? 3 : 1\)/);
 });
 
 test('Teilen: Auswahl hörbar, Fehler angesagt, große Schrift überlappt nichts', () => {
@@ -45,8 +45,8 @@ test('Teilen: Auswahl hörbar, Fehler angesagt, große Schrift überlappt nichts
   assert.match(t, /let je = schrift\.isAccessibilitySize \? 1 : 3/);
 });
 
-test('Im Stromsparmodus zeichnet die Kugel höchstens 15 Bilder je Sekunde', () => {
-  assert.match(kugel, /takten\(uhr, ProcessInfo\.processInfo\.isLowPowerModeEnabled \? 15 : tempo > 3 \? 60 : 30\)/);
+test('Im Stromsparmodus zeichnet die Kugel höchstens 15 Bilder je Sekunde, am Finger 30', () => {
+  assert.match(kugel, /takten\(uhr, ProcessInfo\.processInfo\.isLowPowerModeEnabled \? \(gegriffen \? 30 : 15\) : schnell \? 60 : 30\)/);
 });
 
 test('Mitteilungen kommen auch bei offener App immer mit Banner und Ton, nur eine Zahl ohne Text zeigt kein leeres Banner', () => {

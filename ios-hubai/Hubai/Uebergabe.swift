@@ -107,15 +107,13 @@ enum Uebergabe {
             switch (art) {
             case 'rueckkehr': return true;
             case 'chat':
-                if (wert === 'live') {
-                    // Über Formularen und Entwürfen nur das Gespräch öffnen.
-                    // Nie einen Seitenwechsel oder die Aufgabe einer Eingabe erzwingen.
-                    const hat = selector => document.querySelector(selector);
-                    if (hat('.nimmtauf,.aufnahme3:not([hidden])')) return false;
-                    const uebersicht = hat('#inhalt #hbSeg, #inhalt .b8k, #inhalt #pjRolle');
-                    const behalten = hat('dialog[open],.blatt2,.kioffen,[contenteditable=true],#cAnh:not([hidden]),#cAnh[aria-busy=true],.lokal3:not(:empty),#cs[data-busy],#cs:disabled,.kwackeln,#inhalt form') ||
+                if (wert === 'live') return !document.querySelector('.nimmtauf,.aufnahme3:not([hidden])');
+                if (wert?.startsWith('fertig:')) {
+                    // Nach dem Gespräch die Mitschrift zeigen, aber nie die Aufgabe einer Eingabe erzwingen.
+                    const id = wert.slice(7), hat = selector => document.querySelector(selector);
+                    const behalten = hat('.nimmtauf,.aufnahme3:not([hidden]),dialog[open],.blatt2,.kioffen,[contenteditable=true],#cAnh:not([hidden]),#cAnh[aria-busy=true],.lokal3:not(:empty),#cs[data-busy],#cs:disabled,.kwackeln,#inhalt form') ||
                         Array.from(document.querySelectorAll('#inhalt textarea, #inhalt input')).some(f => f.value);
-                    if (uebersicht && !behalten && typeof window.hubaiFab === 'function') window.hubaiFab();
+                    if (id && !behalten && typeof window.hubaiLeiste === 'function') window.hubaiLeiste(JSON.stringify({b:'hubai', id}));
                 }
                 return true;
             case 'leiste': window.hubaiLeiste(wert); break;
@@ -203,8 +201,7 @@ enum Uebergabe {
     static func chat(_ d: [String: Any]) -> String? {
         // Alte Seiten verwenden id für den Chat selbst. Darauf keine fremde Anfrage quittieren.
         guard let id = (d["chatId"] ?? d["id"]) as? String,
-              id.range(of: "^[a-zA-Z0-9_-]{1,128}$", options: .regularExpression) != nil,
-              !id.contains(where: { $0.isNewline }) else { return nil }
+              ChatOrt(id).gueltig else { return nil }
         if let start = d["start"] {
             guard let s = start as? String, ["sprache", "foto", "kamera"].contains(s) else { return nil }
         }

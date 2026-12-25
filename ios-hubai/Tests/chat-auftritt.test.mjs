@@ -97,7 +97,7 @@ test('Quelle entspricht dem Modell, ist nicht veröffentlicht und gilt nur im ne
   const regel = block(swift, 'enum FrischeAntworten');
   assert.match(regel, /guard geladen, !liveGezeigt else \{ return \[\] \}\s*return angehaengt\(alt: alt, neu: neu\)\.filter \{ \$0\.wer == "claude" \}/);
   assert.match(regel, /guard neu\.count > alt\.count, zip\(alt, neu\)\.allSatisfy\(\{ \$0\.id == \$1\.id \}\) else \{ return \[\] \}\s*return Array\(neu\.dropFirst\(alt\.count\)\)/);
-  const laden = block(modell, 'func laden() async');
+  const laden = block(modell, 'func laden(takt: Bool = false) async');
   assert.match(laden, /if neuesAussehen \{ frischeErkennen\(in: neu, entwurf: e\) \}\s*if neuesAussehen && gemischt != nachrichten \{ nachrichten = gemischt \}[^]*if e != entwurf \{ entwurf = e \}[^]*geladen = true/);
   const erkennen = block(modell, 'private func frischeErkennen(');
   assert.match(erkennen, /let alt = nachrichten\.filter \{ \$0\.sende == nil \}/);

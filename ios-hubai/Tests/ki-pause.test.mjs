@@ -40,9 +40,9 @@ test('Die Karte wechselt nie von selbst, und nur die letzte hat Knöpfe', () => 
 test('Warum es nicht weiterging, steht an der Karte, auch nach dem Nachladen, und rückt ins Bild', () => {
   assert.match(server, /senden\(res, 409, \{ fehler: `Hubai kann voraussichtlich erst ab /);
   assert.match(erneut, /guard HubaiAPI\.ohneAntwort\(error\) else \{\s*UINotification.*\s*erneutGrund\[n\.id\] = error\.localizedDescription\s*erneutLaeuft = false; sendetAktualisieren\(\)\s*frei = true.*\s*await laden\(\)/);
-  assert.doesNotMatch(teil(nativ, 'func laden() async', 'static let funklochText'), /erneutGrund/);
+  assert.doesNotMatch(teil(nativ, 'func laden(takt: Bool = false) async', 'static let funklochText'), /erneutGrund/);
   assert.match(nativ, /\.onChange\(of: m\.erneutGrund\) \{ _ in if amEnde \{ leser\.scrollTo\("ende", anchor: \.bottom\) \} \}/);
-  assert.match(teil(nativ, 'func wechseln(_ neu:', 'func laden() async'), /erneutGrund = \[:\]/);
+  assert.match(teil(nativ, 'func wechseln(_ neu:', 'func laden(takt: Bool = false) async'), /erneutGrund = \[:\]/);
   assert.match(erneut, /else if n\.startFehler, let lauf = n\.laufId \{ daten\["startFehler"\] = lauf \}/);
 });
 
@@ -78,5 +78,5 @@ test('„Nochmal senden“ steht nur an einer liegen gebliebenen Nachricht, nie 
   assert.match(nativ, /if let n = m\.ohneReaktion, !m\.freigaben\.contains\(where: \\\.zeigen\) \{\s*VStack\(alignment: \.trailing, spacing: 6\) \{ nochmalKnopf\(n, "Nochmal senden"\) \}/);
   assert.match(erneut, /letzteNachricht == n, !n\.imGespraech else \{ return \}/);
   // Wann genau, führt chat-modell.test.mjs vor.
-  assert.match(teil(nativ, 'var ohneReaktion', 'func kiSetzen('), /guard geladen, !istNeu, !laeuft, let n = nachrichten\.last\(where: \{ !\$0\.geteilt \}\), n\.wer == "du", n\.sende == nil, !n\.imGespraech,[^{}]*> 15_000 else \{ return nil \}/);
+  assert.match(teil(nativ, 'var ohneReaktion', 'func kiSetzen('), /guard geladen, !istNeu, !imProjekt, !laeuft, let n = nachrichten\.last\(where: \{ !\$0\.geteilt \}\), n\.wer == "du", n\.sende == nil, !n\.imGespraech,[^{}]*> 15_000 else \{ return nil \}/);
 });

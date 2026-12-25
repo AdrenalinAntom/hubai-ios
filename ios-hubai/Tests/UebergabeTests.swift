@@ -1,4 +1,4 @@
-// Auf einem Mac als eigenständigen Test mit Hubai/Uebergabe.swift sowie Gemeinsam/GemeinsamerAbruf.swift und Gemeinsam/ProjektInfo.swift ausführen.
+// Auf einem Mac als eigenständigen Test mit Hubai/Uebergabe.swift sowie Gemeinsam/GemeinsamerAbruf.swift, Gemeinsam/ProjektInfo.swift und Gemeinsam/Sendestatus.swift ausführen.
 // Keine Netzwerk- oder Gerätezugriffe.
 import Foundation
 #if canImport(JavaScriptCore)
@@ -197,6 +197,8 @@ struct UebergabeTests {
         precondition(Uebergabe.chat(["id": "n1", "chatId": false]) == nil)
         precondition(Uebergabe.chat(["id": "neu", "start": "falsch"]) == nil)
         precondition(Uebergabe.chat(["id": "../"]) == nil)
+        for ort in ["projekt:p1", "projekt:p1/t1", "projekt:p1/neu"] { precondition(Uebergabe.chat(["id": "n1", "chatId": ort]) == ort) }
+        for falsch in ["projekt:", "projekt:p1/", "projekt:p1/t1/x", "projekt:../t1", "projekt:p1?x"] { precondition(Uebergabe.chat(["chatId": falsch]) == nil) }
         #if canImport(JavaScriptCore)
         let kontext = JSContext()!
         kontext.exceptionHandler = { _, e in fatalError(e?.toString() ?? "Skriptfehler") }

@@ -14,42 +14,43 @@ const mischen = (grund, farbe, deckung) => grund.map((g, i) => g * (1 - deckung)
 const hex = h => h.match(/[\dA-Fa-f]{2}/g).map(s => parseInt(s, 16) / 255);
 
 test('Nur beim Öffnen gleiten höchstens acht Zeilen herein, nicht bei Suche, Scrollen oder Aktualisierung', () => {
-  assert.match(seite, /let erste: \[String\] = neu && !aufgetreten && treffer == nil \? ersteZeilen\(mitLaeufen: laufSichtbar\) : \[\]/);
+  assert.match(seite, /let erste: \[String\] = aufgetreten \? \[\] : ersteZeilen\(mitLaeufen: laufSichtbar\)/);
   assert.match(seite, /return Array\(zeilen\.prefix\(8\)\)/);
   assert.match(seite, /\.auftritt\(nr \?\? 7, aktiv: !erste\.isEmpty, ruhig: stil\.wenigBewegung\)/);
   assert.match(seite, /await liste\.laden\(\)[^}]*aufgetreten = true/);
   assert.match(seite, /\.onChange\(of: suchlauf\) \{ _ in aufgetreten = true \}/);
   assert.doesNotMatch(seite, /aufgetreten = false\s*\}/);
   // Treffer der Suche bleiben ohne Auftritt
-  assert.match(seite, /ForEach\(t\) \{ c in chatZeile\(c\) \}/);
+  assert.match(seite, /if let t = liste\.treffer \{\s+trefferListe\(t\)\s+\} else if neu \{\s+neueListe\(laufSichtbar\)/);
+  assert.match(seite, /ForEach\(t\) \{ c in if neu \{ chatZeileNeu\(c\) \} else \{ chatZeile\(c\) \} \}/);
   // Jede Zeile, die mitzählt, gleitet auch unter demselben Namen herein
   const liste = seite.slice(seite.indexOf('private func ersteZeilen'), seite.indexOf('private func gleitend'));
-  for (const name of ['"neu"', '"sprache"', '"live"', '"a-" + info.id', '"l-" + $0.id', '"p-" + $0.id', '"c-" + $0.id']) assert.ok(liste.includes(name), name);
-  for (const name of ['"neu"', '"sprache"', '"live"', '"a-" + info.id', '"l-" + l.id', '"p-" + p.id', '"c-" + c.id']) assert.ok(seite.includes(', ' + name + ', erste)'), name);
+  for (const name of ['"l-" + $0.id', '"p-" + $0.id', '"c-" + $0.id']) assert.ok(liste.includes(name), name);
+  for (const name of ['"l-" + l.id', '"p-" + p.id', '"c-" + c.id']) assert.ok(seite.includes(', ' + name + ', erste)'), name);
 });
 
 test('Arbeit zeigt links die vier Punkte auf fester Breite, Warten bleibt ruhig', () => {
-  const zeichen = seite.split('private func zeilenZeichen(')[1].split('\n    }')[0];
+  const zeichen = seite.split('private func punkt(')[1].split('\n    }')[0];
   assert.match(zeichen, /if arbeitet \{ Arbeitspunkte\(farbe: stil\.akzent, wenigBewegung: stil\.wenigBewegung\) \}/);
-  assert.match(zeichen, /\.frame\(width: Self\.spalte, height: 26\)/);
+  assert.match(seite, /links\(\)\.frame\(width: Self\.spalte, height: Self\.spalte\)/);
   assert.ok(Number(seite.match(/static let spalte: CGFloat = (\d+)/)[1]) >= 26);
-  assert.match(seite, /if neu \{ zeilenZeichen\(arbeitet: laeuft,/);
-  assert.match(seite, /if neu \{ zeilenZeichen\(arbeitet: !l\.stand\.wartend,/);
+  assert.match(seite, /punkt\(arbeitet: laeuft, farbe: KiFarbe\.farbe\(c\.ki\)\)/);
+  assert.match(seite, /punkt\(arbeitet: !l\.stand\.wartend, farbe: \.orange\)/);
   assert.match(seite, /ProjektIcon\(info: info, groesse: Self\.spalte\)/);
-  assert.match(oben, /struct Fortschrittsbalken[^]*?\.animation\(ruhig \|\| systemRuhe \? nil : [^\n]*value: anteil\)/);
 });
 
 test('Die bisherige Liste behält Farben, Großbuchstaben, Punkte und Knopfstil', () => {
   assert.match(oben, /if neu \{ buttonStyle\(DruckStil\([^\n]*\n\s*else if zeile \{ buttonStyle\(\.plain\) \}\n\s*else \{ self \}/);
   assert.match(seite, /Text\(neu \? t : t\.uppercased\(with: Locale\(identifier: "de_DE"\)\)\)/);
-  assert.match(seite, /else if laeuft \{ Circle\(\)\.fill\(Color\.green\)/);
-  assert.match(seite, /if !neu \{ Circle\(\)\.fill\(l\.stand\.wartend/);
-  assert.match(seite, /if neu \{\s*Image\(systemName: s\)[^\n]*foregroundColor\(stil\.akzent\)[^]*?\} else \{\s*Image\(systemName: s\)[^\n]*foregroundColor\(farbe\)/);
+  assert.match(seite, /if laeuft \{ Circle\(\)\.fill\(Color\.green\)/);
+  assert.match(seite, /Circle\(\)\.fill\(l\.stand\.wartend \? Color\.orange : Color\.green\)/);
+  assert.match(seite, /private func aktion\([^\n]*\n[^\n]*\n[^\n]*\n\s*Image\(systemName: s\)[^\n]*foregroundColor\(farbe\)/);
+  assert.match(seite, /if !neu \{ fusszeile \}/);
 });
 
 test('Kleine Schrift bleibt auf der zarten Fläche der aktuellen Zeile lesbar', () => {
   const [, hell, dunkel] = seite.match(/stil\.akzent\.opacity\(stil\.hell \? ([\d.]+) : ([\d.]+)\)/).map(Number);
-  const deckung = Number(seite.match(/neu && hier \? stil\.text\.opacity\(([\d.]+)\)/)[1]);
+  const deckung = Number(seite.match(/hier \? stil\.text\.opacity\(([\d.]+)\)/)[1]);
   for (const [grund, akzent, text, zart] of [['F4F6FB', '2261DE', '162038', hell], ['F2F2F7', '2261DE', '000000', hell],
     ['0E1420', '86B6FF', 'F4F7FF', dunkel], ['05080E', '86B6FF', 'F4F7FF', dunkel]]) {
     const flaeche = mischen(hex(grund), hex(akzent), zart);
@@ -99,16 +100,5 @@ test('Zustandstext blendet bei fester Höhe über, VoiceOver liest ihn weiter vo
   assert.match(text, /\.lineLimit\(schriftgrad\.isAccessibilitySize \? 4 : 2, reservesSpace: true\)/);
   assert.match(text, /\.id\(text\)\s*\.transition\(\.opacity\)/);
   assert.match(text, /\.accessibilityElement\(children: \.ignore\)\s*\.accessibilityLabel\(text\)/);
-  assert.equal(sprache.match(/Zustandstext\(text: zustandText, ruhig: ruhe\)/g).length, 2);
-});
-
-test('Gesprächskarte gleitet herein und zeigt nur den gemessenen Pegel', () => {
-  const karte = sprache.split('private var gespraechskarte:')[1].split('private var vollbild:')[0];
-  assert.match(karte, /\.auftritt\(ruhig: stil\.wenigBewegung, anker: \.bottom\)/);
-  assert.match(karte, /SprachZeichen\(zustand: live\.zustand, mikro: live\.mikroLiefert, pegel: live\.pegel, ruhig: ruhe\)/);
-  const zeichen = teil('SprachZeichen');
-  assert.match(zeichen, /if zustand == \.hoert && mikro \{/);
-  assert.match(zeichen, /Arbeitspunkte\(farbe: \.primary, wenigBewegung: ruhig \|\| zustand == \.stumm\)/);
-  assert.match(zeichen, /\.frame\(width: 26, height: 26\)\s*\.accessibilityHidden\(true\)/);
-  assert.doesNotMatch(zeichen, /random|sin\(|TimelineView/);
+  assert.equal(sprache.match(/Zustandstext\(text: zustandText, ruhig: ruhe\)/g).length, 1);
 });

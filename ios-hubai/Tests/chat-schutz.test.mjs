@@ -60,7 +60,7 @@ test('Swift-Vertrag für Chatwechsel während Versand, Abo-Auswahl und Face ID',
     assert.match(code, /generation \+= 1[^\n]*\s*gen = generation/);
   }
   assert.match(methode('freigabe'), /await HubaiAPI.entsperren[^\n]+\s+guard gen == generation, freigaben.contains/);
-  assert.match(methode('chatAendern'), /guard stand == menueStand else \{ return false \}[\s\S]*if hier \{ wechseln\("neu"\) \}/);
+  assert.match(methode('chatAendern'), /guard stand == menueStand else \{ return false \}[\s\S]*if hier, !zurueck\(\) \{ wechseln\(ort\.pid\.map \{ "projekt:" \+ \$0 \} \?\? "neu"\) \}/);
 });
 
 test('Chatmenü und Seitenleiste behalten das Ziel bis zur Bestätigung und im Task', () => {
@@ -88,9 +88,9 @@ test('Kein Wechsel oder Erfolg bei Fehler, widersprüchlicher oder verspäteter 
   assert.doesNotMatch(code,/try\?|\"id\": id|Task\s*\{/);
   for(const name of ['umbenennen','anheften','loeschen'])
     assert.ok(code.includes('try await HubaiAPI.post("chat-'+name+'", ["id": chat'));
-  assert.match(code,/guard stand == menueStand else \{ return false \}\s+guard .*j\["ok"\].*j\["fehler"\] == nil[\s\S]*j\["titel"\] as\? String[\s\S]*j\["angeheftet"\][\s\S]*angeheftet = an[\s\S]*wechseln\("neu"\)/);
+  assert.match(code,/guard stand == menueStand else \{ return false \}\s+guard .*j\["ok"\].*j\["fehler"\] == nil[\s\S]*j\["titel"\] as\? String[\s\S]*j\["angeheftet"\][\s\S]*angeheftet = an[\s\S]*wechseln\(/);
   assert.match(code,/catch \{\s*guard stand == menueStand else \{ return false \}[\s\S]*melden\(/);
-  assert.equal(code.match(/wechseln\("neu"\)/g).length,1);
+  assert.equal(code.match(/wechseln\(/g).length,1);
 });
 
 test('Synthetische Chataktionen mit A → B → A, verzögerter Antwort und abgelehntem Löschen',()=>{
@@ -163,7 +163,7 @@ test('Idempotenter Versand im Einzelchat: feste Kennung, ehrliche Zustände, nie
   assert.doesNotMatch(modell, /nachrichten\.removeAll \{ \$0\.id == lokal \}/);
   assert.match(methode('laden'), /neu \+ offeneBlasen\(\)/);
   // Entwurf, Anhänge und Chat: Zuordnung über Ziel und Token, Sperre räumt den Speicher
-  assert.match(modell, /v\.chat == "neu" \? \(id == "neu" && v\.neuToken == neuToken\) : v\.chat == id/);
+  assert.match(modell, /!gesperrt && v\.chat == id && \(!ChatOrt\(v\.chat\)\.istNeu \|\| v\.neuToken == neuToken\)/);
   assert.match(methode('anwenden'), /guard !gesperrt else \{ return false \}/);
   assert.match(methode('beginnen'), /guard !offeneSendung/);
   // Nichts Dauerhaftes: keine Ablage von Nachrichtentext
@@ -173,20 +173,21 @@ test('Idempotenter Versand im Einzelchat: feste Kennung, ehrliche Zustände, nie
   const abschicken = swift.slice(swift.indexOf('private func abschicken'), swift.indexOf('// Angehängt, aber noch nicht gesendet'));
   assert.match(abschicken, /guard let kennung = m\.beginnen\([\s\S]*eingabe = ""[\s\S]*anhangEntwuerfe = \[\][\s\S]*m\.ausfuehren\(kennung\)/);
   assert.doesNotMatch(abschicken, /if !\(await m\.senden/);
-  assert.match(swift, /onChange\(of: m\.rueckgabe\)[\s\S]*eingabe = \[r\.text, eingabe\]/);
+  assert.match(swift, /private func rueckgabeNehmen\([^\n]*\s+guard let r else \{ return \}\s+eingabe = \[r\.text, eingabe\][\s\S]{0,600}?m\.rueckgabe = nil\s+\}/);
   // Der Empfänger sitzt am Rahmen, nicht im Verlauf: Der verschwindet im neuen Chat mit der letzten Blase.
   assert.equal(swift.match(/onChange\(of: m\.rueckgabe\)/g).length, 1);
-  assert.match(swift, /\.onChange\(of: m\.rueckgabe\) \{ r in[\s\S]{0,700}?m\.rueckgabe = nil\s+\}\s+\.onChange\(of: vollbild\?\.id\)[\s\S]{0,200}?\.interactiveDismissDisabled/);
+  assert.match(swift, /\.onChange\(of: m\.rueckgabe\) \{ rueckgabeNehmen\(\$0\) \}\s+\.onChange\(of: vollbild\?\.id\)[\s\S]{0,200}?\.interactiveDismissDisabled/);
   assert.match(lib, /art == "abgelehnt" \{ return SendeErgebnis\(zustand: \.unklar, meldung: meldung, zurueck: true\)/);
 });
 
 test('Eine unbestätigte Nachricht geht beim Schließen oder Seitenwechsel nicht ohne Rückfrage verloren', () => {
   assert.match(swift, /interactiveDismissDisabled\(m\.loescht \|\| m\.ungeklaert \|\|/);
-  assert.match(swift, /if entwurfAktiv \|\| m\.ungeklaert \{ verlassen = true \} else \{ umgebung\.schliessen\(\) \}/);
-  assert.match(swift, /else if !entwurfAktiv && !m\.ungeklaert \{ reiterOeffnen\(reiter\) \}\s*else \{ wechselZiel = reiter \}/);
+  assert.match(swift, /if m\.rueckweg\.isEmpty \? entwurfAktiv \|\| m\.ungeklaert : entwurfAktiv \{ verlassen = true; return \}/);
+  assert.match(swift, /private func weggehen\(\) \{\s+if m\.rueckweg\.isEmpty \{ umgebung\.schliessen\(\); return \}/);
+  assert.equal(swift.match(/umgebung\.schliessen\(\)/g).length, 1, 'nur weggehen schließt den Chat');
   assert.match(swift, /func seiteOeffnen[^\n]+\s+guard !m\.ungeklaert else \{[^\n]+return \}\s+umgebung\.gehe\(z\)/);
-  assert.equal(swift.match(/umgebung\.gehe\(/g).length, 2, 'nur seiteOeffnen und der geprüfte Reiterwechsel');
-  assert.equal(swift.match(/confirmationDialog\(verlustFrage/g).length, 2);
+  assert.equal(swift.match(/umgebung\.gehe\(/g).length, 1, 'nur seiteOeffnen');
+  assert.equal(swift.match(/confirmationDialog\(verlustFrage/g).length, 1);
   assert.match(swift, /var ungeklaert: Bool \{ vorgaenge\.contains \{ \$0\.zustand != \.gesendet \} \}/);
 });
 
@@ -392,8 +393,8 @@ const neueZeile = () => swift.slice(swift.indexOf('private func aktionsZeileNeu'
 
 test('Neue Aktionszeile: Vorlesen sichtbar in Akzentfarbe, Stoppen und VoiceOver-Zustand', () => {
   const z = neueZeile();
-  assert.match(swift, /if umgebung\.neu \{ aktionsZeileNeu\(n, letzte: letzte\) \} else \{ aktionsZeile\(n, letzte: letzte\) \}/);
-  assert.match(z, /Label\(liest \? "Stoppen" : "Vorlesen"[\s\S]*foregroundColor\(akzent\)/);
+  assert.match(swift, /if !umgebung\.neu \{ aktionsZeile\(n, letzte: letzte\) \}\s+else if [^\n]*\{\s+aktionsZeileNeu\(n, letzte: letzte\)\.antwortEinzug\(stil\)/);
+  assert.match(z, /systemName: liest \? "speaker\.wave\.2\.fill" : "speaker\.wave\.2"\)[^\n]*foregroundColor\(liest \? akzent : stil\.leise\)/);
   assert.match(z, /if liest \{ vorleser\.stopp\(\) \} else \{ vorleser\.lesen\(n\.text, id: n\.id\) \}/, 'Original-Text, Stopp');
   assert.match(z, /accessibilityLabel\(liest \? "Vorlesen stoppen" : "Vorlesen"\)[\s\S]*accessibilityValue\(liest \? "läuft" : ""\)/);
   assert.equal(z.match(/vorleser\.lesen\(/g).length, 1, 'keine Doppelauslösung');
@@ -402,9 +403,9 @@ test('Neue Aktionszeile: Vorlesen sichtbar in Akzentfarbe, Stoppen und VoiceOver
 test('Neue Aktionszeile: alle Aktionen erhalten, Bewertung mit Auswahlzustand, Nochmal nur bei letzter Antwort', () => {
   const z = neueZeile();
   const menu = z.slice(z.indexOf('let mehr = Menu'), z.indexOf('.accessibilityLabel("Mehr")'));
-  for (const s of ['Teilen', 'Nochmal', 'Gut', 'Nicht gut', 'Text auswählen', 'Darauf antworten']) assert.ok(menu.includes('Label("' + s + '"'), s);
+  for (const s of ['Teilen', 'Nochmal', 'Gut', 'Nicht gut', 'Text auswählen', 'Antworten', 'Schritte']) assert.ok(menu.includes('Label("' + s + '"'), s);
   assert.match(menu, /umgebung\.teilenText\(ChatParser\.klartext\(n\.text\)\)/);
-  assert.match(menu, /if letzte && !m\.laeuft && !n\.geteilt \{ Button \{ antwortWiederholen\(chat, stand: stand, antwort: n\) \}/);
+  assert.match(menu, /if m\.nachrichten\.last == n && !m\.laeuft && !n\.geteilt && !m\.imProjekt \{ Button \{ antwortWiederholen\(chat, stand: stand, antwort: n\) \}/);
   assert.match(menu, /bewerten\(chat, stand, n, 1\)[\s\S]*accessibilityValue\(b == 1 \? "ausgewählt"[\s\S]*bewerten\(chat, stand, n, -1\)[\s\S]*accessibilityValue\(b == -1 \? "ausgewählt"/);
   assert.match(z, /UIPasteboard\.general\.string = ChatParser\.kopiertext\(n\.text\)/);
   assert.match(z, /accessibilityLabel\("Kopieren"\)/);
@@ -414,10 +415,10 @@ test('Neue Aktionszeile: alle Aktionen erhalten, Bewertung mit Auswahlzustand, N
 test('Nochmal bindet beide Aktionszeilen vor dem Tippen an den angezeigten Verlauf', () => {
   const alt=swift.slice(swift.indexOf('private func aktionsZeile('),swift.indexOf('private func menueFrei('));
   for (const zeile of [alt,neueZeile()]) {
-    assert.match(zeile,/let chat = m\.id\s+let stand = m\.antwortStand[\s\S]*if letzte && !m\.laeuft && !n\.geteilt \{[^\n]*antwortWiederholen\(chat, stand: stand, antwort: n\)/);
+    assert.match(zeile,/let chat = m\.id\s+let stand = m\.antwortStand[\s\S]*if (?:letzte|m\.nachrichten\.last == n) && !m\.laeuft && !n\.geteilt (?:&& !m\.imProjekt )?\{[^\n]*antwortWiederholen\(chat, stand: stand, antwort: n\)/);
   }
   const aktion=swift.split('private func antwortWiederholen(')[1].split('\n    }')[0];
-  assert.match(aktion,/Task \{[\s\S]*guard !wechselt, wechselZiel == nil, !verlassen, !seitenleiste else \{ return \}\s+await m\.nochmal\(chat: chat, stand: stand, antwort: antwort\)/);
+  assert.match(aktion,/Task \{[\s\S]*guard !verlassen, !seitenleiste else \{ return \}\s+await m\.nochmal\(chat: chat, stand: stand, antwort: antwort\)/);
   assert.equal(swift.match(/m\.nochmal\(/g)?.length,1);
 });
 
@@ -433,12 +434,12 @@ test('Nochmal prüft nach dem Task-Wechsel die Auswahl, auch bei A → B → A u
   assert.doesNotMatch(aktion,/HubaiAPI|UserDefaults|\.prefix\(|\.trimmingCharacters/);
 });
 
-test('Neue Aktionszeile: ohne seitliches Scrollen, 44er Flächen, Umbruch statt Abschneiden; alte Zeile unverändert', () => {
+test('Neue Aktionszeile: ohne seitliches Scrollen, 44er Flächen, nur Symbole; alte Zeile unverändert', () => {
   const z = neueZeile();
   assert.doesNotMatch(z, /ScrollView|lineLimit|fixedSize|GeometryReader|onChange|PreferenceKey/);
-  assert.match(z, /ViewThatFits\(in: \.horizontal\)[\s\S]*VStack\(alignment: \.leading/);
+  assert.match(z, /return HStack\(spacing: 0\) \{ kopieren; vorlesen; mehr \}/);
   assert.equal(z.match(/minHeight: 44/g).length, 3, 'Kopieren, Vorlesen, Mehr');
-  assert.equal(z.match(/minWidth: 44/g).length, 2);
+  assert.equal(z.match(/minWidth: 44/g).length, 3);
   assert.doesNotMatch(z, /zeigeModell/, 'kein Anbietername im neuen Aussehen');
   const alt = swift.slice(swift.indexOf('private func aktionsZeile('), swift.indexOf('private func bewerten'));
   assert.match(alt, /ScrollView\(\.horizontal/, 'horizontaler Rückfall bleibt nur im alten Aussehen');

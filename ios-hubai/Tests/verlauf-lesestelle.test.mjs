@@ -171,7 +171,7 @@ test('Fragenleiste navigiert nur zu aktuellen Karten, ohne eine Antwort auszulö
   const inhalt = readFileSync(new URL('../Hubai/ChatInhalt.swift', import.meta.url), 'utf8');
   const pin = swift.slice(swift.indexOf('private var letzteFrage'), swift.indexOf('// MARK: Verlauf'));
   assert.match(pin, /umgebung\.neu, m\.geladen, !m\.sendet, !m\.laeuft, m\.fehler == nil/);
-  assert.match(pin, /m\.nachrichten\.last, n\.wer == "claude", !n\.gestoppt/);
+  assert.match(pin, /m\.zuletzt, n\.wer == "claude", !n\.gestoppt/);
   assert.match(pin, /fokusFolge &\+= 1\s*sprungFolge &\+= 1[^]*scrollTo\(n\.id[^]*DispatchQueue\.main\.async \{[^]*sprungFolge == stand, m\.id == chat, letzteFrage == n,[^]*sammler\.antworten\[nr\] == nil[^]*scrollTo\(FrageZiel\(nachricht: n\.id, nr: nr\)/);
   assert.doesNotMatch(pin, /senden\(|waehlen\(|antworten\[nr\] = [^=]/);
   assert.match(inhalt, /sprungZiele && !live && a == "frage"[^]*\.id\(FrageZiel\(nachricht: nachrichtID, nr: n\)\)/);
@@ -220,5 +220,6 @@ test('Pfeil: 44×44 pt Tippfläche, VoiceOver-Name, Symbol unverändert; alte An
   assert.match(verlauf, /\.modifier\(PfeilBeschriftung\(neu: umgebung\.neu\)\)/);
   assert.match(swift, /if neu \{ content\.accessibilityLabel\("Zur neuesten Nachricht"\) \} else \{ content \}/);
   assert.match(verlauf, /leser\.scrollTo\("ende", anchor: \.bottom\) \} \} label:/, 'Antippen springt zum Ende');
-  assert.doesNotMatch(verlauf, /Timer|Task \{/, 'keine neuen Timer');
+  assert.equal(verlauf.match(/Timer|Task \{/g)?.length, 1, 'keine neuen Timer');
+  assert.match(verlauf, /Task \{\s+guard let oben = await m\.aeltereLaden\(\) else \{ return \}/, 'nur das Nachladen älterer Nachrichten');
 });

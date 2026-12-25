@@ -12,7 +12,7 @@ const live = lesen('Hubai/Live.swift');
 test('Mitteilung antippen bei offenem Chat: derselbe lädt neu, ein anderer macht Platz, nichts geht verloren', () => {
   const f = teil(app, 'private func chatMachtPlatz(', '\n    // Hülle 6');
   assert.match(f, /t\.id == link\.id, abs\(t\.um\.timeIntervalSinceNow\) < 120 else \{ return false \}/, 'nur für einen frischen Wunsch');
-  assert.match(f, /if link\.ziel == "chat:" \+ m\.id \{\s+Push\.links\.removeAll \{ \$0\.id == link\.id \}\s+Task \{ await m\.laden\(\) \}/);
+  assert.match(f, /if link\.ziel == \(m\.imProjekt \? m\.id : "chat:" \+ m\.id\) \{\s+Push\.links\.removeAll \{ \$0\.id == link\.id \}\s+Task \{ await m\.laden\(\) \}/);
   for (const s of ['chat.presentedViewController == nil', '!m.entwurfOffen', '!m.ungeklaert', '!m.sendet', '!m.loescht', '!chat.mikro.hoert', '!chat.mikro.abgegeben', '!chat.isModalInPresentation'])
     assert.ok(f.split('else {')[1].includes(s) || f.includes(s), s);
   assert.ok(f.indexOf('melden("Schließ diesen Chat') < f.indexOf('chat.dismiss(animated: true)'));
@@ -24,7 +24,7 @@ test('Mitteilung antippen bei offenem Chat: derselbe lädt neu, ein anderer mach
 
 test('Nach dem Senden zählt sofort der kurze Takt', () => {
   const f = teil(nativ, '    func start() {\n        guard !gesperrt, abfrage == nil', '    // Eine Fotoauswahl');
-  assert.match(f, /await s\.laden\(\)\s+await s\.neuenChatFinden\(\)/);
+  assert.match(f, /await s\.laden\(takt: true\)\s+await s\.neuenChatFinden\(\)/);
   assert.match(f, /while !Task\.isCancelled, s\.siehtNach > 0 \|\| \(0\.\.<s\.takt\)\.contains\(Date\(\)\.timeIntervalSince\(seit\)\)/);
   assert.match(f, /laeuft \? 0\.7 : freigaben\.contains\(where: \\\.offen\) \? 1\.2 : 6/);
 });
@@ -129,7 +129,7 @@ test('Eine angefangene eigene Antwort überlebt das Schließen des Chats', () =>
 test('Stopp und Löschen: Eine verlorene Antwort führt zu keiner falschen Meldung', () => {
   const s = teil(nativ, 'func stoppen() async {', '\n    }\n');
   assert.ok(s.indexOf('await laden()') < s.indexOf('melden("Stopp ist nicht bestätigt'));
-  assert.match(s, /if offen, gen == generation, laeuft \{ melden/);
+  assert.match(s, /await laden\(\)[\s\S]*guard gen == generation else \{ return \}\s+if offen, laeuft \{ melden/);
   const l = teil(nativ, 'func chatAendern(', '\n    }\n');
   assert.match(l, /where e\.domain == SendeFehler\.domain && e\.code == 404 \{[\s\S]*schonWeg = true/);
 });

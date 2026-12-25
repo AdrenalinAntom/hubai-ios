@@ -10,15 +10,16 @@ const liveQuelle = lesen('Live');
 const skript = lesen('Uebergabe').split('#"""')[1].split('"""#')[0];
 
 test('Live aus der Leiste nutzt die geschützte Übergabe und lässt Entwürfe stehen', () => {
-  let starts = 0, gesperrt = true, treffer = '#hbSeg', text = '';
+  let gesperrt = true, treffer = '', text = '';
+  const ziele = [];
   const window = {
-    hubaiFab: () => { starts++; },
+    hubaiLeiste: ziel => { ziele.push(JSON.parse(ziel)); },
     hubaiNativ() {}, addEventListener() {},
     webkit: { messageHandlers: { hubai: { postMessage() {} } } }
   };
   const document = {
     body: { classList: { contains: () => gesperrt } }, visibilityState: 'visible',
-    querySelector: s => s.split(',').some(t => t.trim().endsWith(treffer)),
+    querySelector: s => !!treffer && s.split(',').some(t => t.trim() === treffer),
     querySelectorAll: () => [{value: text}], addEventListener() {}
   };
   vm.runInNewContext(skript, {
@@ -29,29 +30,39 @@ test('Live aus der Leiste nutzt die geschützte Übergabe und lässt Entwürfe s
   assert.equal(live(),false);
   gesperrt = false;
   assert.equal(window.hubaiUebergabe('chat'),true);
-  assert.equal(starts,0);
-  assert.equal(live(),true);
-  assert.equal(starts,1);
   text = 'Offener Entwurf';
-  assert.equal(live(),true);
-  text = '';
+  assert.equal(live(),true, 'liegt über der Seite, der Entwurf bleibt darunter stehen');
   treffer = '.nimmtauf';
-  assert.equal(live(),false);
-  treffer = 'andere Seite';
-  assert.equal(live(),true);
-  assert.equal(starts,1);
-  treffer = '#pjRolle';
-  assert.equal(live(),true);
-  assert.equal(starts,2);
+  assert.equal(live(),false, 'nie neben einer laufenden Aufnahme');
+  // Danach steht die Mitschrift als Chat da, aber nur, wenn auf der Seite nichts Angefangenes liegt.
+  const fertig = id => window.hubaiUebergabe('chat','fertig:' + id);
+  for (const [t, sperre] of [['Entwurf',''], ['','dialog[open]'], ['','.blatt2'], ['','.nimmtauf'], ['','#cs[data-busy]']]) {
+    text = t; treffer = sperre;
+    assert.equal(fertig('A'),true);
+  }
+  assert.deepEqual(ziele,[]);
+  text = ''; treffer = '';
+  fertig('');
+  assert.deepEqual(ziele,[]);
+  fertig('A');
+  assert.deepEqual(ziele,[{b:'hubai',id:'A'}]);
   assert.match(lesen('HubaiApp'),/func kugelGespräch\(\)[\s\S]*?uebergabe\("chat", "live"\)/);
 });
 
-test('Nur echte aktive Audiodaten lassen die echte Taste pulsieren', () => {
-  assert.match(swift,/modalPresentationStyle = \.overFullScreen/);
-  assert.match(swift,/fab\.layer\.removeAnimation\(forKey: name\)[\s\S]*?guard aktiv, neu, !still else \{ return \}[\s\S]*?fab\.layer\.add\(puls/);
-  assert.match(extras,/phase == \.active && !wenigerBewegung && mitLive &&\s+live.bereit && live.mikroLiefert && !live.stumm && live.meldung == nil/);
-  assert.match(extras,/\.onDisappear \{ puls\?\(false\); live\.ende\(\)/);
-  assert.match(extras,/if ausKugel && mitLive && live.meldung == nil \{ gespraechskarte \}\s+else \{ vollbild \}/);
+test('Unten gedrückt halten öffnet dasselbe Gespräch wie oben, es wächst aus der Kugel', () => {
+  const blatt = swift.slice(swift.indexOf('final class KugelGespräch:'), swift.indexOf('private final class KugelUebergang:'));
+  const uebergang = swift.slice(swift.indexOf('private final class KugelUebergang:'), swift.indexOf('// MARK: - Chatblasen im neuen Aussehen'));
+  assert.match(blatt, /modalPresentationStyle = \.overFullScreen/);
+  assert.match(blatt, /super\.init\(rootView: SprachModus\(m: chat, stil: stil, schliessen: \{ schliessen\(chat\.istNeu \? nil : chat\.id\) \}\)\)/);
+  assert.match(swift, /SprachModus\(m: m, stil: stil, schliessen: \{ sprachmodus = false \}\)/, 'oben dieselbe Ansicht mit denselben Angaben');
+  assert.doesNotMatch(extras, /ausKugel|gespraechskarte|kompakt: Bool/, 'keine zweite Fassung');
+  assert.match(uebergang, /leiste\?\.kugelOrt\(in: buehne\)/);
+  assert.equal(uebergang.match(/kontext\.completeTransition\(!kontext\.transitionWasCancelled\)/g).length, 2, 'endet auf jedem Weg');
+  assert.match(uebergang, /setCompletionBlock \{\s+bild\.layer\.mask = nil/);
+  const app = lesen('HubaiApp'), start = app.slice(app.indexOf('private func kugelGespräch()'));
+  assert.match(start, /let bewegt = !UIAccessibility\.isReduceMotionEnabled && !stil\.wenigBewegung/);
+  assert.match(start, /self\.present\(vc, animated: bewegt\)/);
+  assert.match(start, /live\.dismiss\(animated: bewegt\) \{[\s\S]{0,300}?if let chat \{ self\.uebergabe\("chat", "fertig:" \+ chat\) \}/);
 });
 
 const sprache = extras.split('final class SprachSteuerung:')[1].split('\n}')[0];
@@ -119,8 +130,8 @@ test('Zeitversetzte Transkripte im selben Abschnitt ersetzen sich nicht gegensei
   }
 });
 
-test('Karte und Vollbild bieten einen festen Lesestand und manuelles Aktualisieren im Gespräch', () => {
-  assert.equal(extras.match(/LiveMitschrift\(live: live/g)?.length, 2);
+test('Das Gespräch bietet einen festen Lesestand und manuelles Aktualisieren im Gespräch', () => {
+  assert.equal(extras.match(/LiveMitschrift\(live: live/g)?.length, 1);
   const ansicht = extras.split('struct LiveMitschrift: View {')[1]?.split('\n}')[0] ?? '';
   assert.match(ansicht, /frage: live\.frage\.original, antwort: live\.antwort\.original/);
   assert.match(ansicht, /stand\.nummer != live\.textStand/);
@@ -143,7 +154,6 @@ test('Kugeltipp unterbricht ausschließlich den Ton der noch offenen Antwort', (
   for (const art of ['du', 'hubai', 'auftrag', 'auftrag_fertig']) {
     assert.doesNotMatch(liveQuelle.split('case "' + art + '":')[1].split('case "')[0], /antwortTon/);
   }
-  assert.match(extras, /Button \{ live\.kugelTippen\(\) \}/);
   assert.match(extras, /if mitLive \{ live\.kugelTippen\(\) \}/);
 });
 

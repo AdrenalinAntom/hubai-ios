@@ -14,7 +14,9 @@ test('Bildwechsel trennt Ladezustände und VoiceOver behält Fehler und Vollbild
   assert.match(bild, /ChatBildInhalt\([^\n]+\)\s*\.id\(pfad\)/);
   assert.match(bild, /struct ChatBildInhalt: View \{[^]*@State private var bild: UIImage\?[^]*@State private var fehler/);
   assert.match(bild, /\.accessibilityValue\(Text\(.*Bild konnte nicht geladen werden/);
-  assert.match(bild, /\.task \{\s*guard bild == nil else \{ return \}\s*fehler = false\s*if let b = await BildLader\.shared\.geduldig\(u, hakt: \{ gibtAuf in fehler = gibtAuf \}\)/);
+  assert.match(bild, /\.task \{\s*guard bild == nil else \{ return \}\s*fehler = false; hakt = false\s*if let b = await BildLader\.shared\.geduldig\(u, hakt: \{ gibtAuf in fehler = gibtAuf; hakt = true \}\)/);
+  assert.match(bild, /fehler \? "Bild konnte nicht geladen werden" : hakt \? "Schwache Verbindung, lädt noch" : "Wird geladen"/);
+  assert.match(swift, /if netzfehler == nil, let d, let b = UIImage\(data: d\)/, 'kein halbes Bild nach einem Abriss');
   for (const feld of [neu, bilder.split('private func einzeln')[1].split('.contextMenu')[0]]) {
     assert.doesNotMatch(feld, /\.accessibilityElement\(children: \.ignore\)/);
     assert.match(feld, /\.accessibilityAction \{ aktionen\.vollbild\(pfade, i\) \}/);

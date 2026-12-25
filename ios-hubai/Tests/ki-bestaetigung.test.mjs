@@ -10,7 +10,7 @@ const teil=(von,bis)=>{
 };
 const wahl=teil('func kiSetzen(', 'func chatAendern(');
 const senden=teil('func beginnen(_ text: String','func ausfuehren(');
-const laden=teil('func laden() async','func beginnen(_ text: String');
+const laden=teil('func laden(takt: Bool = false) async','func beginnen(_ text: String');
 test('Bestehender Chat zeigt die KI erst nach passender Bestätigung',()=>{
   const bestehend=wahl.slice(wahl.indexOf('let gen = generation'));
   assert.doesNotMatch(wahl,/try\? await HubaiAPI.post/);
@@ -24,14 +24,14 @@ test('Keine konkurrierende Wahl oder veraltete Abfrage und keine Übernahme in e
   assert.match(s,/if !geladen \{ return fehler \?\? "Bitte warten, bis der Chat geladen ist\."/);
   assert.match(wahl,/kiWechselt = true[\s\S]*abruf \+= 1\s*defer \{\s*if gen == generation \{\s*abruf \+= 1\s*kiWechselt = false/);
   assert.match(laden,/if !kiWechselt, let k = j\["ki"\]/);
-  assert.match(teil('func wechseln(_ neu:', 'func laden() async'),/generation \+= 1[\s\S]*kiWechselt = false\s*kiUnklar = false/);
+  assert.match(teil('func wechseln(_ neu:', 'func laden(takt: Bool = false) async'),/generation \+= 1[\s\S]*kiWechselt = false\s*kiUnklar = false/);
 });
 test('Sperre beendet die Wahl und entwertet Abfragen, ein neuer Chat ist sendebereit',()=>{
-  const modell=teil('final class ChatModell:', 'func laden() async');
+  const modell=teil('final class ChatModell:', 'func laden(takt: Bool = false) async');
   assert.match(modell,/func sperren\(\)[\s\S]*gesperrt = true\s*generation \+= 1[\s\S]*stopp\(\)\s*kiWechselt = false\s*kiUnklar = false/);
   assert.match(modell,/func stopp\(\)[\s\S]*abruf \+= 1/);
-  assert.match(modell,/init\(id:[^\n]*if id == "neu" \{ geladen = true/);
-  assert.match(modell,/func wechseln\(_ neu:[\s\S]*geladen = neu == "neu"/);
+  assert.match(modell,/init\(id:[^\n]*if istNeu \{ geladen = true/);
+  assert.match(modell,/func wechseln\(_ neu:[\s\S]*geladen = ziel\.istNeu/);
 });
 test('Unklare oder laufende Wahl blockiert Versand, Wiederholen und Entwurfsfreigabe',()=>{
   assert.match(s,/var kiSperrhinweis: String\? \{\s*if kiWechselt[\s\S]*if kiUnklar/);

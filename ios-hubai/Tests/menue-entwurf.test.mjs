@@ -8,7 +8,7 @@ const swift = readFileSync(new URL('../Hubai/Nativ.swift', import.meta.url), 'ut
 const funktion = name => swift.split('private func ' + name + '(')[1]?.split('\n    }')[0].replace(/\s+/g, ' ') ?? '';
 const du = funktion('duBlase'), mehr = funktion('aktionsZeileNeu'), wert = funktion('bewerten');
 const frei = funktion('menueFrei');
-const regeln = [...frei.matchAll(/guard (.*?) else \{ m\.melden\("[^"]+"\) return false \}/g)]
+const regeln = [...frei.matchAll(/guard (.*?) else \{ m\.melden\([^)]+\) return false \}/g)]
   .flatMap(m => m[1].split(', '));
 
 test('Beide Ansichten lesen und schreiben chatbezogen, alte unzuordenbare Daumen bleiben unberührt', () => {
@@ -28,7 +28,7 @@ test('Beide Ansichten lesen und schreiben chatbezogen, alte unzuordenbare Daumen
 });
 
 test('Beim Tippen vor dem Speichern Herkunft und Stand prüfen, auch bei A → B → A', () => {
-  assert.match(wert,/guard !m.gesperrt, m.geladen, !m.istNeu, .*chat == m.id, stand == m.antwortStand, m.nachrichten.contains\(n\), !wechselt, wechselZiel == nil, !verlassen, !seitenleiste else \{ .*return \} guard let neu = bewertungen.umschalten\(chat, n.id, w\)/);
+  assert.match(wert,/guard !m.gesperrt, m.geladen, !m.istNeu, .*chat == m.id, stand == m.antwortStand, m.nachrichten.contains\(n\), !verlassen, !seitenleiste else \{ .*return \} guard let neu = bewertungen.umschalten\(chat, n.id, w\)/);
   assert.doesNotMatch(wert,/Task|await|asyncAfter|\.senden\(/);
   const alt={'1-1':1}, speicher={alt};
   const key=(chat,id)=>createHash('sha256').update(chat).digest('base64')+'.'+id;
@@ -72,7 +72,7 @@ test('Auch das bisherige Aussehen schützt den Entwurf beim Bearbeiten, Antworte
 
 test('Herkunft vor dem Menü, Prüfung im Knopf vor Text und Fokus', () => {
   assert.match(du, /let chat = m.id .*\.contextMenu \{ .*Button \{ guard menueFrei\(chat, n\) else \{ return \} eingabe = text; fokus = true \} label: \{ Label\("Bearbeiten"/);
-  assert.match(mehr, /let chat = m.id .*let mehr = Menu .*Button \{ guard menueFrei\(chat, n\) else \{ return \} eingabe = "Zu deiner Antwort: "; fokus = true \} label: \{ Label\("Darauf antworten"/);
+  assert.match(mehr, /let chat = m.id .*let mehr = Menu .*Button \{ guard menueFrei\(chat, n\) else \{ return \} eingabe = "Zu deiner Antwort: "; fokus = true \} label: \{ Label\("Antworten"/);
   assert.match(mehr, /Button \{ bewerten\(chat, stand, n, 1\) \} label: \{ Label\("Gut"/);
   assert.match(mehr, /Button \{ bewerten\(chat, stand, n, -1\) \} label: \{ Label\("Nicht gut"/);
   assert.match(wert, /if neu == -1 && menueFrei\(chat, n\) \{ eingabe = "Das war nicht gut, weil "; fokus = true \}/);
@@ -83,13 +83,13 @@ test('Herkunft vor dem Menü, Prüfung im Knopf vor Text und Fokus', () => {
 });
 
 // Die tatsächlich im Swift-Guard gefundenen Bedingungen auf den Tippzustand anwenden.
-const sperren = ['wechselt','verlassen','seitenleiste','fokus','ausSprache','druck.aktiv',
-  'mikroBeruehrt','sprachmodus','m.laedtHoch','fotosAuf','dateienAuf','kameraAuf','vorschlagSendet','m.laeuft'];
+const sperren = ['verlassen','seitenleiste','fokus','ausSprache','druck.aktiv',
+  'mikroBeruehrt','sprachmodus','m.laedtHoch','fotosAuf','dateienAuf','kameraAuf','vorschlagSendet','m.belegt'];
 function oeffnen(s, aktion) {
   const chat = s.id;
   return () => {
     if (typeof aktion === 'number') {
-      if (s.id!==chat || !chat.trim() || chat==='neu' || s.wechselt || s.ziel || s.verlassen || s.seitenleiste || s.laedt || s.entfernt || s.gesperrt) {
+      if (s.id!==chat || !chat.trim() || chat==='neu' || s.verlassen || s.seitenleiste || s.laedt || s.entfernt || s.gesperrt) {
         s.hinweis=true; return;
       }
       s.wert = s.wert === aktion ? 0 : aktion;
@@ -98,7 +98,7 @@ function oeffnen(s, aktion) {
     const erlaubt = {
       '!chat.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty': !!chat.trim(),
       'chat == m.id': chat === s.id, '!m.istNeu': s.id !== 'neu', 'm.geladen': !s.laedt,
-      'm.nachrichten.contains(nachricht)': !s.entfernt, 'wechselZiel == nil': !s.ziel,
+      'm.nachrichten.contains(nachricht)': !s.entfernt,
       'entwurfFehler == nil': !s.fehler, 'auswahl.isEmpty': !s.auswahl, 'm.entwurf.isEmpty': !s.live,
       '!entwurfAktiv': !(s.text || s.datei || s.foto || s.upload || s.hoert || s.prueft),
       '!m.offeneSendung': !s.offen, '!m.sendet': !s.sendet,
@@ -114,7 +114,7 @@ const leer = () => ({ id: 'A', text: '', fokus: false, wert: 0 });
 const aktionen = ['Original', 'Zu deiner Antwort: ', -1];
 test('Auch nach Öffnen bleiben Text, Anlagen, Fehler und Fokus erhalten', () => {
   const faelle = [' ', '\n', 'Entwurf', 'a\nb'].flatMap(text => [{text}, {text, datei:true}]);
-  for (const k of [...sperren,'ziel','laedt','entfernt','auswahl','live','datei','foto','upload','hoert','prueft','offen','sendet'])
+  for (const k of [...sperren,'laedt','entfernt','auswahl','live','datei','foto','upload','hoert','prueft','offen','sendet'])
     faelle.push({[k]:true});
   faelle.push({id:'B'}, {fehler:'Fehler'}, {fokus:true, text:'x', fehler:'Fehler'});
   for (const aktion of aktionen) for (const neu of faelle) {
@@ -122,7 +122,7 @@ test('Auch nach Öffnen bleiben Text, Anlagen, Fehler und Fokus erhalten', () =>
     Object.assign(s, neu);
     const vorher = {...s};
     tippen();
-    const aktuell=!(neu.id || neu.wechselt || neu.ziel || neu.verlassen || neu.seitenleiste || neu.laedt || neu.entfernt);
+    const aktuell=!(neu.id || neu.verlassen || neu.seitenleiste || neu.laedt || neu.entfernt);
     assert.deepEqual(s, {...vorher, hinweis:true, wert:aktion === -1 && aktuell ? -1 : 0});
   }
 });

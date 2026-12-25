@@ -9,7 +9,7 @@ const server = readFileSync(new URL('../../homeserver/hausmeister/server.mjs', i
 const teil = (t, von, bis) => { const i = t.indexOf(von); assert.ok(i >= 0, von); return t.slice(i, t.indexOf(bis, i)); };
 
 test('Chat fragt mit „live“, hubai nimmt die Zeile dann aus dem Text', () => {
-  assert.match(nativ, /HubaiAPI\.post\("chat", neuesAussehen \? \["id": id, "live": 1\] : \["id": id\]\)/);
+  assert.match(nativ, /var frage: \[String: Any\] = neuesAussehen \? \["id": id, "live": 1\] : \["id": id\][\s\S]*HubaiAPI\.post\("chat", frage\)/);
   assert.match(server, /liveFuerApp\(chat, a\.live === 1\)/);
   for (const feld of ['live', 'schirm', 'laufId']) assert.ok(nativ.includes(`n["${feld}"]`), feld);
   // Beim Chatwechsel bleibt nichts vom vorigen Lauf stehen
@@ -77,7 +77,7 @@ test('Live-Gespräch: Hubai darf nur bedienen, was hier wirklich zu sehen ist', 
   assert.match(g, /\.onChange\(of: zuSehen\) \{ da in sieht\(da\) \}\s+\.task \{[\s\S]*?if !Task\.isCancelled \{ sieht\(zuSehen\) \}/);
   // Nach dem Gespräch gehört das Bild wieder dem Chat, auch wenn eine Karte hängen bleibt
   assert.match(extras, /live\.ende\(\); s\.ende\(\); LiveGeraet\.gespraechVorbei\(\)/);
-  // Beide Ansichten des Gesprächs, jede neue Karte zählt neu
-  assert.equal(extras.match(/schirmKarte\(schirm, hoehe:/g).length, 2);
+  // Oben wie unten gestartet ist es dieselbe Ansicht, jede neue Karte zählt neu
+  assert.equal(extras.match(/schirmKarte\(schirm, hoehe:/g).length, 1);
   assert.equal(extras.match(/\.id\(schirm\.nr\)/g).length, 2);
 });

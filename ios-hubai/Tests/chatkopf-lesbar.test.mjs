@@ -1,74 +1,80 @@
+// Quellprüfungen für den Kopf im neuen Aussehen (Antonius 25.12.): in jedem Chat gleich, egal wie er geöffnet wurde.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const swift = readFileSync(new URL('../Hubai/Nativ.swift', import.meta.url), 'utf8');
-const kopf = swift.slice(swift.indexOf('// MARK: Kopf (H2)'), swift.indexOf('// MARK: Neuer Chat (H2)'));
-const auswahl = kopf.slice(kopf.indexOf('private var kopfAuswahl:'), kopf.indexOf('private func rundKnopf'));
-const namen = [...kopf.split('private var kiName:')[0].matchAll(/\("[^"]+", "([^"]+)"/g)].map(m => m[1]);
+const kopf = swift.slice(swift.indexOf('// MARK: Kopf (Antonius 25.12.)'), swift.indexOf('// MARK: Neuer Chat'));
+const teil = (von, bis) => {
+  const a = kopf.indexOf(von), b = kopf.indexOf(bis, a + von.length);
+  assert.ok(a >= 0 && b > a, von);
+  return kopf.slice(a, b);
+};
+const neu = teil('private var kopfNeu:', '/// Aus einem Thread zurück');
+const auswahl = teil('private var kopfAuswahl:', '/// Höchstens sechs Einträge');
+const menue = teil('private var kopfMenue:', '@ViewBuilder private func chatMenue(');
+const chat = teil('private func chatMenue(', '@ViewBuilder private func threadMenue(');
+const thread = teil('private func threadMenue(', 'private func umbenennenKnopf(');
 
-test('Neuer Kopf zeigt die aktuelle Auswahl und spricht den vollen Namen', () => {
-  assert.deepEqual(namen, ['Automatisch', 'Claude', 'ChatGPT', 'Gemini']);
-  assert.match(kopf, /first \{ \$0\.0 == m\.ki \}/);
-  assert.match(kopf, /if umgebung\.neu \{\s*kopfAuswahl\s*\} else \{\s*HStack\(spacing: 7\)/);
-  assert.match(auswahl, /let name = kopfName/);
-  assert.match(kopf, /return m\.projekt\?\.name \?\? "Hubai"/);
-  assert.match(auswahl, /Text\(name\).*subheadline.*lineLimit\(2\)/);
-  assert.match(auswahl, /Text\(kiName\).*font\(\.caption\).*lineLimit\(nil\)/);
-  assert.match(auswahl, /accessibilityLabel.*\\\(name\).*KI auswählen.*\\\(kopfDetails\).*Chatmenü/);
-  assert.ok(auswahl.includes('.accessibilityValue(Text(kiName))'));
-  assert.doesNotMatch(auswahl, /minimumScaleFactor|dynamicTypeSize|truncationMode/);
-  assert.match(auswahl, /frame\(minHeight: 44\)\s*\.fixedSize\(horizontal: false, vertical: true\)/);
-  assert.equal(kopf.match(/frame\(width: 44, height: 44\)/g)?.length, 2);
+test('Einzelchat, Koordinator und Thread haben denselben Kopf: Pfeil, Titel, Stift', () => {
+  assert.match(kopf, /if umgebung\.neu \{ kopfNeu \} else \{ kopfAlt \}/);
+  assert.match(neu, /Button \{ zurueckTippen\(\) \} label: \{\s+Label\("Zurück", systemImage: "chevron\.left"\)[^]*Menu \{ kopfMenue \} label: \{ kopfAuswahl \}\s+\.frame\(maxWidth: \.infinity\)\s+rundKnopf\("square\.and\.pencil"/);
+  assert.equal(neu.match(/Button \{|rundKnopf\(|Menu \{/g).length, 3, 'nichts Weiteres im Kopf');
+  assert.doesNotMatch(neu, /koordinator|\.tid|seitenleiste/, 'kein Unterschied nach Herkunft');
+  // Der Stift legt daneben an: im Projekt einen Thread, sonst einen Chat
+  assert.match(neu, /m\.imProjekt \? "Neuer Thread" : "Neuer Chat"[^]*m\.wechseln\(m\.ort\.daneben\)/);
+  assert.match(neu, /\.disabled\(wechselGesperrt \|\| m\.team\?\.archiv == true\)/);
 });
 
-test('Chatname nur einmal im neuen Kopf, ursprüngliche Schreibweise und Projekt bleiben zugänglich', () => {
-  const inhalt = swift.slice(swift.indexOf('private var chatInhalt:'), swift.indexOf('// MARK: Kopf (H2)'));
-  assert.doesNotMatch(inhalt, /Text\(m\.titel\)|largeTitle/);
-  assert.match(kopf, /if !m\.istNeu && !m\.titel\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\.isEmpty \{ return m\.titel \}/);
-  assert.ok(kopf.includes('return "\\(kopfName)\\nProjekt: \\(projekt)"'));
-  assert.match(auswahl, /projekt != name[\s\S]*Text\(projekt\)[\s\S]*Text\(kiName\).*layoutPriority\(1\)/);
+test('Titel einzeilig, darunter höchstens eine kleine Zeile, bei großer Schrift zwei Zeilen für den Namen', () => {
+  assert.match(auswahl, /Text\(kopfName\)[^\n]*\.lineLimit\(schriftstufe\.isAccessibilitySize \? 2 : 1\)/);
+  assert.match(auswahl, /if let zeile = kopfZeile \{\s+Text\(zeile\)\.font\(\.caption\)[^\n]*\.lineLimit\(1\)/);
+  assert.match(auswahl, /\.frame\(maxWidth: \.infinity, minHeight: 44\)\s+\.contentShape\(Rectangle\(\)\)/);
+  assert.match(auswahl, /accessibilityLabel\(Text\(\[kopfName, kopfZeile\]\.compactMap \{ \$0 \}\.joined\(separator: ", "\)\)\)/);
   assert.match(auswahl, /accessibilityAddTraits\(\.isHeader\)/);
-  const details = kopf.slice(kopf.indexOf('if !m.istNeu {')).split(/Button\s*\{\s*guard menuePasst\(stand\)/)[0];
-  assert.match(details, /if umgebung\.neu \{\s*Button \{\s*guard chatID == m\.id, !m\.istNeu else \{ return \}\s*auswahlText = AuswahlTextEintrag\(text: kopfDetails\)/);
-  assert.doesNotMatch(details, /senden|wechseln|eingabe|fokus|umbenennen/);
-  assert.ok(kopf.includes('m.projekt?.name ?? (umgebung.neu || m.istNeu || m.titel.isEmpty ? "Hubai" : m.titel)'));
+  assert.doesNotMatch(auswahl, /minimumScaleFactor|kiName/, 'welche KI läuft, steht im Menü');
+  const zeile = teil('private var kopfZeile:', 'private var kopfAuswahl:');
+  assert.match(zeile, /m\.ort\.koordinator \{ return m\.team\?\.archiv == true \? "Projekt · Archiv" : "Projekt" \}/);
+  assert.match(zeile, /m\.projekt\?\.name, m\.team\.flatMap \{ \$0\.alle > 0 \? "\\\(\$0\.fertig\) von \\\(\$0\.alle\)"/);
+  assert.match(zeile, /return zeile\.isEmpty \? nil : zeile/, 'ohne Projekt steht dort nichts');
 });
 
-test('Zentriert, kompakt, eigene Zeile – jeweils dieselben Tasten', () => {
-  const layout = kopf.slice(kopf.indexOf('ViewThatFits(in: .horizontal)'), kopf.indexOf('HStack(spacing: 10)')).replace(/\s+/g, ' ');
-  const mitte = 'HStack(spacing: 8) { links menue.fixedSize(horizontal: true, vertical: false).frame(maxWidth: .infinity) neu';
-  const flexibel = 'HStack(spacing: 8) { links menue.frame(minWidth: kopfMinimum, idealWidth: kopfMinimum, maxWidth: .infinity) neu }';
-  assert.match(swift, /@ScaledMetric\(relativeTo: \.caption\) private var kopfMinimum: CGFloat = 135/);
-  assert.ok(layout.includes(mitte + '.frame(width: 96, alignment: .trailing) } ' + mitte + ' } ' + flexibel + ' VStack(spacing: 4) { HStack(spacing: 8) { links Spacer(minLength: 0) neu } menue }'));
-  assert.match(kopf, /let links = HStack\(spacing: 8\).*?"Zurück".*?chats\s*\}/s);
-  assert.match(kopf, /\.padding\(\.horizontal, 14\)/);
-  assert.match(auswahl, /HStack\(spacing: 4\).*?padding\(\.horizontal, 8\)/s);
+test('Menüs: höchstens sechs Einträge mit ein bis zwei Wörtern, Löschen zuletzt und rot', () => {
+  const eintraege = t => [...t.matchAll(/Label\((?:"([^"]+)"|\w+ \? "([^"]+)" : "([^"]+)")|projektSeite\("([^"]+)"|(umbenennenKnopf|kiMenue)\(/g)].map(m => m[1] ?? m[2] ?? m[4] ?? ({ umbenennenKnopf: 'Umbenennen', kiMenue: 'KI' })[m[5]]);
+  const koordinator = eintraege(menue.slice(menue.indexOf('koordinator {'), menue.indexOf('} else if m.ort.tid')));
+  assert.deepEqual(koordinator, ['Threads', 'Notizen', 'Dateien', 'KI', 'Einstellungen']);
+  const einzel = eintraege(menue.slice(menue.indexOf('} else {'), menue.indexOf('} header:'))).concat(eintraege(chat), 'Löschen');
+  assert.deepEqual(einzel, ['Alle Chats', 'KI', 'Umbenennen', 'Anheften', 'Teilen', 'Löschen']);
+  const faden = eintraege(thread);
+  assert.deepEqual(faden, ['Checkliste', 'Schritte', 'KI', 'Umbenennen', 'Öffnen']);
+  // „Schritte“ gibt es nur, solange er läuft, „Fertig“ und „Löschen“ nur danach
+  assert.match(thread, /if m\.laeuft \{\s+Button \{ schritteAuf = true \}/);
+  assert.match(thread, /if !m\.laeuft, let team = m\.team \{/);
+  assert.match(menue, /if m\.geladen, !m\.istNeu, !m\.ort\.koordinator, !\(m\.imProjekt && m\.laeuft\) \{\s+Section \{\s+Button\(role: \.destructive\)/);
+  assert.ok(menue.indexOf('role: .destructive') > menue.indexOf('} header:'));
+  for (const name of [...koordinator, ...einzel, ...faden]) assert.ok(name.split(' ').length <= 2, name);
 });
 
-// Synthetische Textbreiten in pt, keine Messung von SwiftUI oder SF Symbols.
-test('Platz für kurze und lange Namen bei normaler und großer Schrift', () => {
-  const faelle = new Set();
-  for (const breite of [320, 375, 390, 393, 430]) for (const faktor of [1, 1.5, 2, 3]) {
-    for (const name of ['Hubai', 'Ein sehr langes Projekt mit vielen verschiedenen Aufgaben']) for (const ki of namen) {
-      const innen = breite - 2 * 14;
-      const links = 44 * 2 + 8;
-      const text = Math.max(name.length * 8, ki.length * 7) * faktor;
-      const zusatz = 2 * 8 + 4 + 12 * faktor;
-      const mittig = innen - 2 * (links + 8);
-      const kompakt = innen - links - 44 - 2 * 8;
-      const flexibel = text + zusatz > kompakt && 135 * faktor <= kompakt;
-      const platz = text + zusatz <= mittig ? mittig : text + zusatz <= kompakt || flexibel ? kompakt : innen;
-      faelle.add(flexibel ? 'flexibel' : platz === mittig ? 'mittig' : platz === kompakt ? 'kompakt' : 'unten');
-      if (breite === 393 && name !== 'Hubai') {
-        assert.equal(flexibel, faktor <= 1.5);
-        assert.equal(platz, faktor <= 1.5 ? 209 : innen);
-      }
-      assert.ok(platz - zusatz >= ki.length * 7 * faktor);
-      if (breite === 320 && faktor === 1 && name === 'Hubai' && ki === 'Automatisch') {
-        assert.equal(platz - zusatz, 104);
-      }
-    }
-  }
-  assert.equal(faelle.size, 4);
+test('Jeder Menüpunkt gilt nur für den Chat, für den das Menü aufging', () => {
+  assert.match(menue, /let stand = m\.menueStand/);
+  assert.match(menue, /guard menuePasst\(stand\) else \{ return \}\s+loeschZiel = stand; loeschenFrage = true/);
+  assert.match(kopf, /private func umbenennenKnopf\(_ stand: ChatStand\)[^]*?guard menuePasst\(stand\) else \{ return \}\s+neuerName = m\.titel; nameZiel = stand; umbenennenAuf = true/);
+  assert.match(kopf, /guard menuePasst\(stand\) else \{ return \}; await m\.kiSetzen\(k\.0\)/);
+  assert.match(chat, /chatAktion\(\.anheften\(an\), chat: stand\.id, von: stand\)/);
+  assert.match(thread, /m\.fertigSetzen\(!fertig, von: stand\)/);
+});
+
+test('Ein langer Titel steht im Menü ganz da, ohne Titel heißt der Chat Hubai', () => {
+  assert.match(menue, /header: \{ if kopfName\.count > 28 \{ Text\(kopfName\) \} \}/);
+  assert.match(kopf, /if m\.istNeu \{ return m\.imProjekt \? "Neuer Thread" : "Neuer Chat" \}\s+return m\.titel\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\.isEmpty \? "Hubai" : m\.titel/);
+  const inhalt = swift.slice(swift.indexOf('private var chatInhalt:'), swift.indexOf('// MARK: Kopf (Antonius 25.12.)'));
+  assert.doesNotMatch(inhalt, /Text\(m\.titel\)|largeTitle/, 'der Name steht nur einmal da');
+});
+
+test('Zurück: aus einem Thread zum Koordinator, Angefangenes nur nach Rückfrage weg', () => {
+  const z = teil('private func zurueckTippen()', 'private var kopfName:');
+  assert.match(z, /if m\.rueckweg\.isEmpty \? entwurfAktiv \|\| m\.ungeklaert : entwurfAktiv \{ verlassen = true; return \}/);
+  assert.match(z, /guard !m\.sendet \|\| m\.rueckweg\.isEmpty else/);
+  assert.match(z, /if m\.rueckweg\.isEmpty \{ umgebung\.schliessen\(\); return \}[^]*entwurfVerwerfen\(\)[^]*m\.zurueck\(\)/);
+  assert.match(swift, /Button\(m\.rueckweg\.isEmpty \? "Trotzdem schließen" : "Verwerfen", role: \.destructive\) \{ weggehen\(\) \}/);
 });

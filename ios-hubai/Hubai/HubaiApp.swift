@@ -525,7 +525,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         let m = chat.modell
         guard !chat.isBeingDismissed, !chat.isBeingPresented,
               let t = Push.angetippt, t.id == link.id, abs(t.um.timeIntervalSinceNow) < 120 else { return false }
-        if link.ziel == "chat:" + m.id {
+        if link.ziel == (m.imProjekt ? m.id : "chat:" + m.id) {
             Push.links.removeAll { $0.id == link.id }
             Task { await m.laden() }
             weitergeben()
@@ -562,7 +562,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         cfg.applicationNameForUserAgent = "HubaiApp/2"
         // Feste App-Seite (Antonius 27.11.: „lässt sich immer noch easy verschieben … Gefühl, ich nutze einen Browser“):
         // die Seite weiß schon vor dem ersten Zeichnen, dass sie in der App läuft, und baut sich als feste Oberfläche auf
-        cfg.userContentController.addUserScript(WKUserScript(source: "document.documentElement.classList.add('nativ','fest');window.HUBAI_HUELLE=10;window.HUBAI_MIKRO_ID=true;", injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        cfg.userContentController.addUserScript(WKUserScript(source: "document.documentElement.classList.add('nativ','fest');window.HUBAI_HUELLE=10;window.HUBAI_MIKRO_ID=true;window.HUBAI_EINCHAT=1;", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // App-gebundene Domain (Info.plist WKAppBoundDomains): erlaubt den Service Worker, der die Oberfläche auf dem iPhone speichert
         if #available(iOS 14.0, *) { cfg.limitsNavigationsToAppBoundDomains = true }
         cfg.userContentController.addUserScript(WKUserScript(source: Uebergabe.skript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -608,8 +608,8 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         leiste.lang = { [weak self] in self?.uebergabe("lang") }
         leiste.fabMenue = { [weak self] art in self?.uebergabe("fab", art) }
         leiste.verdeckt = { [weak self] in
-            guard let chat = self?.presentedViewController as? ChatController else { return false }
-            return !chat.isBeingPresented && !chat.isBeingDismissed
+            guard let oben = self?.presentedViewController, oben is ChatController || oben is KugelGespräch else { return false }
+            return !oben.isBeingPresented && !oben.isBeingDismissed
         }
         view.addSubview(leiste)
         offlineBauen()
@@ -1415,11 +1415,16 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
                   self.presentedViewController == nil else { self.weitergeben(); return }
             self.view.endEditing(true)
             let stil = ChatStil.aus(["neu": true, "chat_ruhig": self.leiste.ruhig], akzent: AKZENT, hintergrund: HINTERGRUND, hell: false)
-            let vc = KugelGespräch(leiste: self.leiste, stil: stil) { [weak self] in
+            let bewegt = !UIAccessibility.isReduceMotionEnabled && !stil.wenigBewegung
+            let vc = KugelGespräch(leiste: self.leiste, stil: stil) { [weak self] chat in
                 guard let self, let live = self.presentedViewController as? KugelGespräch else { return }
-                live.dismiss(animated: !UIAccessibility.isReduceMotionEnabled) { self.weitergeben() }
+                live.dismiss(animated: bewegt) {
+                    // Wie nach dem Gespräch oben: Die Mitschrift steht als Chat da. Über einem Entwurf bleibt die Seite stehen.
+                    if let chat { self.uebergabe("chat", "fertig:" + chat) }
+                    self.weitergeben()
+                }
             }
-            self.present(vc, animated: !UIAccessibility.isReduceMotionEnabled)
+            self.present(vc, animated: bewegt)
         }
     }
 
@@ -1453,9 +1458,20 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         }
         u.schliessen = { [weak self] in self?.dismiss(animated: true) }
         let vc = ChatController(id: chat, titel: d["titel"] as? String ?? "", stil: stil, hintergrund: farbe, hell: istHell, start: d["start"] as? String, umgebung: u)
+        // Vorlage oder Angefangenes aus der Seite steht gleich im Feld, gesendet wird es erst mit seinem Tippen.
+        // „absenden“: Getippt hat er schon auf der Seite.
+        let eingabe = d["eingabe"] as? String ?? "", anhaenge = d["anhaenge"] as? [String] ?? [], hinweis = d["hinweis"] as? String
+        if d["absenden"] as? Bool == true, vc.modell.istNeu, !eingabe.isEmpty {
+            vc.modell.auftrag = (text: eingabe, sprache: d["sprache"] as? Bool == true)
+        } else if !eingabe.isEmpty || !anhaenge.isEmpty || hinweis != nil {
+            vc.modell.rueckgabe = SendeRueckgabe(text: eingabe, anhaenge: anhaenge, grund: hinweis)
+        }
+        vc.modell.kontext = d["kontext"] as? String
+        vc.modell.entwurfWeg = { [weak self] in self?.js("window.hubaiEntwurfWeg && window.hubaiEntwurfWeg()") }
         let chatSeite = seite
-        vc.zu = { [weak self] in
+        vc.zu = { [weak self] gesperrt in
             guard self?.seite == chatSeite else { return }
+            if !gesperrt { self?.js("window.hubaiEntwurfWeg && window.hubaiEntwurfWeg()") }
             self?.js("window.hubaiZurueck && window.hubaiZurueck()")
             DispatchQueue.main.async { self?.weitergeben(); self?.abgemeldetNachfragen() }
         }

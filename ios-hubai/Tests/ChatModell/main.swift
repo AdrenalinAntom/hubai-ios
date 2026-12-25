@@ -5,19 +5,21 @@ import Dispatch
 func fehler(_ c: Int, _ t: String?, _ art: String = "") -> NSError { NSError(domain: "Hubai", code: c, userInfo: [NSLocalizedDescriptionKey: t ?? "Fehler \(c)", "art": art, "satz": t != nil]) }
 func netz(_ c: Int) -> NSError { NSError(domain: NSURLErrorDomain, code: c, userInfo: [NSLocalizedDescriptionKey: "Netzfehler \(c)"]) }
 func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: Data(s.utf8)) as! [String: Any] }
-@MainActor final class S { var chat = [String: Any](); var post: [[String: Any]] = []; var wirft: NSError?; var danach: (() -> Void)?; var tot = 0; var haengt = 0.0; var langsam = 0.0, dauert = 0.0, apps = 0 }
+@MainActor final class S { var chat = [String: Any](); var post: [[String: Any]] = []; var wirft: NSError?; var danach: (() -> Void)?; var tot = 0; var haengt = 0.0; var langsam = 0.0, dauert = 0.0, apps = 0; var fragen: [[String: Any]] = []; var antwort: [String: Any]? }
 @MainActor func warte(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
 @MainActor var gut = 0, schlecht = 0
 @MainActor func p(_ b: Bool, _ t: String) { print(b ? "ok    " : "FEHLER", t); if b { gut += 1 } else { schlecht += 1 } }
 @MainActor func lauf() async {
   let s = S(); let jetzt = Date().timeIntervalSince1970 * 1000
   HubaiAPI.antwort = { t, d in
-    if t == "chat" { if s.haengt > 0 { try? await Task.sleep(nanoseconds: UInt64(s.haengt * 1e9)); throw netz(-1001) }; if s.tot > 0 { s.tot -= 1; throw netz(-1009) }; let stand = s.chat; if s.langsam > 0 { await warte(s.langsam) }; return stand }
+    if t == "chat" { s.fragen.append(d); if s.haengt > 0 { try? await Task.sleep(nanoseconds: UInt64(s.haengt * 1e9)); throw netz(-1001) }; if s.tot > 0 { s.tot -= 1; throw netz(-1009) }; let stand = s.chat; if s.langsam > 0 { await warte(s.langsam) }; return stand }
     if t == "apps" { s.apps += 1; await warte(0.05); if s.tot > 0 { s.tot -= 1; throw netz(-1009) }; return s.chat }
     s.post.append(d.merging(["_": t]) { a, _ in a })
     s.danach?()
     if let w = s.wirft { throw w }
     if s.dauert > 0 { await warte(s.dauert) }
+    if let a = s.antwort { return a }
+    if t == "chat-loeschen" { return ["ok": true] }
     return ["id": "A", "status": "erledigt"]
   }
   func karte(_ bis: Double?, _ zus: String = "") -> [String: Any] {
@@ -103,6 +105,7 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
   s.chat["laeuft"] = true; await m.laden(); Ansage.gesagt = []; s.chat = karte(jetzt + 3.6e6); await m.laden(); p(Ansage.gesagt == ["Hubai konnte nicht antworten."], "Fehlerkarte: angesagt")
   s.chat["laeuft"] = true; await m.laden(); Ansage.gesagt = []; s.chat = j("{\"laeuft\":false,\"nachrichten\":[{\"wer\":\"du\",\"text\":\"Hallo\",\"zeit\":\(Int(jetzt - 60000))},{\"wer\":\"claude\",\"text\":\"Ich\",\"zeit\":\(Int(jetzt)),\"gestoppt\":true}]}")
   await m.laden(); p(Ansage.gesagt == ["Hubai wurde gestoppt."], "Nach Stopp: nicht „geantwortet“"); s.chat["laeuft"] = true; await m.laden(); Ansage.gesagt = []; s.chat = j("{\"laeuft\":false,\"nachrichten\":[{\"wer\":\"du\",\"text\":\"Hallo\",\"zeit\":\(Int(jetzt))}]}"); await m.laden(); p(Ansage.gesagt.isEmpty, "Ende ohne Antwort: auch nicht")
+  s.chat["laeuft"] = true; await m.laden(); Ansage.gesagt = []; s.chat["laeuft"] = false; await m.stoppen(); p(Ansage.gesagt == ["Hubai wurde gestoppt."], "Selbst gestoppt vor dem ersten Wort: angesagt")
   s.chat = karte(jetzt + 3.6e6); m = await modell(); s.wirft = fehler(409, "Hubai antwortet noch."); Ansage.gesagt = []; await m.erneut(m.nachrichten.last!, mit: "gemini"); p(Ansage.gesagt == ["Hubai antwortet noch."], "Grund an der Karte: einmal angesagt")
   // Klare Absage, sofort noch einmal getippt: Die Sperre gehört dem zweiten Tipp, auch wenn der erste erst danach fertig wird
   s.chat = karte(jetzt + 3.6e6); m = await modell(); n = m.nachrichten.last!; s.wirft = fehler(409, "Hubai antwortet noch."); s.langsam = 0.6
@@ -128,6 +131,51 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
   await warte(3.1); s.tot = 1; await alle.laden(); p(alle.apps.count == 3, "Funkloch: letzter Stand bleibt"); s.chat = j("{\"apps\":[]}"); await alle.laden(); p(s.apps == 3 && alle.apps.isEmpty, "danach wieder frei, entfernte App verschwindet")
   p(EigeneApp.gueltig("mein-plan2") && !["a", "A1", "1a", "x_y", "a/b"].contains(where: EigeneApp.gueltig), "Nur echte Kennungen")
   p([404, 403, 200].allSatisfy(BildLader.endgueltig) && ![0, 401, 408, 429, 500, 502, 503].contains(where: BildLader.endgueltig), "Fehlendes Bild gilt, Aussetzer nicht")
+  // Eine Ansicht für alles (Antonius 25.12.): Koordinator, Thread und neuer Thread im selben Modell
+  func thread(_ zus: String = "", _ n: String = "") -> [String: Any] {
+    j("{\"marke\":\"m1\",\"laeuft\":true,\"lauf\":77,\"titel\":\"Küche\",\"projekt\":{\"id\":\"p1\",\"name\":\"Wohnung\"},\"stand\":\"arbeitet\",\"fortschritt\":{\"fertig\":3,\"alle\":5},\"checkliste\":[{\"text\":\"Messen\",\"stand\":\"fertig\"}],\"ab\":40,\"nachrichten\":[{\"id\":\"n41\",\"wer\":\"du\",\"text\":\"Los\",\"zeit\":\(Int(jetzt - 60000))},{\"id\":\"n42\",\"wer\":\"claude\",\"von\":\"Koordinator\",\"text\":\"Mach ich\",\"zeit\":\(Int(jetzt - 50000))},{\"id\":\"n43\",\"wer\":\"system\",\"text\":\"Gestartet\",\"zeit\":\(Int(jetzt - 40000))}\(n)]\(zus)}")
+  }
+  s.wirft = nil; s.danach = nil; s.tot = 0; s.langsam = 0; s.dauert = 0; s.haengt = 0; s.post = []; s.fragen = []; s.chat = thread()
+  m = ChatModell(id: "projekt:p1/t1", titel: "Küche"); m.neuesAussehen = true; await m.laden()
+  p(m.imProjekt && m.geladen && m.nachrichten.map(\.id) == ["n41", "n42", "n43"] && m.nachrichten[1].von == "Koordinator", "Thread: Nachrichten mit eigener Kennung und Absender")
+  p(m.team?.fertig == 3 && m.team?.alle == 5 && m.projekt?.name == "Wohnung" && m.team?.punkte.first?.stand == "fertig", "Thread: 3 von 5, Projektname")
+  p(m.zuletzt?.id == "n42" && m.aeltere && m.ohneReaktion == nil, "Hinweise zählen nicht als letzte Nachricht, Älteres ist da")
+  p(s.fragen.last?["marke"] == nil && s.fragen.last?["ab"] == nil, "Erster Abruf holt alles")
+  s.chat = ["gleich": true]; await m.laden(takt: true); p(s.fragen.last?["marke"] as? String == "m1" && m.nachrichten.count == 3 && m.laeuft && m.fehler == nil, "Unverändert: der Stand bleibt stehen")
+  s.chat = thread(); await m.laden(); p(s.fragen.last?["marke"] == nil, "Nach einer Aktion zählt der ganze Stand")
+  let oben = await m.aeltereLaden(); p(oben == "n41" && s.fragen.last?["ab"] as? Int == 0, "Ältere: hundert weiter oben, die Lesestelle bleibt bekannt")
+  p(m.kiSperrhinweis == nil && m.reihtEin && m.beginnen("Noch was") != nil && m.nachrichten.last?.text == "Noch was", "Im Thread darf er schreiben, während Hubai arbeitet")
+  let kThread = m.nachrichten.last!.kennung!; s.antwort = ["ok": true, "id": "projekt:p1/t1", "kennung": kThread]; _ = await m.ausfuehren(kThread)
+  p(!m.belegt && s.post.last?["bezug"] == nil, "Arbeitet das Projekt, ist das Feld nicht belegt")
+  p(s.post.last?["_"] as? String == "chat-senden" && s.post.last?["id"] as? String == "projekt:p1/t1" && m.id == "projekt:p1/t1", "Sendet an denselben Thread und bleibt dort")
+  s.antwort = nil; s.chat = thread(); await m.laden()
+  p(m.antworten("Ja", frage: "n42", abgelehnt: { _ in false }), "Fragekarte im laufenden Thread: angenommen"); await warte(0.1)
+  
+  let kartenPost = s.post.last { $0["_"] as? String == "chat-senden" }; p(kartenPost?["bezug"] as? String == "n42" && kartenPost?["text"] as? String == "Ja", "Die Antwort nennt ihre Frage")
+  s.chat = thread(); m = ChatModell(id: "projekt:p1/t1", titel: "Küche"); m.neuesAussehen = true; await m.laden(); await m.stoppen(); p(s.post.last?["lauf"] as? Double == 77, "Stopp gilt genau diesem Lauf")
+  // Thread aus dem Koordinator geöffnet: Zurück führt dorthin, ein neuer Thread bekommt seine Kennung erst beim Senden
+  s.chat = j("{\"laeuft\":false,\"titel\":\"Wohnung\",\"offen\":{\"fragen\":1,\"laufen\":2},\"nachrichten\":[{\"id\":\"n1\",\"wer\":\"claude\",\"text\":\"Drei Threads laufen.\",\"zeit\":\(Int(jetzt - 60000))},{\"id\":\"n2\",\"wer\":\"threads\",\"text\":\"\",\"threads\":[{\"tid\":\"t1\",\"titel\":\"Küche\",\"stand\":\"arbeitet\",\"fertig\":3,\"alle\":5},{\"tid\":\"t2\",\"titel\":\"Bad\",\"frage\":true},{\"titel\":\"kaputt\"}]}]}")
+  m = ChatModell(id: "projekt:p1", titel: "Wohnung"); m.neuesAussehen = true; await m.laden()
+  p(m.ort.koordinator && m.team?.offenes == "1 Frage · 2 laufen" && m.zuletzt?.id == "n1", "Koordinator: was offen ist, in einer Zeile")
+  p(m.nachrichten.last?.threads.map(\.zeile) == ["3 von 5", "Braucht dich"], "Gestartete Threads mit Stand, Kaputtes fehlt")
+  m.hinein("projekt:p1/t1", titel: "Küche", stelle: "n2"); p(m.id == "projekt:p1/t1" && m.rueckweg.map(\.id) == ["projekt:p1"], "In den Thread hinein")
+  p(m.zurueck() && m.id == "projekt:p1" && m.rueckweg.isEmpty && m.sprungNach == "n2" && !m.zurueck(), "Zurück zum Koordinator an dieselbe Stelle, von dort hinaus")
+  m.hinein(m.ort.daneben); p(m.id == "projekt:p1/neu" && m.sprungNach == nil && m.zurueck() && m.id == "projekt:p1", "Vom neuen Thread führt der Pfeil ins Projekt zurück")
+  m.wechseln(m.ort.daneben); p(m.istNeu && m.imProjekt && m.geladen && m.id == "projekt:p1/neu", "Stift im Projekt: neuer Thread")
+  s.chat = thread(); let kNeu = m.beginnen("Lampen kaufen")!; s.antwort = ["ok": true, "id": "projekt:p2/t9", "kennung": kNeu]; _ = await m.ausfuehren(kNeu)
+  p(m.id == "projekt:p1/neu" && m.offeneSendung, "Antwort aus einem fremden Projekt: nicht dorthin, Nachricht bleibt offen")
+  m.wechseln("projekt:p1"); s.antwort = nil
+  m = ChatModell(id: "projekt:p1/neu", titel: ""); m.neuesAussehen = true; let kNeu2 = m.beginnen("Lampen kaufen")!; s.antwort = ["ok": true, "id": "projekt:p1/t9", "kennung": kNeu2]; _ = await m.ausfuehren(kNeu2)
+  p(m.id == "projekt:p1/t9" && !m.istNeu, "Neuer Thread bekommt seine Kennung"); s.antwort = nil
+  // Gelöscht: aus dem Thread zurück zum Koordinator
+  await m.laden(); m.laeuft = false; s.chat["laeuft"] = false; await m.laden(); let weg = m.menueStand; _ = await m.chatAendern(.loeschen, chat: m.id, von: weg)
+  p(s.post.last?["_"] as? String == "chat-loeschen" && s.post.last?["id"] as? String == "projekt:p1/t9" && m.id == "projekt:p1", "Thread gelöscht: weiter beim Koordinator")
+  // Kontext der Seite geht nur mit der ersten Nachricht eines neuen Chats
+  m = ChatModell(id: "neu", titel: ""); m.neuesAussehen = true; m.kontext = "Kalender"; var vergessen = 0; m.entwurfWeg = { vergessen += 1 }; let kK = m.beginnen("Was steht an?")!; s.antwort = ["ok": true, "id": "B", "kennung": kK]; _ = await m.ausfuehren(kK)
+  p(s.post.last?["kontext"] as? String == "Kalender" && m.id == "B" && m.kontext == nil && vergessen == 1, "Kontext nur einmal, die Seite vergisst ihren Entwurf erst jetzt"); s.antwort = nil
+  s.chat = j("{\"laeuft\":false,\"nachrichten\":[{\"id\":\"x\",\"wer\":\"claude\",\"text\":\"[[frage:Los?|Ja|Nein]]\",\"zeit\":\(Int(jetzt))}]}"); m = ChatModell(id: "C", titel: ""); m.neuesAussehen = true; await m.laden()
+  _ = m.antworten("Ja", frage: "x", abgelehnt: { _ in false }); await warte(0.1)
+  let chatPost = s.post.last { $0["_"] as? String == "chat-senden" }; p(chatPost?["text"] as? String == "Ja" && chatPost?["bezug"] == nil && chatPost?["gesehen"] != nil, "Normaler Chat wie bisher")
   print(gut, "ok,", schlecht, "Fehler"); exit(0)
 }
 Task { @MainActor in await lauf() }

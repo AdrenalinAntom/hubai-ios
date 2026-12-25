@@ -70,7 +70,7 @@ test('Gleiche Positions- und Zeitkennung in zwei Chats vermischt keine Mehrfacha
   assert.deepEqual([...a.werte.values()],['Orange','Stern']);
   assert.deepEqual([...b.werte.values()],['Kreis']);
   assert.equal(karten('A','2-2').werte.size,0);
-  assert.match(gruppe,/FragenGruppe\(chat: fragenChat, nachricht: nachrichtID\)/);
+  assert.match(gruppe,/FragenGruppe\(chat: fragenChat, nachricht: nachrichtID, teil: teil\)/);
   assert.match(gruppe,/\.id\(fragenGruppe\)/);
   assert.match(karte,/FragenSammler\.fuer\(gruppe\)/);
 });
@@ -78,21 +78,23 @@ test('Gleiche Positions- und Zeitkennung in zwei Chats vermischt keine Mehrfacha
 test('Angeheftete Frage und fertige Karte verwenden dieselbe Gruppe, Technik und Nachtrag sind getrennt', () => {
   assert.match(app,/let chat = m\.id\s+let sammler = FragenSammler\.fuer\(FragenGruppe\(chat: chat, nachricht: n\.id\)\)/);
   assert.equal(verlauf.match(/fragenChat: m\.id, nachrichtID: n\.id/g)?.length,4);
-  assert.match(verlauf,/t\.technik,[^\n]*nachrichtID: n\.id \+ "-technik"/);
-  assert.match(verlauf,/t\.rest,[^\n]*nachrichtID: n\.id \+ "-rest"/);
+  assert.match(verlauf,/t\.technik,[^\n]*nachrichtID: n\.id, teil: "technik"\)/);
+  assert.match(verlauf,/t\.rest,[^\n]*nachrichtID: n\.id, teil: "rest"\)/);
   assert.match(gruppe,/\.id\(FrageZiel\(nachricht: nachrichtID, nr: n\)\)/);
   assert.match(gruppe,/FrageKarte\([^\n]*gruppe: fragenGruppe\)/);
+  // Zurück an hubai geht die unveränderte Kennung der Nachricht: Mit einem Anhängsel fände der Server die Frage nicht.
+  assert.match(karte,/nachricht = gruppe\?\.nachricht/); assert.doesNotMatch(verlauf,/nachrichtID: n\.id \+/);
   assert.match(karte,/if anzahl <= 1 \|\| sammler\.antworten\.count >= anzahl \{\s+let text = gesammelt\s/);
 });
 
 test('Geht eine Antwort nicht hinaus, bleibt ihre Karte offen, auch die Zahlung', () => {
   // Es gibt nur einen Weg hinaus, und er sagt, ob etwas angelegt wurde
   assert.equal(inhalt.match(/aktionen\.senden\(/g).length,1);
-  assert.match(inhalt,/var senden: \(String, @escaping \(Bool\) -> Bool\) -> Bool = \{ _, _ in false \}/);
-  assert.match(karte,/let oeffnen = \{ \[sammler, nr\] \(ueberholt: Bool\) -> Bool in\s+if ueberholt \{ sammler\.antworten = \[:\] \} else \{ sammler\.antworten\[nr\] = nil \}\s+return ueberholt && selbst\s+\}\s+guard aktionen\.senden\(text, oeffnen\) else \{ _ = oeffnen\(false\); return \}\s+\}\s+if stil\.neu && t != eigen \{ eigen = "" \}/);
-  assert.match(app,/a\.senden = \{ t, abgelehnt in m\.antworten\(t, abgelehnt: abgelehnt\) \}/);
+  assert.match(inhalt,/var senden: \(String, String\?, @escaping \(Bool\) -> Bool\) -> Bool = \{ _, _, _ in false \}/);
+  assert.match(karte,/let oeffnen = \{ \[sammler, nr\] \(ueberholt: Bool\) -> Bool in\s+if ueberholt \{ sammler\.antworten = \[:\] \} else \{ sammler\.antworten\[nr\] = nil \}\s+return ueberholt && selbst\s+\}\s+guard aktionen\.senden\(text, nachricht, oeffnen\) else \{ _ = oeffnen\(false\); return \}\s+\}\s+if stil\.neu && t != eigen \{ eigen = "" \}/);
+  assert.match(app,/a\.senden = \{ t, frage, abgelehnt in m\.antworten\(t, frage: frage, abgelehnt: abgelehnt\) \}/);
   const antworten = app.slice(app.indexOf('func antworten('), app.indexOf('/// Stopp-Knopf (H5)'));
-  assert.match(antworten,/let gesehen = vorgaenge\.contains \{ sichtbar\(\$0\) \} \? nil : nachrichten\.compactMap\(\\\.zeit\)\.max\(\)\s+guard let k = beginnen\(text, gesehen: gesehen\) else \{\s+if sendet && !schreibtMit \{ melden\([^\n]*\) \}\s+return false\s+\}\s+if let i = index\(k\) \{ vorgaenge\[i\]\.karteOeffnen = abgelehnt \}\s+Task \{ _ = await ausfuehren\(k\) \}\s+return true/);
+  assert.match(antworten,/let gesehen = vorgaenge\.contains \{ sichtbar\(\$0\) \} \? nil : nachrichten\.compactMap\(\\\.zeit\)\.max\(\)\s+guard let k = beginnen\(text, gesehen: gesehen, bezug: imProjekt \? frage : nil\) else \{\s+if sendet && !schreibtMit \{ melden\([^\n]*\) \}\s+return false\s+\}\s+if let i = index\(k\) \{ vorgaenge\[i\]\.karteOeffnen = abgelehnt \}\s+Task \{ _ = await ausfuehren\(k\) \}\s+return true/);
   // Lehnt hubai ausdrücklich ab, geht die Karte wieder auf. Der Text kommt dann nicht zusätzlich ins Feld.
   assert.equal(app.match(/karteOeffnen/g).length,3);
   assert.match(app,/let insFeld = e\.zurueck && \(hier \|\| e\.ueberholt\) \? vorgaenge\[i\]\.karteOeffnen\?\(e\.ueberholt\) \?\? true : true\s+if e\.zurueck && \(hier \|\| \(e\.ueberholt && !insFeld\)\) \{[^]*?if hier && !insFeld \{ melden\([^\n]*\) \}\s+if hier && e\.ueberholt \{ Task \{ await laden\(\) \} \}[^\n]*\s+if hier && insFeld \{\s+rueckgabe = /);

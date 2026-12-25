@@ -34,7 +34,7 @@ test('Nur eine Antwort zur Zeit. Was schiefging, bleibt an der Karte stehen', ()
   assert.match(karte, /\.disabled\(unterwegs\)/);
   assert.match(nativ, /\$0\.status == "ja" \|\| \(\$0\.status == "wartet" && freigabeFehler\[\$0\.id\] != nil\) \}\.map\(\\\.id\)\)\.subtracting\(freigabeUnterwegs\)/);
   // Die neue Karte zeigt ihren Anfang, auch wenn beim Öffnen noch ein Sprung ans Ende geplant ist
-  assert.match(nativ, /func zurKarte[^]*guard let id, amEnde else \{ return \}[^]*sprungFolge &\+= 1[^]*if sprungFolge == stand \{ leser\.scrollTo\(id, anchor: \.top\) \}/);
+  assert.match(nativ, /func zurKarte[^]*guard let id, amEnde else \{ return \}\s+zurStelle\(id, leser, \.top\)[^]*sprungFolge &\+= 1[^]*if sprungFolge == stand \{ leser\.scrollTo\(id, anchor: anker\) \}/);
   // Verrutschte Karten: kein Ja auf Verdacht. Schon entschieden: Es gilt, was hubai sagt
   assert.match(f, /if ja, \(0\.\.<0\.6\)\.contains\(Date\(\)\.timeIntervalSince\(kartenSeit\)\) \{ return \}/);
   assert.match(nativ, /if f != freigaben \{\s+kartenSeit = Date\(\)/);

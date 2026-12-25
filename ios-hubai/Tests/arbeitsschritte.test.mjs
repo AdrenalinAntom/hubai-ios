@@ -19,7 +19,7 @@ test('Nur das bisherige Aussehen hat die Erledigt-Zeile. Live-Schritte bleiben u
   assert.match(antwort, /if !umgebung\.neu && !n\.schritte\.isEmpty \{ FertigSchritte\(/);
   assert.equal(antwort.match(/FertigSchritte\(/g)?.length, 1);
   assert.match(swift, /var liveTeil: some View[\s\S]*LiveSchritte\(schritte: m\.schritte/);
-  assert.match(menu, /let mehr = Menu \{ if !n\.schritte\.isEmpty \{ Button \{ schritteZeigen\(chat, n\) \} label: \{ Label\("Arbeitsschritte"/);
+  assert.match(menu, /let mehr = Menu \{ .*if !n\.schritte\.isEmpty \{ Button \{ schritteZeigen\(chat, n\) \} label: \{ Label\("Schritte"/);
 });
 
 test('Fehler und Antworten nur aus Schritten bieten direkten Zugriff, auch mit Entwurf', () => {
@@ -30,7 +30,7 @@ test('Fehler und Antworten nur aus Schritten bieten direkten Zugriff, auch mit E
 });
 
 test('Veraltete Menüs und andere Chats dürfen den Verlauf nicht anzeigen', () => {
-  assert.match(auf, /guard chat == m\.id, !wechselt, wechselZiel == nil, !verlassen, !seitenleiste, !n\.schritte\.isEmpty, m\.nachrichten\.contains\(n\) else .* return \} schrittAuswahl = SchrittAuswahl\(chat: chat, antwort: n\)/);
+  assert.match(auf, /guard chat == m\.id, !verlassen, !seitenleiste, !n\.schritte\.isEmpty, m\.nachrichten\.contains\(n\) else .* return \} schrittAuswahl = SchrittAuswahl\(chat: chat, antwort: n\)/);
   assert.match(swift, /\.onChange\(of: m\.id\) \{ neueId in\s*schrittAuswahl = nil/);
   assert.match(swift, /\.sheet\(item: \$schrittAuswahl\) \{ auswahl in\s*ArbeitsschritteBlatt\(modell: m, auswahl: auswahl\)/);
   assert.match(blatt, /@ObservedObject var modell: ChatModell/);

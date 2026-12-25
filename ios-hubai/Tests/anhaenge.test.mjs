@@ -137,7 +137,7 @@ test('Alle neuen Quellen reservieren ihre Plätze vor dem Upload, Versand nur be
   assert.match(swift, /anhangEntwuerfe.append\(AnhangEntwurf\(pfad: p\)\)/);
   assert.match(swift, /var anhaenge: \[String\] \{ anhangEntwuerfe.compactMap\(\\\.pfad\) \}/);
   assert.match(swift, /var offeneAnhaenge: Bool \{ anhangEntwuerfe.contains \{ \$0.pfad == nil \}/);
-  assert.match(swift, /let mit = anhaenge[\s\S]*?guard !m.sendet, !m.laeuft, !offeneAnhaenge, !mic.hoert else \{ return \}/);
+  assert.match(swift, /let mit = anhaenge[\s\S]*?guard !m.sendet, !m.belegt, !offeneAnhaenge, !mic.hoert else \{ return \}/);
   assert.match(swift, /let aus = offeneAnhaenge \|\| hochladend > 0/);
   const laden = swift.slice(swift.indexOf('private func anhaengeLaden'), swift.indexOf('private func fotoHochladen'));
   assert.match(laden, /defer \{ if zugriff \{ u.stopAccessingSecurityScopedResource\(\) \} \}/);

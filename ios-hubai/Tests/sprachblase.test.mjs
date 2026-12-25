@@ -24,8 +24,8 @@ test('Pfeil: erst hält die Blase den Inhalt, dann wird das Feld frei und die Au
 });
 
 test('Ein Text aus Aufnahme und Entwurf, eine Kennung, ein Versand', () => {
-  assert.match(block(modell, 'func diktatBeginnen('), /guard !gesperrt, !sendet, !laeuft, !offeneSendung, kiSperrhinweis == nil[\s\S]*zustand: \.mitschrift, laeuft: true/);
-  assert.match(block(modell, 'func diktatSenden('), /guard !gesperrt, let i = mitschrift\(kennung\)[\s\S]*mitText\(text\)\s+vorgaenge\[i\]\.zustand = \.sendet; vorgaenge\[i\]\.laeuft = false\s+_ = await ausfuehren\(kennung\)/);
+  assert.match(block(modell, 'func diktatBeginnen('), /guard !gesperrt, !sendet, !belegt, !offeneSendung, kiSperrhinweis == nil[\s\S]*zustand: \.mitschrift, laeuft: true/);
+  assert.match(block(modell, 'func diktatSenden('), /guard !gesperrt, let i = mitschrift\(kennung\)[\s\S]*mitText\(text\)\s+vorgaenge\[i\]\.zustand = \.sendet; vorgaenge\[i\]\.laeuft = false\s+if sichtbar\(vorgaenge\[i\]\) \{ entwurfWeg\?\(\); entwurfWeg = nil \}\s+_ = await ausfuehren\(kennung\)/);
   assert.match(block(lib, 'func mitText('), /SendeAuftrag\(kennung: kennung, ziel: ziel, text: neu, anhaenge: anhaenge/);
   assert.match(block(nativ, 'private func abschicken(sprache:'), /^[^\n]+\n\s+guard !m\.schreibtMit else \{\s+m\.melden\(ChatModell\.mitschriftHinweis\)\s+return\s+\}\s+let t = eingabe/);
   assert.match(block(modell, 'func beginnen('), /if schreibtMit \{ melden\(Self\.mitschriftHinweis\); return nil \}/);
@@ -59,7 +59,7 @@ test('Nachlauf nach dem Verlassen der App: einmal an, in jedem Ausgang wieder au
 
 test('Sendepfeil bleibt beim Mitschreiben antippbar und sagt, worauf die Nachricht wartet', () => {
   const knopf = block(nativ, 'private var sendenKnopf:');
-  assert.match(knopf, /let aus = offeneAnhaenge \|\| hochladend > 0 \|\| m\.sendet \|\| m\.laeuft/);
+  assert.match(knopf, /let aus = offeneAnhaenge \|\| hochladend > 0 \|\| m\.sendet \|\| m\.belegt/);
   assert.match(knopf, /\.disabled\(aus && !m\.schreibtMit\)/);
 });
 

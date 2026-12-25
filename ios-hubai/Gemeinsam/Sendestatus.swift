@@ -13,6 +13,42 @@ import Foundation
 // - „unbekannt“ ist nie ein Beweis für „nicht angekommen“ (eine verspätete Anfrage kann noch eintreffen): immer „Status unklar“.
 // - „Zurück ins Feld“ gibt es nur, wenn der Server auf „verwerfen“ ausdrücklich „verworfen“ sagt. Ein Konflikt ist keine Sperre.
 
+/// Wo ein Chat liegt (Antonius 25.12.: eine Ansicht für jeden Chat). Ein normaler Chat hat nur seine Kennung, Koordinator
+/// und Threads eines Projekts haben einen Ort: projekt:<pid>, projekt:<pid>/<tid> und projekt:<pid>/neu für einen neuen Thread.
+struct ChatOrt: Equatable {
+    let id: String
+    private(set) var pid: String?
+    private(set) var tid: String?      // nil beim Koordinator und beim neuen Thread
+    private(set) var istNeu: Bool
+
+    init(_ id: String) {
+        self.id = id
+        istNeu = id == "neu"
+        guard id.hasPrefix("projekt:") else { return }
+        let teile = id.dropFirst(8).split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard (1...2).contains(teile.count), teile.allSatisfy(Self.kennung) else { return }
+        pid = teile[0]
+        istNeu = teile.last == "neu" && teile.count == 2
+        tid = teile.count == 2 && !istNeu ? teile[1] : nil
+    }
+
+    var koordinator: Bool { pid != nil && tid == nil && !istNeu }
+    /// Was der Stift anlegt: im Projekt einen Thread, sonst einen Chat
+    var daneben: String { pid.map { "projekt:" + $0 + "/neu" } ?? "neu" }
+    /// Nur bekannte Formen dürfen geöffnet werden.
+    var gueltig: Bool { pid != nil || Self.kennung(id) }
+
+    /// Bestätigt hubai damit diesen Chat? Ein neuer bekommt seine Kennung erst beim Senden, im Projekt bleibt er dort.
+    func bestaetigt(_ antwort: String) -> Bool {
+        let da = ChatOrt(antwort)
+        return istNeu ? !antwort.isEmpty && !da.istNeu && da.pid == pid && (pid == nil || da.tid != nil) : antwort == id
+    }
+
+    private static func kennung(_ t: String) -> Bool {
+        (1...128).contains(t.utf8.count) && t.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 95 || $0 == 45 }
+    }
+}
+
 /// Zustand einer Sendung, wie er in der Blase steht.
 enum SendeZustand: String, Equatable {
     case mitschrift, sendet, arbeit, unklar, wiederholbar, konflikt, verworfen, gesendet
@@ -38,18 +74,20 @@ enum SendeZustand: String, Equatable {
 /// Alles, was zum (wiederholten) Senden einer Nachricht gehört. Nur im Arbeitsspeicher.
 struct SendeAuftrag: Equatable {
     let kennung: String
-    let ziel: String          // Chat-ID oder "neu"
+    let ziel: String          // Chat-ID, Ort im Projekt oder "neu"
     let text: String
     let anhaenge: [String]
     let sprache: Bool
     let gespraech: Bool
     let ki: String?           // nur für einen neuen Chat
     var gesehen: Double? = nil // Antwort aus einer Fragekarte: Zeit der letzten Nachricht, die dabei dastand
+    var bezug: String? = nil   // im Projekt: die Nachricht, in der diese Karte steht
+    var kontext: String? = nil // erste Nachricht eines neuen Chats: welche Seite dahinter offen ist
     var erstellt = Date()     // Zeitpunkt der ursprünglichen Sendung (für die 7-Tage-Frist des Servers)
 
     /// Nur vor dem ersten Senden: Der Text einer Sprachnachricht steht erst nach dem Mitschreiben fest.
     func mitText(_ neu: String) -> SendeAuftrag {
-        SendeAuftrag(kennung: kennung, ziel: ziel, text: neu, anhaenge: anhaenge, sprache: sprache, gespraech: gespraech, ki: ki)
+        SendeAuftrag(kennung: kennung, ziel: ziel, text: neu, anhaenge: anhaenge, sprache: sprache, gespraech: gespraech, ki: ki, kontext: kontext)
     }
 
     func daten() -> [String: Any] {
@@ -58,6 +96,8 @@ struct SendeAuftrag: Equatable {
         if gespraech { d["sprachmodus"] = true }
         if let k = ki { d["ki"] = k }
         if let g = gesehen { d["gesehen"] = g }
+        if let b = bezug { d["bezug"] = b }
+        if let k = kontext { d["kontext"] = k }
         return d
     }
 }
@@ -111,7 +151,7 @@ enum SendeAblauf {
 
     /// Antwort von chat-senden nur dann als Erfolg, wenn der Server den richtigen Chat ausdrücklich bestätigt.
     static func bestaetigteID(_ j: [String: Any], ziel: String) -> String? {
-        guard j["fehler"] == nil, let id = j["id"] as? String, !id.isEmpty, id != "neu", ziel == "neu" || id == ziel else { return nil }
+        guard j["fehler"] == nil, let id = j["id"] as? String, ChatOrt(ziel).bestaetigt(id) else { return nil }
         return id
     }
 
@@ -143,7 +183,7 @@ enum SendeAblauf {
             var e = fehler(error)
             // Mit „gesehen“ lehnt hubai eine zweite Antwort auf dieselbe Frage ab. Nur diese ausdrückliche Aussage zählt.
             let f = error as NSError
-            if a.gesehen != nil, f.domain == SendeFehler.domain, f.code == 409, (f.userInfo[SendeFehler.artSchluessel] as? String ?? "").isEmpty,
+            if a.gesehen != nil || a.bezug != nil, f.domain == SendeFehler.domain, f.code == 409, (f.userInfo[SendeFehler.artSchluessel] as? String ?? "").isEmpty,
                f.localizedDescription.contains("schon geantwortet"), f.localizedDescription.contains("Nichts gesendet") {
                 e = SendeErgebnis(zustand: .unklar, meldung: f.localizedDescription, ueberholt: true, zurueck: true)
             }
@@ -160,7 +200,7 @@ enum SendeAblauf {
 
     /// Status vom Server lesen. nil = keine klare Antwort (Zustand bleibt, wie er ist).
     static func abfragen(_ a: SendeAuftrag, api: SendeTransport) async -> ServerStatus? {
-        guard let j = try? await api.post("chat-senden-status", ["kennung": a.kennung]) else { return nil }
+        guard let j = try? await api.post("chat-senden-status", ["id": a.ziel, "kennung": a.kennung]) else { return nil }
         return serverStatus(j, ziel: a.ziel)
     }
 
@@ -168,7 +208,7 @@ enum SendeAblauf {
     static func serverStatus(_ j: [String: Any], ziel: String) -> ServerStatus? {
         switch j["status"] as? String {
         case "erfolg":
-            guard let id = (j["ergebnis"] as? [String: Any])?["id"] as? String, !id.isEmpty, id != "neu", ziel == "neu" || id == ziel else { return nil } // fremder Chat zählt nicht
+            guard let id = (j["ergebnis"] as? [String: Any])?["id"] as? String, ChatOrt(ziel).bestaetigt(id) else { return nil } // fremder Chat zählt nicht
             return .erfolg(id)
         case "arbeit": return .arbeit
         case "wiederholbar": return .wiederholbar
@@ -220,7 +260,7 @@ enum SendeAblauf {
     /// nil = nicht entscheidbar (nichts verwerfen, nichts zurückgeben), auch bei zu altem Auftrag oder nach einem Konflikt ohne „verworfen“.
     static func verwerfen(_ a: SendeAuftrag, zustand: SendeZustand, api: SendeTransport, jetzt: Date = Date()) async -> SendeErgebnis? {
         guard !zuAlt(a, jetzt: jetzt) else { return nil }
-        guard let j = try? await api.post("chat-senden-status", ["kennung": a.kennung, "verwerfen": true]),
+        guard let j = try? await api.post("chat-senden-status", ["id": a.ziel, "kennung": a.kennung, "verwerfen": true]),
               let s = serverStatus(j, ziel: a.ziel) else { return nil }
         switch s {
         case .verworfen: return SendeErgebnis(zustand: .verworfen)

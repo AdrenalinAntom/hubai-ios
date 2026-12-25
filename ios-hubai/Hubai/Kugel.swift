@@ -53,7 +53,7 @@ final class KugelMaler {
         }
     }
 
-    /// werte: Mitte x, y, Radius, Zeit · Drehung, Neigung, Rollen, Feinheit · Kraft
+    /// werte: Mitte x, y, Radius, Zeit · Drehung, Neigung, Rollen, Feinheit · Kraft · drei Spalten der freien Drehung
     /// gezeichnet: kommt auf dem Hauptthread, sobald das Bild wirklich fertig ist.
     func malen(_ flaeche: CAMetalLayer, werte: [SIMD4<Float>], gezeichnet: (() -> Void)?) -> Bool {
         guard let ablauf = ablauf, let schlange = schlange,
@@ -82,12 +82,13 @@ final class KugelMaler {
     static let zeichnung = """
 #include <metal_stdlib>
 using namespace metal;
-struct Werte { float4 lage; float4 dreh; float4 art; };
+struct Werte { float4 lage; float4 dreh; float4 art; float3x3 frei; };
 #define uLage u.lage.xyz
 #define uZeit u.lage.w
 #define uDreh u.dreh.xyz
 #define uFein u.dreh.w
 #define uKraft u.art.x
+#define uFrei u.frei
 
 vertex float4 kugelEcke(uint i [[vertex_id]]) {
   return float4(i == 1 ? 3.0f : -1.0f, i == 2 ? 3.0f : -1.0f, 0.0f, 1.0f);
@@ -95,6 +96,7 @@ vertex float4 kugelEcke(uint i [[vertex_id]]) {
 static float zufall(float2 p) { p = fract(p * float2(123.34f, 345.45f)); p += dot(p, p + 34.345f); return fract(p.x * p.y); }
 static float2 kreisen(float2 p, float w) { float c = cos(w), s = sin(w); return float2(c * p.x + s * p.y, c * p.y - s * p.x); }
 static float3 drehen(float3 p, constant Werte &u) {
+  p = uFrei * p;
   p.xy = kreisen(p.xy, uDreh.z);
   p.yz = kreisen(p.yz, uDreh.y);
   p.xz = kreisen(p.xz, uDreh.x);
@@ -163,6 +165,106 @@ fragment float4 kugelFarbe(float4 ort [[position]], constant Werte &u [[buffer(0
 """
 }
 
+// MARK: - Freies Drehen (Antonius 25.12.: „dass man die Blase in alle Richtungen einfach drehen kann“)
+
+/// Die Kugel folgt dem Finger wie eine echte: Die Stelle darunter bleibt unter ihm, nach dem Loslassen läuft der Schwung aus.
+/// Punkte liegen um die Kugelmitte, x nach rechts und y nach oben. Dieselben Zahlen wie im Web (neu-kugel.mjs).
+struct KugelDrehung {
+    static let griffweite = 60.0       // so groß ist der Griff mindestens, auch um die kleine Kugel in der Leiste
+    static let hoechstens = 25.0       // Schwung in rad/s
+    static let still = 0.08            // so lange still gehalten: kein Schwung
+
+    /// Wohin die Achsen der Kugel zeigen, vom Betrachter aus gesehen
+    private(set) var achsen: [SIMD3<Double>] = [SIMD3(1, 0, 0), SIMD3(0, 1, 0), SIMD3(0, 0, 1)]
+    private(set) var schwung = SIMD3<Double>.zero
+    private var griff: SIMD3<Double>?
+    private var spur: [(zeit: Double, weg: SIMD3<Double>)] = []
+
+    var gegriffen: Bool { griff != nil }
+    var tempo: Double { Self.laenge(schwung) }
+
+    /// Für die Zeichnung: Sie rechnet vom Bild zurück auf die Kugel, also mit der umgekehrten Drehung.
+    var spalten: [SIMD4<Float>] {
+        (0..<3).map { i in SIMD4(Float(achsen[0][i]), Float(achsen[1][i]), Float(achsen[2][i]), 0) }
+    }
+
+    mutating func greifen(x: Double, y: Double, radius: Double, zeit: Double) {
+        griff = Self.aufKugel(x, y, radius)
+        schwung = .zero
+        spur = [(zeit, .zero)]
+    }
+
+    mutating func ziehen(x: Double, y: Double, radius: Double, zeit: Double) {
+        guard let von = griff else { return }
+        let nach = Self.aufKugel(x, y, radius)
+        griff = nach
+        let quer = Self.kreuz(von, nach)
+        let s = Self.laenge(quer)
+        let weg = s > 1e-9 ? quer / s * atan2(s, Self.mal(von, nach)) : SIMD3<Double>.zero
+        drehen(weg)
+        spur.append((zeit, weg))
+        // Eine Stelle vor dem Zeitfenster bleibt stehen, an ihr hängt die Dauer.
+        while spur.count > 2, spur[1].zeit < zeit - Self.still { spur.removeFirst() }
+    }
+
+    mutating func loslassen(zeit: Double) {
+        guard griff != nil else { return }
+        griff = nil
+        defer { spur = [] }
+        guard spur.count > 1, let letzte = spur.last, zeit - letzte.zeit < Self.still else { return }
+        // Erst still gehalten und dann angeschubst: Die Pause davor zählt nicht mit.
+        let beginn = max(spur[0].zeit, spur[1].zeit - 1.0 / 60)
+        let neu = spur.dropFirst().reduce(SIMD3<Double>.zero) { $0 + $1.weg } / max(1.0 / 60, letzte.zeit - beginn)
+        let t = Self.laenge(neu)
+        schwung = t > Self.hoechstens ? neu * (Self.hoechstens / t) : neu
+    }
+
+    /// Ein Bild weiter: Schwung ausrollen, danach richtet sich die Kugel langsam wieder auf.
+    mutating func weiter(_ dt: Double) {
+        guard griff == nil, dt > 0 else { return }
+        let t = tempo
+        if t > 0 {
+            drehen(schwung * dt)
+            schwung = t < 0.02 ? .zero : schwung * exp(-1.1 * dt)
+        }
+        let quer = Self.kreuz(achsen[1], SIMD3(0, 1, 0))
+        let s = Self.laenge(quer)
+        let schief = atan2(s, achsen[1].y)
+        guard schief > 1e-4 else { return }
+        // Genau auf dem Kopf gibt es keine kürzeste Richtung, dann kippt sie nach vorn.
+        drehen((s > 1e-6 ? quer / s : SIMD3(1, 0, 0)) * (schief * (1 - exp(-0.35 / (1 + t) * dt))))
+    }
+
+    /// Um diese Achse, so weit wie sie lang ist
+    private mutating func drehen(_ weg: SIMD3<Double>) {
+        let w = Self.laenge(weg)
+        guard w > 1e-9 else { return }
+        let k = weg / w, c = cos(w), s = sin(w)
+        for i in 0..<3 {
+            let v = achsen[i]
+            achsen[i] = v * c + Self.kreuz(k, v) * s + k * (Self.mal(k, v) * (1 - c))
+        }
+        // Rundungsfehler summieren sich sonst über viele Bilder.
+        achsen[0] /= Self.laenge(achsen[0])
+        achsen[1] -= achsen[0] * Self.mal(achsen[0], achsen[1])
+        achsen[1] /= Self.laenge(achsen[1])
+        achsen[2] = Self.kreuz(achsen[0], achsen[1])
+    }
+
+    /// Der Punkt unter dem Finger. Neben der Kugel greift er ihren Rand, dort rollt sie.
+    private static func aufKugel(_ x: Double, _ y: Double, _ radius: Double) -> SIMD3<Double> {
+        let r = max(radius, griffweite)
+        let p = SIMD3(x / r, y / r, 0)
+        let q = mal(p, p)
+        return q < 1 ? SIMD3(p.x, p.y, (1 - q).squareRoot()) : p / q.squareRoot()
+    }
+    private static func mal(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> Double { (a * b).sum() }
+    private static func laenge(_ a: SIMD3<Double>) -> Double { mal(a, a).squareRoot() }
+    private static func kreuz(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> SIMD3<Double> {
+        SIMD3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+    }
+}
+
 // MARK: - UIKit-Ansicht (Leiste, neueste Antwort)
 
 /// Füllt ihren Rahmen mit der Kugel und dreht sie nur innen: kein eigenes transform, kein Ring, kein Schatten.
@@ -171,6 +273,7 @@ final class KugelView: UIView {
     private static let platz = 0.2                    // Rand der Zeichenfläche um die Kugel
     private static let beginn = CACurrentMediaTime()
     private static var letzterWinkel = 0.0            // eine neue Ansicht dreht dort weiter, wo die letzte war
+    private static var letztesWiegen = 0.0
 
     var zustand: KugelZustand = .ruhe
     /// Finger liegt auf dem Knopf: schneller drehen
@@ -185,9 +288,11 @@ final class KugelView: UIView {
     private var zuletzt: CFTimeInterval = 0
     private var gemalt = 0
     private var winkel = KugelView.letzterWinkel
+    private var wiegen = KugelView.letztesWiegen      // Neigen und Rollen, ruht unter dem Finger
     private var tempo = 0.7
     private var kraft = 0.0
     private var stimme = 0.0
+    private var drehung = KugelDrehung()
     private var bilder: Float = 0
     private var fehlschlaege = 0                      // hintereinander ohne Zeichenfläche
 
@@ -222,6 +327,27 @@ final class KugelView: UIView {
     }
     /// Beim Antippen: kurz Schwung holen
     func schwung() { tempo = max(tempo, 8) }
+
+    /// Der Finger dreht sie frei. Orte in dieser Ansicht. Steht das feste Bild da, gibt es nichts zu drehen.
+    func greifen(_ ort: CGPoint) {
+        guard takt != nil else { return }
+        gedrueckt = false
+        let p = umMitte(ort)
+        drehung.greifen(x: p.x, y: p.y, radius: p.radius, zeit: CACurrentMediaTime())
+    }
+    func ziehen(_ ort: CGPoint) {
+        let p = umMitte(ort)
+        drehung.ziehen(x: p.x, y: p.y, radius: p.radius, zeit: CACurrentMediaTime())
+    }
+    func auslassen() {
+        guard drehung.gegriffen else { return }
+        drehung.loslassen(zeit: CACurrentMediaTime())
+        tempo = 0
+    }
+
+    private func umMitte(_ ort: CGPoint) -> (x: Double, y: Double, radius: Double) {
+        (Double(ort.x - bounds.midX), Double(bounds.midY - ort.y), Double(min(bounds.width, bounds.height)) / 2)
+    }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -267,6 +393,7 @@ final class KugelView: UIView {
         } else if !an, takt != nil {
             takt?.invalidate()
             takt = nil
+            drehung = KugelDrehung()
             zeigen(bewegt: false)
         }
     }
@@ -310,13 +437,21 @@ final class KugelView: UIView {
         case .stumm: ziel = 0.25
         }
         let arbeitet = gedrueckt || zustand == .denkt || zustand == .spricht
-        tempo += ((gedrueckt ? 9 : ziel) - tempo) * (1 - exp(-dt * (gedrueckt ? 5 : 2.2)))
-        kraft += ((arbeitet ? 1 : 0) - kraft) * (1 - exp(-dt * 3))
+        // Unter dem Finger hält die eigene Drehung an, sonst liefe die Stelle darunter weg.
+        let gegriffen = drehung.gegriffen
+        if !gegriffen { wiegen += dt }
+        tempo += ((gegriffen ? 0 : gedrueckt ? 9 : ziel) - tempo) * (1 - exp(-dt * (gegriffen ? 18 : gedrueckt ? 5 : 2.2)))
+        drehung.weiter(dt)
+        let glanz = arbeitet || gegriffen ? 1 : min(1, drehung.tempo / 8)
+        kraft += (glanz - kraft) * (1 - exp(-dt * 3))
         stimme += ((zustand == .spricht ? 1 : 0) - stimme) * (1 - exp(-dt * 5))
         winkel = (winkel + tempo * dt).truncatingRemainder(dividingBy: 2 * Double.pi)
         KugelView.letzterWinkel = winkel
-        // In Ruhe genügen 30 Bilder je Sekunde, im Stromsparmodus immer 15: Sie bleibt lebendig, braucht aber weniger Akku.
-        takten(uhr, ProcessInfo.processInfo.isLowPowerModeEnabled ? 15 : tempo > 3 ? 60 : 30)
+        KugelView.letztesWiegen = wiegen
+        // In Ruhe genügen 30 Bilder je Sekunde, im Stromsparmodus 15: Sie bleibt lebendig, braucht aber weniger Akku.
+        // Unter dem Finger doppelt so viele, sonst ruckelt sie hinterher.
+        let schnell = gegriffen || tempo > 3 || drehung.tempo > 1
+        takten(uhr, ProcessInfo.processInfo.isLowPowerModeEnabled ? (gegriffen ? 30 : 15) : schnell ? 60 : 30)
         let vorher = CACurrentMediaTime()
         if malen(zeit: jetzt - KugelView.beginn) {
             fehlschlaege = 0
@@ -346,9 +481,9 @@ final class KugelView: UIView {
         let baender = (t * 0.22).truncatingRemainder(dividingBy: 20 * Double.pi)
         return KugelMaler.geteilt.malen(flaeche, werte: [
             SIMD4<Float>(Float(pixel / 2), Float(pixel / 2 - hub), Float(radius * (1 + atem)), Float(baender)),
-            SIMD4<Float>(Float(winkel), Float(0.16 + 0.34 * sin(t * 0.43)), Float(-0.18 + 0.22 * sin(t * 0.29)), Float(fein)),
+            SIMD4<Float>(Float(winkel), Float(0.16 + 0.34 * sin(wiegen * 0.43)), Float(-0.18 + 0.22 * sin(wiegen * 0.29)), Float(fein)),
             SIMD4<Float>(Float(kraft), 0, 0, 0),
-        ], gezeichnet: gemalt < 3 ? { [weak self] in self?.gezeichnet() } : nil)
+        ] + drehung.spalten, gezeichnet: gemalt < 3 ? { [weak self] in self?.gezeichnet() } : nil)
     }
 }
 
@@ -365,13 +500,30 @@ private final class KugelTakt: NSObject {
 
 // MARK: - SwiftUI
 
+/// Verbindet die Geste in SwiftUI mit der gezeichneten Kugel.
+final class KugelGriff {
+    fileprivate weak var ansicht: KugelView?
+    private var zieht = false
+    @MainActor func ziehen(von start: CGPoint, nach ort: CGPoint) {
+        if !zieht { zieht = true; ansicht?.greifen(start) }
+        ansicht?.ziehen(ort)
+    }
+    @MainActor func auslassen() {
+        guard zieht else { return }
+        zieht = false
+        ansicht?.auslassen()
+    }
+}
+
 /// Nur die Kugel, ohne Schein. Für kleine Stellen wie die neueste Antwort.
 struct KugelBild: UIViewRepresentable {
     var zustand: KugelZustand = .ruhe
     var bewegt = true
+    var griff: KugelGriff?
 
     func makeUIView(context: Context) -> KugelView {
         let ansicht = KugelView(frame: .zero)
+        griff?.ansicht = ansicht
         updateUIView(ansicht, context: context)
         return ansicht
     }
@@ -396,8 +548,11 @@ struct HubaiKugel: View {
         if ruhig { neueKugel } else { bisherigeKugel }
     }
 
+    @State private var griff = KugelGriff()
+    @GestureState private var zieht = false
+
     private var neueKugel: some View {
-        KugelBild(zustand: zustand, bewegt: !ohneAnimation)
+        KugelBild(zustand: zustand, bewegt: !ohneAnimation, griff: griff)
             .frame(width: groesse, height: groesse)
             .background(
                 RadialGradient(colors: [Color(red: 0.42, green: 0.45, blue: 1).opacity(zustand == .stumm ? 0.12 : 0.42), Color.clear],
@@ -409,6 +564,11 @@ struct HubaiKugel: View {
             .opacity(zustand == .stumm ? 0.55 : 1)
             // Eine eigene Tippfläche: Die UIKit-Ansicht darunter nimmt keine Berührung an.
             .overlay(Color.clear.contentShape(Circle()))
+            // Unter 10 Punkten, sonst nimmt eine Liste oder das Blatt darunter den Zug. Auch ein Abbruch lässt los.
+            .gesture(DragGesture(minimumDistance: 9)
+                .updating($zieht) { _, an, _ in an = true }
+                .onChanged { z in griff.ziehen(von: z.startLocation, nach: z.location) }, including: ohneAnimation ? .subviews : .all)
+            .onChange(of: zieht) { an in if !an { griff.auslassen() } }
             .animation(ohneAnimation ? nil : .easeOut(duration: 0.12), value: pegel)
             // Ein Element für VoiceOver, den Namen gibt die Stelle, an der sie steht.
             .accessibilityElement(children: .ignore)

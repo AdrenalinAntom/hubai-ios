@@ -49,7 +49,7 @@ test('Ungültige Zeitwerte werden nie angezeigt', () => {
 
 test('Swift-Vertrag: Zeit nur aus dem Server-Feld, ID/Reihenfolge unverändert', () => {
   assert.match(swift, /zeit: ChatZeit\.gueltig\(n\["zeit"\]\)/);
-  assert.match(swift, /return ChatNachricht\(id: "\\\(i\)-\\\(zeit\)"/, 'ID wie vorher');
+  assert.match(swift, /return ChatNachricht\(id: n\["id"\] as\? String \?\? "\\\(i\)-\\\(zeit\)"/, 'im Einzelchat ID wie vorher, im Projekt vom Server');
   assert.match(zeitEnum, /guard let z = roh as\? Double, z\.isFinite, z >= 1e11, z <= 1e14/);
   assert.doesNotMatch(zeitEnum, /Date\(\)|Timer|\.id\b|Date\.now/, 'nie aus aktueller Uhrzeit/ID');
   assert.match(zeitEnum, /static let zeitFormat: DateFormatter|private static let zeitFormat: DateFormatter/);
@@ -112,7 +112,7 @@ test('Swift-Vertrag Einlesepfad: kein ungesichertes Int($0) mehr für zeit/dauer
   const laden = swift.slice(swift.indexOf('let neu: [ChatNachricht] = roh.enumerated()'), swift.indexOf('if neuesAussehen {', swift.indexOf('let neu: [ChatNachricht] = roh.enumerated()')));
   assert.doesNotMatch(laden, /Int\(\$0\)/, 'auf c19eb3f vorhanden → Test rot');
   assert.match(laden, /let zeit = ChatNachricht\.ganz\(n\["zeit"\]\)\.map \{ String\(\$0\) \} \?\? String\(i\)/);
-  assert.match(laden, /return ChatNachricht\(id: "\\\(i\)-\\\(zeit\)"/);
+  assert.match(laden, /return ChatNachricht\(id: n\["id"\] as\? String \?\? "\\\(i\)-\\\(zeit\)"/);
   assert.match(laden, /dauer: ChatNachricht\.ganz\(n\["dauer"\]\),/);
   assert.match(laden, /zeit: ChatZeit\.gueltig\(n\["zeit"\]\)/, 'Anzeige-Zeit getrennt von der ID');
   assert.match(swift, /return Int\(exactly: d\.rounded\(\.towardZero\)\)/);

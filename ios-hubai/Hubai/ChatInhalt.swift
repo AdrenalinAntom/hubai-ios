@@ -98,7 +98,8 @@ struct ChatAktionen {
     /// Antwort auf eine Frage-Karte. false: nichts angelegt, die Karte bleibt offen.
     /// Das zweite Stück läuft, wenn hubai die Antwort später ausdrücklich ablehnt. true: auf einem anderen Gerät schon beantwortet.
     /// Es sagt, ob der Text ins Eingabefeld soll, weil er sonst verloren wäre.
-    var senden: (String, @escaping (Bool) -> Bool) -> Bool = { _, _ in false }
+    /// Das mittlere Stück nennt die Nachricht, in der die Karte steht.
+    var senden: (String, String?, @escaping (Bool) -> Bool) -> Bool = { _, _, _ in false }
     var fragen: (String) -> Void = { _ in }               // Datei an die nächste Nachricht hängen
     var vollbild: ([String], Int) -> Void = { _, _ in }   // Bilder im Vollbild
     var melden: (String) -> Void = { _ in }               // kurzer Hinweis oben („Gesichert“)
@@ -436,7 +437,7 @@ final class BildLader {
             URLSession.shared.dataTask(with: r) { d, antwort, netzfehler in
                 var bild: UIImage? = nil
                 let code = d == nil || netzfehler != nil ? 0 : (antwort as? HTTPURLResponse)?.statusCode ?? 0
-                if let d = d, let b = UIImage(data: d) {
+                if netzfehler == nil, let d, let b = UIImage(data: d) {   // abgerissen: kein halbes Bild
                     // groß genug fürs Vollbild, aber nicht riesig im Speicher
                     bild = b.preparingThumbnail(of: BildLader.zielGroesse(b.size)) ?? b
                     self.cache.setObject(bild!, forKey: u as NSURL, cost: Int(bild!.size.width * bild!.size.height * 4))
@@ -499,6 +500,7 @@ private struct ChatBildInhalt: View {
     let kompakteVorschau: Bool
     @State private var bild: UIImage?
     @State private var fehler = false
+    @State private var hakt = false
 
     var body: some View {
         let u = HubaiAPI.dateiURL(pfad)
@@ -528,11 +530,11 @@ private struct ChatBildInhalt: View {
         // Die Kachel ergänzt außen Position und Vollbildaktion, ohne den Wert zu ersetzen.
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Bild")
-        .accessibilityValue(Text(sichtbar != nil ? "" : (fehler ? "Bild konnte nicht geladen werden" : "Wird geladen")))
+        .accessibilityValue(Text(sichtbar != nil ? "" : (fehler ? "Bild konnte nicht geladen werden" : hakt ? "Schwache Verbindung, lädt noch" : "Wird geladen")))
         .task {
             guard bild == nil else { return }
-            fehler = false
-            if let b = await BildLader.shared.geduldig(u, hakt: { gibtAuf in fehler = gibtAuf }) { withAnimation(.easeOut(duration: 0.2)) { bild = b } }
+            fehler = false; hakt = false
+            if let b = await BildLader.shared.geduldig(u, hakt: { gibtAuf in fehler = gibtAuf; hakt = true }) { withAnimation(.easeOut(duration: 0.2)) { bild = b } }
         }
     }
 }
@@ -595,6 +597,12 @@ private struct BildDruck: ViewModifier {
 
 // MARK: - Antwort zeichnen
 
+/// Ein Tipp in den Antworttext. Das Textfeld nimmt Berührungen selbst an, die Blase darum bekäme sie nicht sicher mit.
+private enum AntwortTipp: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
+extension EnvironmentValues {
+    var antwortTipp: (() -> Void)? { get { self[AntwortTipp.self] } set { self[AntwortTipp.self] = newValue } }
+}
+
 private enum AntwortUmbruch: EnvironmentKey {
     static let defaultValue = false
 }
@@ -640,12 +648,13 @@ struct AntwortInhalt: View {
     var live = false
     var fragenChat = ""
     var nachrichtID = ""
+    var teil = ""
     var sprungZiele = false
 
     // Ein Entwurf kann noch weitere Fragen enthalten und hat keine stabile Nachricht.
     private var fragenGruppe: FragenGruppe? {
         guard !live, !fragenChat.isEmpty, fragenChat != "neu", !nachrichtID.isEmpty else { return nil }
-        return FragenGruppe(chat: fragenChat, nachricht: nachrichtID)
+        return FragenGruppe(chat: fragenChat, nachricht: nachrichtID, teil: teil)
     }
 
     var body: some View {
@@ -747,10 +756,15 @@ struct WahlText: UIViewRepresentable {
         t.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         t.setContentHuggingPriority(.defaultHigh, for: .vertical)
         t.delegate = context.coordinator
+        let tipp = UITapGestureRecognizer(target: context.coordinator, action: #selector(Helfer.getippt(_:)))
+        tipp.cancelsTouchesInView = false
+        tipp.delegate = context.coordinator
+        t.addGestureRecognizer(tipp)
         return t
     }
 
     func updateUIView(_ t: UITextView, context: Context) {
+        context.coordinator.tipp = context.environment.antwortTipp
         context.coordinator.ganz = ganz
         context.coordinator.link = link
         context.coordinator.kopiert = kopiert
@@ -804,7 +818,8 @@ struct WahlText: UIViewRepresentable {
         return m
     }
 
-    final class Helfer: NSObject, UITextViewDelegate {
+    final class Helfer: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
+        var tipp: (() -> Void)?
         var ganz: () -> String = { "" }
         var link: (URL) -> Void = { _ in }
         var kopiert: () -> Void = {}
@@ -812,6 +827,17 @@ struct WahlText: UIViewRepresentable {
         func textView(_ t: UITextView, shouldInteractWith u: URL, in r: NSRange, interaction: UITextItemInteraction) -> Bool {
             if interaction == .invokeDefaultAction, u.scheme == "http" || u.scheme == "https" { link(u); return false }
             return true
+        }
+
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith andere: UIGestureRecognizer) -> Bool { true }
+        /// Ein Link öffnet sich nur, und wer gerade Text markiert, hebt damit die Markierung auf.
+        @objc func getippt(_ g: UITapGestureRecognizer) {
+            guard let tipp, let t = g.view as? UITextView, t.selectedRange.length == 0 else { return }
+            if let stelle = t.closestPosition(to: g.location(in: t)) {
+                let i = t.offset(from: t.beginningOfDocument, to: stelle), text: NSAttributedString = t.attributedText
+                for j in [i, i - 1] where j >= 0 && j < text.length { if text.attribute(.link, at: j, effectiveRange: nil) != nil { return } }
+            }
+            tipp()
         }
 
         // Menü beim Markieren: Kopieren, Alles auswählen … plus „Ganze Antwort kopieren“
@@ -1648,7 +1674,8 @@ struct FlussLayout: Layout {
 // Positions- und Zeitkennung einer Nachricht können in zwei Chats gleich sein.
 struct FragenGruppe: Hashable {
     let chat: String
-    let nachricht: String
+    let nachricht: String   // Kennung, wie hubai sie kennt: Sie geht mit der Antwort zurück
+    var teil = ""           // „Technisch“ und der Rest darunter sammeln ihre Antworten getrennt
 }
 
 /// Mehrere Fragen in einer Nachricht: Antworten sammeln und zusammen schicken („Frage → Antwort“ je Zeile)
@@ -1677,13 +1704,14 @@ struct FrageKarte: View {
     let stil: ChatStil
     let aktionen: ChatAktionen
     private let vorschau: Bool
+    private let nachricht: String?
     @State private var eigenAuf = false
     private var schrift = ChatSchrift()
     @ObservedObject private var sammler: FragenSammler
 
     init(art: String, wert: String, nr: Int, anzahl: Int, antwort: String?, stil: ChatStil, aktionen: ChatAktionen, gruppe: FragenGruppe?) {
         self.art = art; self.wert = wert; self.nr = nr; self.anzahl = anzahl; self.antwort = antwort; self.stil = stil; self.aktionen = aktionen
-        vorschau = gruppe == nil
+        vorschau = gruppe == nil; nachricht = gruppe?.nachricht
         _sammler = ObservedObject(wrappedValue: FragenSammler.fuer(gruppe))
     }
 
@@ -1715,6 +1743,8 @@ struct FrageKarte: View {
         if anzahl > 1 {
             let z = a.components(separatedBy: "\n").first { $0.lowercased().hasPrefix(frageText.lowercased() + " →") }
             a = z.map { String($0.dropFirst(frageText.count + 2)).trimmingCharacters(in: .whitespaces) } ?? ""
+        } else if a.lowercased().hasPrefix(frageText.lowercased() + " → ") { // so nennt hubai die Frage, wenn danach schon die nächste stand
+            a = String(a.dropFirst(frageText.count + 3))
         }
         return a.lowercased()
     }
@@ -1762,7 +1792,7 @@ struct FrageKarte: View {
                 if ueberholt { sammler.antworten = [:] } else { sammler.antworten[nr] = nil }
                 return ueberholt && selbst
             }
-            guard aktionen.senden(text, oeffnen) else { _ = oeffnen(false); return }
+            guard aktionen.senden(text, nachricht, oeffnen) else { _ = oeffnen(false); return }
         }
         if stil.neu && t != eigen { eigen = "" }   // angefangener Text gehört nicht zur gewählten Antwort
     }

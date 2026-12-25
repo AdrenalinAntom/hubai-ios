@@ -7,6 +7,8 @@ const swift = readFileSync(new URL('../Hubai/ChatExtras.swift',import.meta.url),
 const parse = swift.slice(swift.indexOf('enum LaufStand:'),swift.indexOf('struct LaufKurz:'));
 const poll = swift.slice(swift.indexOf('func laeufeBeobachten'),swift.indexOf('// Die Eingabe entwertet'));
 const zeile = swift.slice(swift.indexOf('func laufZeile('),swift.indexOf('// MARK: - Sprachmodus'));
+const neueZeile = swift.slice(swift.indexOf('func laufZeileNeu('),swift.indexOf('private func chatZeileNeu('));
+const kurz = swift.slice(swift.indexOf('struct LaufKurz:'),swift.indexOf('final class ChatListe:'));
 const projekt = {art:'projekt',ziel:{b:'projekte',pid:'p',tid:'t'},projektInfo:{id:'p'},
   wartet:false,abrufWartet:false,checkstand:{fertig:2,alle:5},n:36,schritte:[{text:'Test'}]};
 
@@ -38,9 +40,12 @@ test('Nur echte Checklisten des passenden Projektthreads, niemals Loglänge oder
 
 test('Warten hat Vorrang, Checklistenwert, letzte Aktion und Sprungziel bleiben getrennt',()=>{
   assert.match(swift,/stand: LaufStand\(x, ziel: ziel\)/);
-  assert.match(zeile,/l\.schritt[^]*ziel\["tid"\] = l\.tid[^]*switch l\.stand/);
-  assert.match(zeile,/Wartet auf Freigabe/);
-  assert.match(zeile,/Ausgabe steht aus/);
+  assert.match(kurz,/case \.freigabe: return "Braucht dein Ja"\s+case \.abruf: return "Ausgabe steht aus"\s+case \.checkliste\(let fertig, let alle\): return "\\\(fertig\) von \\\(alle\)"\s+case \.aktiv: return schritt/);
+  // Neue Liste: öffnet genau den Thread, der läuft. Ohne Ziel bleibt die Übersicht.
+  assert.match(neueZeile,/let ort = l\.chat \?\? l\.pid\.flatMap \{ p in p\.isEmpty \? nil : "projekt:" \+ p \+ \(l\.tid\.map \{ "\/" \+ \$0 \} \?\? ""\) \}/);
+  assert.match(neueZeile,/if let ort \{ waehlen\(ort, l\.titel\) \} else \{ gehe\(\["b": "live", "hb": 1\]\) \}/);
+  assert.match(neueZeile,/punkt\(arbeitet: !l\.stand\.wartend, farbe: \.orange\)/);
+  assert.match(zeile,/l\.schritt[^]*Checkliste · \\\(fertig\) von \\\(alle\)[^]*l\.stand\.wartend \{ Text\(l\.kurz\)/);
   assert.match(zeile,/ProgressView\(value: Double\(fertig\), total: Double\(alle\)\)/);
   assert.match(zeile,/accessibilityHidden\(true\)/);
   assert.match(zeile,/l\.stand\.wartend \? Color\.orange : Color\.green/);
@@ -49,7 +54,7 @@ test('Warten hat Vorrang, Checklistenwert, letzte Aktion und Sprungziel bleiben 
 });
 
 test('Nur sichtbare Aktivität aktualisieren, nach Abbruch nichts veröffentlichen, Fehler leeren',()=>{
-  assert.match(swift,/phase == \.active && treffer == nil && titelDetails == nil/);
+  assert.match(swift,/let laufSichtbar = phase == \.active && liste\.treffer == nil/);
   assert.match(swift,/\.task\(id: laufSichtbar\)[^]*await liste\.laeufeBeobachten/);
   assert.equal(swift.match(/HubaiAPI\.post\("live"/g)?.length,1);
   assert.match(poll,/while !Task\.isCancelled[^]*await HubaiAPI\.post\("live"[^]*guard !Task\.isCancelled else \{ return \}[^]*if laeufe != l[^]*Task\.sleep/);

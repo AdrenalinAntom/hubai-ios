@@ -36,7 +36,7 @@ test('Knöpfe geben nach, bei wenig Bewegung ohne Größenwechsel, gesperrte sin
 });
 
 test('Pfeil, Fragenleiste und Eingaberand beachten beide Einstellungen für wenig Bewegung', () => {
-  assert.equal(nativ.match(/stil\.wenigBewegung \|\| systemRuhe \? nil : Bewegung\.blende/g).length, 3);
+  assert.equal(nativ.match(/stil\.wenigBewegung \|\| systemRuhe \? nil : Bewegung\.blende/g).length, 4); // auch die Knöpfe unter einer angetippten Antwort
   assert.doesNotMatch(nativ, /withAnimation\(Bewegung\.blende\)/);
   assert.match(teil(nativ, 'struct WeicherWechsel<', '/// Die bestehende Scrollbewegung'), /let animation: Animation\?/);
 });

@@ -198,37 +198,7 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
     var liveStart: (() -> Void)?
     private var klassischesMenue: UIMenu?
     private lazy var halten = UILongPressGestureRecognizer(target: self, action: #selector(kugelHalten(_:)))
-
-    func livePuls(_ aktiv: Bool) {
-        let name = "hubai.livePuls"
-        fab.layer.removeAnimation(forKey: name)
-        ring.layer.removeAnimation(forKey: name)
-        kugelbild.zustand = aktiv ? .spricht : .ruhe
-        guard aktiv, neu, !still else { return }
-        let puls = CABasicAnimation(keyPath: "transform.scale")
-        puls.fromValue = 1.0
-        puls.toValue = 1.085
-        puls.duration = 0.85
-        puls.autoreverses = true
-        puls.repeatCount = .infinity
-        puls.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        fab.layer.add(puls, forKey: name)
-        // Der Ring weitet sich etwas mehr und wird dabei zarter. Größte Ausdehnung 61 von 64 Punkten.
-        let weit = CABasicAnimation(keyPath: "transform.scale")
-        weit.fromValue = 1.0
-        weit.toValue = 1.06
-        let zart = CABasicAnimation(keyPath: "opacity")
-        zart.fromValue = 1.0
-        zart.toValue = 0.45
-        let ringPuls = CAAnimationGroup()
-        for teil in [weit, zart] { teil.duration = puls.duration }
-        ringPuls.animations = [weit, zart]
-        ringPuls.duration = puls.duration
-        ringPuls.autoreverses = true
-        ringPuls.repeatCount = .infinity
-        ringPuls.timingFunction = puls.timingFunction
-        ring.layer.add(ringPuls, forKey: name)
-    }
+    private lazy var drehen = UIPanGestureRecognizer(target: self, action: #selector(kugelDrehen(_:)))
 
     @objc private func kugelHalten(_ g: UILongPressGestureRecognizer) {
         guard neu, g.state == .began else { return }
@@ -237,6 +207,22 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
         liveStart?()
     }
 
+    /// Ziehen dreht die Kugel frei, dann öffnet sie nichts. Ruhig gehalten startet das Gespräch.
+    @objc private func kugelDrehen(_ g: UIPanGestureRecognizer) {
+        switch g.state {
+        case .began:
+            let weg = g.translation(in: kugelbild), ort = g.location(in: kugelbild)
+            loslassen()
+            kugelbild.greifen(CGPoint(x: ort.x - weg.x, y: ort.y - weg.y))
+            kugelbild.ziehen(ort)
+        case .changed: kugelbild.ziehen(g.location(in: kugelbild))
+        case .ended, .cancelled, .failed: kugelbild.auslassen()
+        default: break
+        }
+    }
+    /// Wo die Kugel gerade steht: Von dort wächst das Gespräch auf.
+    func kugelOrt(in ziel: UIView) -> CGRect { kugelbild.convert(kugelbild.bounds, to: ziel) }
+
     /// Neues Aussehen: Die Kugel federt zurück und dreht wieder ruhig.
     private func loslassen() {
         kugelbild.gedrueckt = false
@@ -244,7 +230,10 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
     }
 
     /// Nur im neuen Aussehen und nur solange die Leiste zu sehen ist. Fenster, Hintergrund und „Bewegung reduzieren“ prüft die Kugel selbst.
-    private func kugelAbgleichen() { kugelbild.bewegen(neu && !ruhig && !isHidden) }
+    private func kugelAbgleichen() {
+        kugelbild.bewegen(neu && !ruhig && !isHidden)
+        drehen.isEnabled = neu && !still
+    }
     override var isHidden: Bool { didSet { kugelAbgleichen() } }
     /// Der Chat liegt als Blatt ganz über der Leiste, ohne sie aus dem Fenster zu nehmen.
     var verdeckt: (() -> Bool)? { didSet { kugelbild.verdeckt = verdeckt } }
@@ -252,7 +241,7 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
     private let fab = KugelTaste(type: .custom)
     private let fabVerlauf = CAGradientLayer()
     private let fabGlanz = CAGradientLayer()
-    private let kugelbild = KugelView(frame: .zero)   // dreht sich nur innen: Druck und Livepuls liegen auf fab
+    private let kugelbild = KugelView(frame: .zero)   // dreht sich nur innen: Der Druck liegt auf fab
     private let ring = UIView()   // feiner Ring um die Kugel wie in der Simulation: 3 Punkte Abstand, 1,5 Punkte Strich
     private var akzent = AKZENT
 
@@ -317,6 +306,11 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
         halten.cancelsTouchesInView = true
         halten.isEnabled = false
         fab.addGestureRecognizer(halten)
+        drehen.maximumNumberOfTouches = 1
+        drehen.isEnabled = false
+        fab.addGestureRecognizer(drehen)
+        // Auf der Kugel dreht der Finger sie, daneben schiebt er weiter die Leiste.
+        band.panGestureRecognizer.require(toFail: drehen)
         fab.showsMenuAsPrimaryAction = false
         fab.tintColor = .white
         fab.accessibilityLabel = "Hubai"
@@ -737,6 +731,9 @@ struct ChatNachricht: Identifiable, Equatable {
     var imGespraech = false             // stammt aus einem Live-Gespräch: Darunter steht nie „Nochmal senden“
     var liveAuftrag = false             // dort erteilter Auftrag. Alles andere daraus ist nur mitgeschrieben, weder Frage noch Antwort
     var geteilt = false                 // Ergebnis zu einem geteilten Link: steht nur dazwischen, ist nie Hubais Antwort auf ihn
+    var von: String? = nil              // im Projekt: wer sonst hier schreibt, etwa der Koordinator in einem Thread
+    var threads: [ThreadZeile] = []     // im Projekt: hier gestartete Threads, als Karte zum Antippen
+    var weiter: Double? = nil           // im Projekt: Hubai schlägt vor, das hier an ein anderes Projekt zu geben
 
     var spracheTitel: String {
         guard let s = laenge else { return "Sprachnachricht" }
@@ -747,6 +744,67 @@ struct ChatNachricht: Identifiable, Equatable {
     static func ganz(_ roh: Any?) -> Int? {
         guard let d = roh as? Double else { return nil }
         return Int(exactly: d.rounded(.towardZero))
+    }
+}
+
+/// Ein Thread, wie er im Gespräch mit dem Koordinator steht.
+struct ThreadZeile: Equatable, Identifiable {
+    let id: String
+    let titel: String
+    let stand: String
+    let fertig: Int
+    let alle: Int
+    let frage: Bool
+
+    init?(_ roh: Any?) {
+        guard let t = roh as? [String: Any], let id = t["tid"] as? String, !id.isEmpty else { return nil }
+        self.id = id
+        titel = t["titel"] as? String ?? "Thread"
+        stand = t["stand"] as? String ?? ""
+        fertig = ChatNachricht.ganz(t["fertig"]) ?? 0
+        alle = ChatNachricht.ganz(t["alle"]) ?? 0
+        frage = t["frage"] as? Bool ?? false
+    }
+
+    var arbeitet: Bool { stand == "arbeitet" }
+    /// Eine Zeile Stand, höchstens drei Wörter
+    var zeile: String {
+        if frage { return "Braucht dich" }
+        if stand == "fertig" { return "Fertig" }
+        if alle > 0 { return "\(fertig) von \(alle)" }
+        return arbeitet ? "Läuft" : "Offen"
+    }
+    var symbol: String { frage ? "questionmark.circle.fill" : stand == "fertig" ? "checkmark.circle.fill" : arbeitet ? "circle.dotted" : "circle" }
+}
+
+/// Was ein Projekt-Gespräch über die Nachrichten hinaus zeigt: Checkliste und Stand eines Threads, Offenes beim Koordinator.
+struct ProjektStand: Equatable {
+    struct Punkt: Equatable { let text: String; let stand: String }
+    let stand: String
+    let punkte: [Punkt]
+    let fertig: Int
+    let alle: Int
+    let fragen: Int
+    let laufen: Int
+    let archiv: Bool
+    let fest: Bool          // aus Claude übernommen: Der Titel gehört dorthin
+
+    init(_ j: [String: Any]) {
+        func zahl(_ roh: Any?, _ k: String) -> Int { ChatNachricht.ganz((roh as? [String: Any])?[k]) ?? 0 }
+        stand = j["stand"] as? String ?? ""
+        punkte = (j["checkliste"] as? [[String: Any]] ?? []).compactMap { p in
+            (p["text"] as? String).map { Punkt(text: $0, stand: p["stand"] as? String ?? "") }
+        }
+        fertig = zahl(j["fortschritt"], "fertig"); alle = zahl(j["fortschritt"], "alle")
+        fragen = zahl(j["offen"], "fragen"); laufen = zahl(j["offen"], "laufen")
+        archiv = j["archiv"] as? Bool ?? false
+        fest = j["import"] as? Bool ?? false
+    }
+
+    /// „1 Frage · 2 laufen“, leer wenn beim Koordinator nichts offen ist
+    var offenes: String {
+        [fragen == 0 ? "" : fragen == 1 ? "1 Frage" : "\(fragen) Fragen", laufen == 0 ? "" : laufen == 1 ? "1 läuft" : "\(laufen) laufen"]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
 
@@ -973,6 +1031,23 @@ final class ChatModell: ObservableObject {
     @Published var titel: String
     var neuesAussehen = false
     @Published var projekt: ProjektInfo?
+    // Koordinator und Threads zeigen dieselbe Ansicht (Antonius 25.12.), nur mit diesen Angaben dazu.
+    @Published private(set) var team: ProjektStand?
+    @Published private(set) var aeltere = false     // davor gibt es noch mehr
+    private var abNachricht: Int?                    // ab wo er schon nachgeladen hat
+    private var ab = 0
+    private var marke: String?                       // Stand laut hubai: Ist er gleich, kommt der Verlauf nicht noch einmal
+    private var lauf: Double?
+    /// Woher er kam, etwa vom Koordinator in einen Thread. Der Pfeil führt dorthin zurück statt aus dem Chat.
+    private(set) var rueckweg: [(id: String, titel: String, stelle: String?)] = []
+    /// Nach „zurück“: die Nachricht, von der aus er weitergegangen ist
+    var sprungNach: String?
+    /// Welche Seite hinter einem neuen Chat offen ist. Geht einmal mit der ersten Nachricht mit.
+    var kontext: String?
+    /// Auf einer Seite schon abgeschickt: Der neue Chat sendet ihn beim Öffnen, genau einmal.
+    var auftrag: (text: String, sprache: Bool)?
+    /// Was die Seite als Entwurf mitgab, ist hier gesendet oder verworfen. Erst dann vergisst sie ihn.
+    var entwurfWeg: (() -> Void)?
     // Ein offenes Antwortmenü kann den Chatwechsel überleben. Ein neuer
     // Verlauf entwertet es auch bei gleichen IDs oder nach A → B → A.
     private(set) var antwortStand = UUID()
@@ -1031,14 +1106,20 @@ final class ChatModell: ObservableObject {
     private var erneutLaeuft = false              // Fehlerkarte „Nochmal versuchen“ läuft (nicht vom Sendestatus überschreiben)
     private let transport: SendeTransport = HubaiTransport()
 
-    init(id: String, titel: String) { self.id = id; self.titel = titel; if id == "neu" { geladen = true } }
-    var istNeu: Bool { id == "neu" }
+    init(id: String, titel: String) { self.id = id; self.titel = titel; if istNeu { geladen = true } }
+    var ort: ChatOrt { ChatOrt(id) }
+    var istNeu: Bool { ort.istNeu }
+    var imProjekt: Bool { ort.pid != nil }
+    /// In einem Projekt reiht hubai Nachrichten ein. Dort darf er weiterschreiben, während noch gearbeitet wird.
+    var reihtEin: Bool { imProjekt }
+    /// Hubai antwortet noch und nimmt hier gerade nichts an.
+    var belegt: Bool { laeuft && !reihtEin }
 
     func start() {
         guard !gesperrt, abfrage == nil else { return }
         abfrage = Task { [weak self] in
             while !Task.isCancelled, let s = self {
-                await s.laden()
+                await s.laden(takt: true)
                 await s.neuenChatFinden()
                 // Die Pause richtet sich nach dem Stand von jetzt: Nach dem Senden zählt sofort der kurze Takt, nicht der Rest der langen Ruhe.
                 let seit = Date()
@@ -1049,7 +1130,10 @@ final class ChatModell: ObservableObject {
         }
     }
     /// Sekunden bis zum nächsten Nachladen
-    private var takt: Double { laeuft ? 0.7 : freigaben.contains(where: \.offen) ? 1.2 : 6 }
+    private var takt: Double {
+        if imProjekt { return laeuft || freigaben.contains(where: \.offen) ? 2 : 5 } // dort gibt es keine Antwort Wort für Wort
+        return laeuft ? 0.7 : freigaben.contains(where: \.offen) ? 1.2 : 6
+    }
 
     // Eine Fotoauswahl pausiert nur das Nachladen. Eine echte Sperre
     // beendet diesen Controller dauerhaft, auch für ausstehende Antworten.
@@ -1073,16 +1157,34 @@ final class ChatModell: ObservableObject {
         kiUnklar = false
     }
 
+    /// Vom Koordinator in einen Thread und mit dem Pfeil wieder zurück
+    func hinein(_ neu: String, titel t: String = "", stelle: String? = nil) {
+        guard !gesperrt, neu != id else { return }
+        let weg = rueckweg + (istNeu ? [] : [(id: id, titel: titel, stelle: stelle)])
+        wechseln(neu, titel: t)
+        if id == neu { rueckweg = Array(weg.suffix(8)) }
+    }
+    /// false: Hier geht es nicht weiter zurück, der Pfeil schließt den Chat.
+    func zurueck() -> Bool {
+        guard !gesperrt, let ziel = rueckweg.last else { return false }
+        let weg = rueckweg.dropLast()
+        wechseln(ziel.id, titel: ziel.titel)
+        rueckweg = Array(weg)
+        sprungNach = ziel.stelle
+        return true
+    }
+
     /// Anderen Chat zeigen (Seitenleiste) oder neuen anfangen
     func wechseln(_ neu: String, titel t: String = "") {
         guard !gesperrt else { return }
+        let ziel = ChatOrt(neu)
         // „Neuer Chat“ mit ungeklärter Sendung: bleibt stehen, die Sendung gehört dorthin
-        if neu == "neu", id == "neu", vorgaenge.contains(where: { $0.chat == "neu" }) {
+        if ziel.istNeu, id == neu, vorgaenge.contains(where: { $0.chat == neu }) {
             melden("Bitte zuerst die offene Nachricht klären.")
             return
         }
         generation += 1
-        if !vorgaenge.contains(where: { $0.chat == "neu" }) { neuToken += 1 } // Ungeklärte Sendung im neuen Chat bleibt sichtbar, bis sie geklärt ist
+        if !vorgaenge.contains(where: { ChatOrt($0.chat).istNeu }) { neuToken += 1 } // Ungeklärte Sendung im neuen Chat bleibt sichtbar, bis sie geklärt ist
         sendet = false
         erneutLaeuft = false
         kiWechselt = false
@@ -1091,26 +1193,41 @@ final class ChatModell: ObservableObject {
         schirm = nil
         laufId = nil
         hinweis = nil
-        projekt = nil
+        if ziel.pid == nil || ziel.pid != projekt?.id { projekt = nil }
+        team = nil; aeltere = false; abNachricht = nil; ab = 0; marke = nil; lauf = nil; kontext = nil
+        rueckweg = []; sprungNach = nil
         rueckgabe = nil
         frischVergessen()
         id = neu; titel = t; nachrichten = []; freigaben = []; freigabeFehler = [:]; erneutGrund = [:]; unklar = []; schritte = []; entwurf = ""; laeuft = false; fehler = nil; angeheftet = false
-        geladen = neu == "neu"
+        geladen = ziel.istNeu
         sendetAktualisieren()
         blasenMischen()
-        if neu == "neu" { ki = UserDefaults.standard.string(forKey: "hubaiKi") ?? "auto" }
+        if ziel.istNeu { ki = UserDefaults.standard.string(forKey: "hubaiKi") ?? "auto" }
         Task { await laden() }
     }
 
-    func laden() async {
+    /// takt: regelmäßiges Nachladen. Nur dort reicht im Projekt die Antwort „unverändert“, sonst zählt immer der ganze Stand.
+    func laden(takt: Bool = false) async {
         guard !gesperrt, !istNeu else { return }
         abruf += 1
         let nummer = abruf
         let gen = generation
+        if !takt { marke = nil }
+        // „live“: Diese App zeigt die Live-Karte selbst. Ohne den Hinweis schickt hubai nur den Weg zu „Geräte live“ als Text.
+        var frage: [String: Any] = neuesAussehen ? ["id": id, "live": 1] : ["id": id]
+        if imProjekt {
+            if let marke { frage["marke"] = marke }
+            if let abNachricht { frage["ab"] = abNachricht }
+        }
         do {
-            // „live“: Diese App zeigt die Live-Karte selbst. Ohne den Hinweis schickt hubai nur den Weg zu „Geräte live“ als Text.
-            let j = try await HubaiAPI.post("chat", neuesAussehen ? ["id": id, "live": 1] : ["id": id])
+            let j = try await HubaiAPI.post("chat", frage)
             guard gen == generation, nummer == abruf else { return }
+            if let gleich = j["gleich"] as? Bool, gleich, geladen {
+                fehler = nil
+                geladenUm = Date()
+                unklaresKlaeren()
+                return
+            }
             guard let roh = j["nachrichten"] as? [[String: Any]] else {
                 fehler = "Der Chat konnte nicht aktualisiert werden."
                 return
@@ -1118,15 +1235,23 @@ final class ChatModell: ObservableObject {
             let neu: [ChatNachricht] = roh.enumerated().map { i, n in
                 let zeit = ChatNachricht.ganz(n["zeit"]).map { String($0) } ?? String(i)
                 let live = n["live"] as? [String] ?? []
-                return ChatNachricht(id: "\(i)-\(zeit)", wer: n["wer"] as? String ?? "", text: n["text"] as? String ?? "", ki: n["ki"] as? String, schritte: ChatSchritt.liste(n["schritte"]), dauer: ChatNachricht.ganz(n["dauer"]), anhaenge: n["anhaenge"] as? [String] ?? [], sprache: n["sprache"] as? Bool ?? false, gestoppt: n["gestoppt"] as? Bool ?? false, abo: ChatAbo(n["abo"]), zeit: ChatZeit.gueltig(n["zeit"]), kennung: n["kennung"] as? String, live: live, schirm: LiveSchirm(n["schirm"]), laufId: n["laufId"] as? String,
+                return ChatNachricht(id: n["id"] as? String ?? "\(i)-\(zeit)", wer: n["wer"] as? String ?? "", text: n["text"] as? String ?? "", ki: n["ki"] as? String, schritte: ChatSchritt.liste(n["schritte"]), dauer: ChatNachricht.ganz(n["dauer"]), anhaenge: n["anhaenge"] as? [String] ?? [], sprache: n["sprache"] as? Bool ?? false, gestoppt: n["gestoppt"] as? Bool ?? false, abo: ChatAbo(n["abo"]), zeit: ChatZeit.gueltig(n["zeit"]), kennung: n["kennung"] as? String, live: live, schirm: LiveSchirm(n["schirm"]), laufId: n["laufId"] as? String,
                     teil: (n["teil"] as? String).flatMap { $0.isEmpty ? nil : $0 }, startFehler: n["startFehler"] as? Bool ?? false,
                     imGespraech: n["live"] as? Bool ?? false, liveAuftrag: n["liveAuftrag"] as? Bool ?? false,
-                    geteilt: n["geteilt"] as? Bool ?? false)
+                    geteilt: n["geteilt"] as? Bool ?? false, von: n["von"] as? String,
+                    threads: (n["threads"] as? [Any] ?? []).compactMap(ThreadZeile.init), weiter: n["weiter"] as? Double)
             }
             angekommenErkennen(in: neu)
             if neuesAussehen {
                 let info = ProjektInfo(j["projekt"])
                 if projekt != info { projekt = info }
+            }
+            if imProjekt {
+                let t = ProjektStand(j)
+                if t != team { team = t }
+                ab = ChatNachricht.ganz(j["ab"]) ?? 0
+                if aeltere != (ab > 0) { aeltere = ab > 0 }
+                lauf = j["lauf"] as? Double
             }
             let live = ChatSchritt.liste(j["schritte"])
             if neuesAussehen && live != schritte { schritte = live }
@@ -1170,13 +1295,23 @@ final class ChatModell: ObservableObject {
             fehler = nil
             geladen = true
             geladenUm = Date()
+            marke = j["marke"] as? String
             unklaresKlaeren()
         } catch {
             guard gen == generation, nummer == abruf else { return }
             let e = error as NSError
-            fehler = e.domain == SendeFehler.domain && e.code == 404 ? "Diesen Chat gibt es nicht mehr."
+            fehler = e.domain == SendeFehler.domain && e.code == 404 ? (ort.tid != nil ? "Diesen Thread gibt es nicht mehr." : ort.koordinator ? "Dieses Projekt gibt es nicht mehr." : "Diesen Chat gibt es nicht mehr.")
                 : neuesAussehen && Self.funkloch(error) ? Self.funklochText : error.localizedDescription
         }
+    }
+
+    /// Ältere Nachrichten eines langen Projekt-Gesprächs dazuholen. Zurück kommt die Nachricht, die bis dahin oben stand.
+    func aeltereLaden() async -> String? {
+        guard aeltere, !gesperrt else { return nil }
+        let oben = nachrichten.first?.id, gen = generation
+        abNachricht = max(0, ab - 100)
+        await laden()
+        return gen == generation ? oben : nil
     }
 
     /// Der Chat fragt ohnehin alle paar Sekunden nach. Im Funkloch reicht das als ruhiger Hinweis statt einer roten Meldung.
@@ -1214,7 +1349,7 @@ final class ChatModell: ObservableObject {
     // Nachricht ausdrücklich zurückgenommen wird. Erneut gesendet wird nur auf Tippen, immer mit derselben Kennung.
 
     private func sichtbar(_ v: SendeVorgang) -> Bool {
-        !gesperrt && (v.chat == "neu" ? (id == "neu" && v.neuToken == neuToken) : v.chat == id)
+        !gesperrt && v.chat == id && (!ChatOrt(v.chat).istNeu || v.neuToken == neuToken)
     }
     private func index(_ kennung: String) -> Int? { vorgaenge.firstIndex { $0.auftrag.kennung == kennung } }
     private func sendetAktualisieren() {
@@ -1243,7 +1378,7 @@ final class ChatModell: ObservableObject {
     }
 
     /// Legt die Sendung an und zeigt die Blase. nil = es wurde nichts angelegt (Eingabe bleibt im Feld).
-    func beginnen(_ text: String, anhaenge: [String] = [], sprache: Bool = false, gespraech: Bool = false, gesehen: Double? = nil) -> String? {
+    func beginnen(_ text: String, anhaenge: [String] = [], sprache: Bool = false, gespraech: Bool = false, gesehen: Double? = nil, bezug: String? = nil) -> String? {
         if schreibtMit { melden(Self.mitschriftHinweis); return nil }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : text
         guard !gesperrt, !t.isEmpty || !anhaenge.isEmpty, !sendet else { return nil }
@@ -1253,10 +1388,11 @@ final class ChatModell: ObservableObject {
             return nil
         }
         Vorleser.shared.stopp()
-        let a = SendeAuftrag(kennung: SendeKennung.neu(), ziel: id, text: t, anhaenge: anhaenge, sprache: sprache, gespraech: gespraech, ki: istNeu ? ki : nil, gesehen: gesehen)
+        let a = SendeAuftrag(kennung: SendeKennung.neu(), ziel: id, text: t, anhaenge: anhaenge, sprache: sprache, gespraech: gespraech, ki: istNeu ? ki : nil, gesehen: gesehen, bezug: bezug, kontext: istNeu ? kontext : nil)
         vorgaenge.append(SendeVorgang(auftrag: a, chat: id, neuToken: neuToken, sprache: sprache))
         eigeneFrisch(a.kennung)
         blasenMischen()
+        entwurfWeg?(); entwurfWeg = nil
         return a.kennung
     }
 
@@ -1284,8 +1420,8 @@ final class ChatModell: ObservableObject {
 
     /// Zeigt die Blase mit dem bisher erkannten Text. nil = es wurde nichts angelegt (Eingabe bleibt im Feld).
     func diktatBeginnen(_ bisher: String, getippt: String?, anhaenge: [String], sekunden: Int) -> String? {
-        guard !gesperrt, !sendet, !laeuft, !offeneSendung, kiSperrhinweis == nil else { return nil }
-        let a = SendeAuftrag(kennung: SendeKennung.neu(), ziel: id, text: bisher, anhaenge: anhaenge, sprache: true, gespraech: false, ki: istNeu ? ki : nil)
+        guard !gesperrt, !sendet, !belegt, !offeneSendung, kiSperrhinweis == nil else { return nil }
+        let a = SendeAuftrag(kennung: SendeKennung.neu(), ziel: id, text: bisher, anhaenge: anhaenge, sprache: true, gespraech: false, ki: istNeu ? ki : nil, kontext: istNeu ? kontext : nil)
         // laeuft: Bis der Text da ist, gilt für Chatwechsel, KI-Wahl und weitere Nachrichten dasselbe wie beim Senden.
         vorgaenge.append(SendeVorgang(auftrag: a, zustand: .mitschrift, laeuft: true, chat: id, neuToken: neuToken, sprache: true, sekunden: sekunden, getippt: getippt))
         nachlaufBeginnen(a.kennung)
@@ -1305,6 +1441,7 @@ final class ChatModell: ObservableObject {
         guard !gesperrt, let i = mitschrift(kennung) else { return }
         vorgaenge[i].auftrag = vorgaenge[i].auftrag.mitText(text)
         vorgaenge[i].zustand = .sendet; vorgaenge[i].laeuft = false
+        if sichtbar(vorgaenge[i]) { entwurfWeg?(); entwurfWeg = nil }
         _ = await ausfuehren(kennung)
         if nachlaufFuer == kennung { nachlaufEnden() }
     }
@@ -1356,8 +1493,8 @@ final class ChatModell: ObservableObject {
             // Die Blase bleibt („Gesendet“), bis der Verlauf neu geladen ist; dann räumt sie sich selbst ab.
             vorgaenge[f].laeuft = false
             vorgaenge[f].zustand = .gesendet
-            if let neu = e.chatID, neu != id, vorgaenge[f].chat == "neu" {
-                generation += 1; id = neu; vorgaenge[f].chat = neu
+            if let neu = e.chatID, neu != id, ChatOrt(vorgaenge[f].chat).istNeu {
+                generation += 1; id = neu; vorgaenge[f].chat = neu; kontext = nil
                 if titel.isEmpty { titel = String(vorgaenge[f].auftrag.text.prefix(60)) }
             }
             sendetAktualisieren(); blasenMischen()
@@ -1470,10 +1607,11 @@ final class ChatModell: ObservableObject {
     }
 
     /// Antwort aus einer Frage-Karte. false: Es wurde nichts angelegt, die Karte bleibt offen.
-    func antworten(_ text: String, abgelehnt: @escaping (Bool) -> Bool) -> Bool {
+    /// frage: die Nachricht mit der Karte. In einem Projekt können mehrere Fragen offen sein, hubai ordnet die Antwort danach zu.
+    func antworten(_ text: String, frage: String? = nil, abgelehnt: @escaping (Bool) -> Bool) -> Bool {
         // Solange eine eigene Nachricht noch nicht im Verlauf steht, kennt das iPhone deren Zeit nicht
         let gesehen = vorgaenge.contains { sichtbar($0) } ? nil : nachrichten.compactMap(\.zeit).max()
-        guard let k = beginnen(text, gesehen: gesehen) else {
+        guard let k = beginnen(text, gesehen: gesehen, bezug: imProjekt ? frage : nil) else {
             if sendet && !schreibtMit { melden("Eine Nachricht geht gerade hinaus. Tippe danach noch einmal.") }
             return false
         }
@@ -1488,11 +1626,14 @@ final class ChatModell: ObservableObject {
         let gen = generation
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         var offen = false
-        do { _ = try await HubaiAPI.post("chat-stopp", ["id": id]) } catch { offen = true }
+        do { _ = try await HubaiAPI.post("chat-stopp", imProjekt && lauf != nil ? ["id": id, "lauf": lauf ?? 0] : ["id": id]) } catch { offen = true }
         guard gen == generation else { return }
         await laden()
         // Erst nach dem Nachladen: Oft ist Hubai da schon fertig, nur die Antwort ging verloren.
-        if offen, gen == generation, laeuft { melden("Stopp ist nicht bestätigt. Bitte noch einmal tippen.", 4) }
+        guard gen == generation else { return }
+        if offen, laeuft { melden("Stopp ist nicht bestätigt. Bitte noch einmal tippen.", 4) }
+        // Vor dem ersten Wort gestoppt: Es gibt keine Antwort, an der man es hören könnte.
+        if !offen, !laeuft, letzteNachricht?.wer == "du" { Ansage.sagen("Hubai wurde gestoppt.") }
     }
 
     /// Nur die Frage zur weiterhin angezeigten letzten Antwort wiederholen.
@@ -1581,12 +1722,15 @@ final class ChatModell: ObservableObject {
     }
     static let nichtAngekommen = "Das kam nicht an. Bitte tipp noch einmal."
     /// Um die es gerade geht. Das Ergebnis zu einem geteilten Link steht nur dazwischen. Mitgeschriebenes aus einem Live-Gespräch zählt nicht: Nach einem „Danke, tschüss“ bleibt die Karte zum Auftrag dran.
-    var letzteNachricht: ChatNachricht? { nachrichten.last(where: { $0.wer != "system" && !$0.geteilt && (!$0.imGespraech || $0.liveAuftrag) }) }
+    var letzteNachricht: ChatNachricht? { nachrichten.last(where: { $0.wer != "system" && $0.wer != "threads" && !$0.geteilt && (!$0.imGespraech || $0.liveAuftrag) }) }
+
+    /// Was zuletzt gesagt wurde. Hinweise und die Karte mit gestarteten Threads stehen nur darunter.
+    var zuletzt: ChatNachricht? { nachrichten.last(where: { $0.wer != "threads" && $0.wer != "system" }) }
 
     /// Seine letzte Nachricht liegt auf hubai, aber niemand arbeitet daran, etwa nach einem Neustart.
     /// Nie für Mitgeschriebenes aus einem Live-Gespräch: Dahinter kann ein älterer Auftrag stehen, der sonst zweimal liefe.
     var ohneReaktion: ChatNachricht? {
-        guard geladen, !istNeu, !laeuft, let n = nachrichten.last(where: { !$0.geteilt }), n.wer == "du", n.sende == nil, !n.imGespraech,
+        guard geladen, !istNeu, !imProjekt, !laeuft, let n = nachrichten.last(where: { !$0.geteilt }), n.wer == "du", n.sende == nil, !n.imGespraech,
               let zeit = n.zeit, Date().timeIntervalSince1970 * 1000 - zeit > 15_000 else { return nil }
         return n
     }
@@ -1625,7 +1769,7 @@ final class ChatModell: ObservableObject {
     // Kopfmenü und Seitenleiste verwenden dieselbe Bestätigung. Auch nach
     // A → B → A gehört ein alter Dialog nicht zum neu geöffneten Chat.
     func chatAendern(_ aktion: ChatAktion, chat: String, von stand: ChatStand) async -> Bool {
-        guard !gesperrt, stand == menueStand, chat != "neu",
+        guard !gesperrt, stand == menueStand, !ChatOrt(chat).istNeu,
               !chat.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         guard !menueAktiv else { melden("Eine Änderung läuft noch."); return false }
         let hier = chat == id
@@ -1672,7 +1816,8 @@ final class ChatModell: ObservableObject {
                 melden(an ? "Angeheftet" : "Nicht mehr angeheftet")
             case .loeschen:
                 vorgaenge.removeAll { $0.chat == chat } // Mit dem Chat ist auch seine offene Nachricht weg
-                if hier { wechseln("neu") }
+                // Aus einem Thread geht es dorthin zurück, wo er herkam, sonst zu seinem Koordinator.
+                if hier, !zurueck() { wechseln(ort.pid.map { "projekt:" + $0 } ?? "neu") }
                 if schonWeg { melden("Diesen Chat gibt es nicht mehr.", 4) }
             }
             return true
@@ -1683,6 +1828,26 @@ final class ChatModell: ObservableObject {
             let klar = e.domain == SendeFehler.domain && [400, 403, 404, 409, 422].contains(e.code)
             melden(klar ? "Nicht geändert: " + e.localizedDescription : "Änderung unbestätigt. Bitte prüfe die Chatliste.", 4)
             return false
+        }
+    }
+
+    /// Thread abschließen oder wieder öffnen
+    func fertigSetzen(_ fertig: Bool, von stand: ChatStand) async {
+        guard !gesperrt, stand == menueStand, let pid = ort.pid, let tid = ort.tid else { return }
+        guard !menueAktiv else { melden("Eine Änderung läuft noch."); return }
+        menueAktiv = true
+        defer { menueAktiv = false }
+        let soll = fertig ? "fertig" : "offen"
+        do {
+            let j = try await HubaiAPI.post("thread-stand", ["pid": pid, "tid": tid, "stand": soll])
+            guard stand == menueStand else { return }
+            guard j["stand"] as? String == soll else { throw URLError(.badServerResponse) }
+            melden(fertig ? "Fertig" : "Wieder geöffnet")
+            await laden()
+        } catch {
+            guard stand == menueStand else { return }
+            let e = error as NSError
+            melden(e.domain == SendeFehler.domain && e.code < 500 ? "Nicht geändert: " + e.localizedDescription : "Änderung unbestätigt. Bitte noch einmal versuchen.", 4)
         }
     }
 
@@ -1943,28 +2108,6 @@ struct ChatUmgebung {
     var schliessen: () -> Void = {}
 }
 
-private enum HubaiReiter: String, CaseIterable {
-    case start = "Start", chats = "Chats", projekte = "Projekte", live = "Live"
-
-    var symbol: String {
-        switch self {
-        case .start: return "house"
-        case .chats: return "bubble.left.and.bubble.right"
-        case .projekte: return "folder"
-        case .live: return "waveform.path.ecg"
-        }
-    }
-
-    var ziel: [String: Any] {
-        switch self {
-        case .start: return ["b": "hubai"]
-        case .chats: return ["b": "hubai", "teil": "chats"]
-        case .projekte: return ["b": "hubai", "teil": "projekte"]
-        case .live: return ["b": "live", "hb": 1]
-        }
-    }
-}
-
 // Dieselbe Grenze je Datei wie /z/hochladen. Ein Größenfehler bleibt an
 // der Kachel, damit keine unvollständige Auswahl gesendet werden kann.
 private enum AnhangImport: LocalizedError {
@@ -2085,14 +2228,13 @@ struct ChatAnsicht: View {
         self.start = start
     }
     private var akzent: Color { stil.akzent }
-    @ScaledMetric(relativeTo: .caption) private var kopfMinimum: CGFloat = 135
     @Environment(\.dynamicTypeSize) private var schriftstufe
+    @Environment(\.accessibilityVoiceOverEnabled) private var vorlesehilfe   // dann stehen die Knöpfe unter jeder Antwort
     @State private var eingabe = ""
     @State private var auswahl: [PhotosPickerItem] = []
     @State private var fotosAuf = false
     @State private var dateienAuf = false
     @State private var kameraAuf = false
-    @State private var platzFuerKamera = false
     @State private var anhangEntwuerfe: [AnhangEntwurf] = []
     @State private var anhangLeser: [UUID: Task<Data, Error>] = [:]
     @State private var dateiDetails: DateiDetails?
@@ -2127,10 +2269,12 @@ struct ChatAnsicht: View {
     @State private var loeschenFrage = false
     @State private var nameZiel: ChatStand?
     @State private var loeschZiel: ChatStand?
+    @State private var checklisteAuf = false
+    @State private var schritteAuf = false
+    @State private var antippZeit = Date.distantPast
+    @State private var angetippt: String?       // ältere Antwort, unter der gerade die Knöpfe stehen
     @ObservedObject private var bewertungen = ChatBewertungen.gemeinsam
     @State private var gestartet = false
-    @State private var wechselZiel: HubaiReiter?
-    @State private var wechselt = false
     @State private var schreibt = false     // folgt dem Fokus, nur für den weichen Rand der Eingabe
     @State private var gesendetUm = Date.distantPast
     /// Nach dem Senden liegt an derselben Stelle „Live“ oder „Stopp“. Ein zweiter schneller Tipp gilt noch der Nachricht.
@@ -2159,7 +2303,6 @@ struct ChatAnsicht: View {
                 kopf
                 if m.istNeu && m.nachrichten.isEmpty && !m.laeuft {
                     if umgebung.neu {
-                        reiterLeiste
                         GeometryReader { platz in
                             ScrollView {
                                 leerAnsicht.frame(minHeight: platz.size.height)
@@ -2224,7 +2367,25 @@ struct ChatAnsicht: View {
         }
     }
 
-    var body: some View {
+    /// Zurückgenommene Sendung oder eine Vorlage von der Seite: Text und Anhänge kommen ins Feld, Eigenes bleibt darunter stehen.
+    private func auftragSenden() {
+        guard let a = m.auftrag else { return }
+        m.auftrag = nil
+        guard a.text.utf16.count <= 20000, let kennung = m.beginnen(a.text, sprache: a.sprache) else { eingabe = a.text; return }
+        gesendetUm = Date()
+        Task { _ = await m.ausfuehren(kennung) }
+    }
+    private func rueckgabeNehmen(_ r: SendeRueckgabe?) {
+        guard let r else { return }
+        eingabe = [r.text, eingabe].filter { !$0.isEmpty }.joined(separator: "\n")
+        anhangEntwuerfe = r.anhaenge.map { AnhangEntwurf(pfad: $0) } + anhangEntwuerfe.filter { e in !r.anhaenge.contains { $0 == e.pfad } }
+        if r.sprache { ausSprache = true }
+        if let grund = r.grund { if umgebung.neu { entwurfFehler = grund } else { m.melden(grund) } }
+        m.rueckgabe = nil
+    }
+
+    // In zwei Teilen: An einem Stück braucht der Übersetzer zu lange.
+    private var chatRahmen: some View {
         chatInhalt
         .transaction { t in
             if systemRuhe || stil.wenigBewegung {
@@ -2267,6 +2428,10 @@ struct ChatAnsicht: View {
             }
             .ignoresSafeArea()
         }
+    }
+
+    var body: some View {
+        chatRahmen
         // Im neuen Aussehen bleibt der Chat beim Zoomen in der Ansichtshierarchie.
         .overlay {
             if umgebung.neu, let v = vollbild {
@@ -2290,7 +2455,7 @@ struct ChatAnsicht: View {
             get: { umgebung.neu ? nil : vollbild }, set: { if !umgebung.neu { vollbild = $0 } }
         )) { v in galerie(v) }
         .confirmationDialog(verlustFrage, isPresented: $verlassen, titleVisibility: .visible) {
-            Button("Trotzdem schließen", role: .destructive) { umgebung.schliessen() }
+            Button(m.rueckweg.isEmpty ? "Trotzdem schließen" : "Verwerfen", role: .destructive) { weggehen() }
             Button("Weiter bearbeiten", role: .cancel) {}
         }
         .fullScreenCover(isPresented: $sprachmodus) { SprachModus(m: m, stil: stil, schliessen: { sprachmodus = false }) }
@@ -2299,7 +2464,13 @@ struct ChatAnsicht: View {
         .sheet(item: $schrittAuswahl) { auswahl in
             ArbeitsschritteBlatt(modell: m, auswahl: auswahl)
         }
-        .alert("Chat umbenennen", isPresented: $umbenennenAuf, presenting: nameZiel) { ziel in
+        .background {
+            // Eigene Ebene: Mehr Blätter an derselben Ansicht überfordern den Übersetzer.
+            Color.clear
+                .sheet(isPresented: $checklisteAuf) { ChecklisteBlatt(modell: m) }
+                .sheet(isPresented: $schritteAuf) { ThreadSchritteBlatt(modell: m) }
+        }
+        .alert("Umbenennen", isPresented: $umbenennenAuf, presenting: nameZiel) { ziel in
             TextField("Name", text: $neuerName)
             Button("Sichern") {
                 let t = neuerName
@@ -2307,7 +2478,7 @@ struct ChatAnsicht: View {
             }
             Button("Abbrechen", role: .cancel) {}
         }
-        .confirmationDialog("Chat löschen?", isPresented: $loeschenFrage, titleVisibility: .visible, presenting: loeschZiel) { ziel in
+        .confirmationDialog(m.imProjekt ? "Thread löschen?" : "Chat löschen?", isPresented: $loeschenFrage, titleVisibility: .visible, presenting: loeschZiel) { ziel in
             Button("Löschen", role: .destructive) {
                 Task { await chatAktion(.loeschen, chat: ziel.id, von: ziel) }
             }
@@ -2316,6 +2487,8 @@ struct ChatAnsicht: View {
             m.start()
             guard !gestartet else { return }
             gestartet = true
+            rueckgabeNehmen(m.rueckgabe)
+            auftragSenden()
             switch start {
             case "sprache": DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { sprachmodus = true }
             case "foto": DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
@@ -2330,14 +2503,7 @@ struct ChatAnsicht: View {
             }
         }
         // Am immer vorhandenen Rahmen: Im neuen Chat verschwindet der Verlauf zusammen mit der einzigen Sendeblase.
-        .onChange(of: m.rueckgabe) { r in
-            guard let r = r else { return }
-            eingabe = [r.text, eingabe].filter { !$0.isEmpty }.joined(separator: "\n")
-            anhangEntwuerfe = r.anhaenge.map { AnhangEntwurf(pfad: $0) } + anhangEntwuerfe.filter { e in !r.anhaenge.contains { $0 == e.pfad } }
-            if r.sprache { ausSprache = true }
-            if let grund = r.grund { if umgebung.neu { entwurfFehler = grund } else { m.melden(grund) } }
-            m.rueckgabe = nil
-        }
+        .onChange(of: m.rueckgabe) { rueckgabeNehmen($0) }
         .onChange(of: vollbild?.id) { id in
             if umgebung.neu && id != nil { fokus = false }
         }
@@ -2369,7 +2535,8 @@ struct ChatAnsicht: View {
     }
 
     private var verlustFrage: String {
-        m.schreibtMit ? "Deine Sprachnachricht wird noch mitgeschrieben. Beim Verlassen geht sie verloren." :
+        // Zurück im selben Projekt bleiben offene Nachrichten in ihrem Thread stehen, nur der Entwurf geht weg.
+        !m.rueckweg.isEmpty ? "Entwurf verwerfen?" : m.schreibtMit ? "Deine Sprachnachricht wird noch mitgeschrieben. Beim Verlassen geht sie verloren." :
             m.ungeklaert ? "Eine Nachricht ist noch nicht bestätigt. Ihr Text geht beim Verlassen verloren." : "Entwurf verwerfen?"
     }
 
@@ -2389,14 +2556,14 @@ struct ChatAnsicht: View {
         a.oeffnen = umgebung.oeffnen
         a.teilen = umgebung.teilen
         a.web = umgebung.web
-        let mid = m.id
+        let mid = m.id, imProjekt = m.imProjekt
         a.gehe = { z in
             guard !wechselGesperrt else {
                 m.melden(m.schreibtMit ? ChatModell.mitschriftHinweis : mic.hoert || mic.prueft ? "Bitte zuerst das Diktat abschließen." : "Bitte zuerst den Entwurf abschließen.")
                 return
             }
-            var z = z; if z["b"] as? String == "hubai" { z["id"] = mid }; seiteOeffnen(z) }
-        a.senden = { t, abgelehnt in m.antworten(t, abgelehnt: abgelehnt) }
+            var z = z; if z["b"] as? String == "hubai", !imProjekt { z["id"] = mid }; seiteOeffnen(z) }
+        a.senden = { t, frage, abgelehnt in m.antworten(t, frage: frage, abgelehnt: abgelehnt) }
         a.fragen = { p in
             if !anhaenge.contains(p) {
                 guard hatAnhangplatz() else { return }
@@ -2409,7 +2576,6 @@ struct ChatAnsicht: View {
         return a
     }
 
-    // MARK: Kopf (H2): Chats, Titel mit KI-Wahl, neuer Chat
     private static let kiNamen: [(String, String, String)] = [("auto", "Automatisch", "sparkles"), ("claude", "Claude", "asterisk"), ("chatgpt", "ChatGPT", "circle.hexagongrid"), ("gemini", "Gemini", "diamond")]
     private var kiName: String {
         if m.kiWechselt { return "Wechsel …" }
@@ -2419,8 +2585,7 @@ struct ChatAnsicht: View {
     }
 
     private func menuePasst(_ stand: ChatStand, liste: Bool = false) -> Bool {
-        !m.gesperrt && stand == m.menueStand && !wechselt && wechselZiel == nil &&
-        !verlassen && seitenleiste == liste
+        !m.gesperrt && stand == m.menueStand && !verlassen && seitenleiste == liste
     }
 
     @discardableResult
@@ -2437,50 +2602,203 @@ struct ChatAnsicht: View {
         return ok
     }
 
-    private var kopf: some View {
-        let chatID = m.id
+    // MARK: Kopf (Antonius 25.12.): in jedem Chat gleich, egal wie er geöffnet wurde. Pfeil, Titel, Stift. Alles Übrige steht hinter dem Titel.
+    @ViewBuilder private var kopf: some View {
+        if umgebung.neu { kopfNeu } else { kopfAlt }
+    }
+
+    private var kopfNeu: some View {
+        HStack(spacing: 4) {
+            Button { zurueckTippen() } label: {
+                Label("Zurück", systemImage: "chevron.left").labelStyle(.iconOnly)
+                    .font(.system(size: 18, weight: .semibold)).foregroundColor(akzent)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }.buttonStyle(DruckStil(ruhig: stil.wenigBewegung))
+            Menu { kopfMenue } label: { kopfAuswahl }
+                .frame(maxWidth: .infinity)
+            rundKnopf("square.and.pencil", m.imProjekt ? "Neuer Thread" : "Neuer Chat") {
+                Vorleser.shared.stopp()
+                // Aus einem Projekt führt der Pfeil auch vom neuen Thread wieder dorthin zurück
+                withAnimation(.easeOut(duration: 0.2)) { if m.imProjekt { m.hinein(m.ort.daneben) } else { m.wechseln(m.ort.daneben) } }
+                fokus = true
+            }
+            .disabled(wechselGesperrt || m.team?.archiv == true)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background { stil.frost.ignoresSafeArea(edges: .top).overlay(alignment: .bottom) { trennlinie } }
+    }
+
+    /// Aus einem Thread zurück zum Koordinator, sonst aus dem Chat. Offene Nachrichten bleiben im Thread stehen.
+    private func zurueckTippen() {
+        if m.rueckweg.isEmpty ? entwurfAktiv || m.ungeklaert : entwurfAktiv { verlassen = true; return }
+        guard !m.sendet || m.rueckweg.isEmpty else { m.melden("Eine Nachricht geht gerade hinaus."); return }
+        weggehen()
+    }
+    private func weggehen() {
+        if m.rueckweg.isEmpty { umgebung.schliessen(); return }
+        Vorleser.shared.stopp()
+        entwurfVerwerfen()
+        withAnimation(.easeOut(duration: 0.2)) { _ = m.zurueck() }
+    }
+    private func entwurfVerwerfen() {
+        mic.abbrechen()
+        for laeuft in anhangLeser.values { laeuft.cancel() }
+        eingabe = ""; anhangEntwuerfe = []; entwurfFehler = nil; ausSprache = false
+    }
+
+    private var kopfName: String {
+        if m.istNeu { return m.imProjekt ? "Neuer Thread" : "Neuer Chat" }
+        return m.titel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Hubai" : m.titel
+    }
+
+    /// Kleine Zeile unter dem Titel. Im normalen Chat ohne Projekt steht dort nichts.
+    private var kopfZeile: String? {
+        if m.kiWechselt { return "KI wechselt …" }
+        if m.kiUnklar { return "KI wählen" }
+        if m.ort.koordinator { return m.team?.archiv == true ? "Projekt · Archiv" : "Projekt" }
+        let teile = [m.projekt?.name, m.team.flatMap { $0.alle > 0 ? "\($0.fertig) von \($0.alle)" : $0.stand == "fertig" ? "Fertig" : nil }]
+        let zeile = teile.compactMap { $0 }.joined(separator: " · ")
+        return zeile.isEmpty ? nil : zeile
+    }
+
+    private var kopfAuswahl: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                Text(kopfName).font(.subheadline.weight(.semibold)).lineLimit(schriftstufe.isAccessibilitySize ? 2 : 1)
+                Image(systemName: "chevron.down").font(.caption2.bold()).foregroundColor(stil.leise).accessibilityHidden(true)
+            }
+            .foregroundColor(stil.text)
+            if let zeile = kopfZeile {
+                Text(zeile).font(.caption).monospacedDigit().foregroundColor(stil.leise).lineLimit(1)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text([kopfName, kopfZeile].compactMap { $0 }.joined(separator: ", ")))
+        .accessibilityHint("Öffnet das Menü")
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    /// Höchstens sechs Einträge, ein bis zwei Wörter, Löschen zuletzt.
+    @ViewBuilder private var kopfMenue: some View {
+        let stand = m.menueStand
+        Section {
+            if m.ort.koordinator {
+                projektSeite("Threads", "list.bullet", ["teil": "threads"])
+                projektSeite("Notizen", "note.text", ["teil": "notizen"])
+                projektSeite("Dateien", "folder", ["teil": "dateien"])
+                kiMenue(stand)
+                projektSeite("Einstellungen", "gearshape", ["teil": "threads", "einst": 1])
+            } else if m.ort.tid != nil {
+                threadMenue(stand)
+            } else {
+                Button { fokus = false; leisteOeffnen() } label: { Label("Alle Chats", systemImage: "bubble.left.and.bubble.right") }
+                    .disabled(wechselGesperrt)
+                kiMenue(stand)
+                if !m.istNeu { chatMenue(stand) }
+            }
+        } header: { if kopfName.count > 28 { Text(kopfName) } } // passt nicht in den Kopf, hier steht der Titel ganz
+        if m.geladen, !m.istNeu, !m.ort.koordinator, !(m.imProjekt && m.laeuft) {
+            Section {
+                Button(role: .destructive) {
+                    guard menuePasst(stand) else { return }
+                    loeschZiel = stand; loeschenFrage = true
+                } label: { Label("Löschen", systemImage: "trash") }
+            }
+        }
+    }
+
+    @ViewBuilder private func chatMenue(_ stand: ChatStand) -> some View {
+        let an = !m.angeheftet
+        umbenennenKnopf(stand)
+        Button { Task { await chatAktion(.anheften(an), chat: stand.id, von: stand) } } label: {
+            Label(an ? "Anheften" : "Lösen", systemImage: an ? "pin" : "pin.slash")
+        }
+        Button {
+            guard menuePasst(stand) else { return }
+            umgebung.teilenText(m.alsText)
+        } label: { Label("Teilen", systemImage: "square.and.arrow.up") }
+    }
+
+    @ViewBuilder private func threadMenue(_ stand: ChatStand) -> some View {
+        if let team = m.team, !team.punkte.isEmpty {
+            Button { checklisteAuf = true } label: { Label("Checkliste", systemImage: "checklist") }
+        }
+        if m.laeuft {
+            Button { schritteAuf = true } label: { Label("Schritte", systemImage: "list.bullet") }
+        }
+        kiMenue(stand)
+        if m.team?.fest != true { umbenennenKnopf(stand) }
+        if !m.laeuft, let team = m.team {
+            let fertig = team.stand == "fertig"
+            Button { Task { await m.fertigSetzen(!fertig, von: stand) } } label: {
+                Label(fertig ? "Öffnen" : "Fertig", systemImage: fertig ? "arrow.uturn.backward" : "checkmark.circle")
+            }
+        }
+    }
+
+    private func umbenennenKnopf(_ stand: ChatStand) -> some View {
+        Button {
+            guard menuePasst(stand) else { return }
+            neuerName = m.titel; nameZiel = stand; umbenennenAuf = true
+        } label: { Label("Umbenennen", systemImage: "pencil") }
+    }
+
+    private func kiMenue(_ stand: ChatStand) -> some View {
+        Menu {
+            ForEach(Self.kiNamen, id: \.0) { k in
+                Button { Task { guard menuePasst(stand) else { return }; await m.kiSetzen(k.0) } } label: { Label(k.1, systemImage: m.geladen && !m.kiWechselt && !m.kiUnklar && m.ki == k.0 ? "checkmark" : k.2) }
+                    .disabled(!m.geladen || m.kiWechselt || m.sendet)
+            }
+        } label: { Label("KI · " + kiName, systemImage: "sparkles") }
+    }
+
+    private func projektSeite(_ name: String, _ symbol: String, _ ziel: [String: Any]) -> some View {
+        Button {
+            guard let pid = m.ort.pid else { return }
+            aktionen.gehe(ziel.merging(["b": "projekte", "pid": pid]) { alt, _ in alt })
+        } label: { Label(name, systemImage: symbol) }
+    }
+
+    private func leisteOeffnen() {
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = true }
+    }
+
+    /// Kopf im alten Aussehen (H2): Chats, Titel mit KI-Wahl, neuer Chat
+    private var kopfAlt: some View {
         let stand = m.menueStand
         let an = !m.angeheftet
-        let chats = rundKnopf(umgebung.neu ? "bubble.left.and.bubble.right" : "line.3.horizontal", "Alle Chats") { fokus = false; withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = true } }
-            .disabled(wechselGesperrt)
-        let neu = rundKnopf("square.and.pencil", "Neuer Chat") { Vorleser.shared.stopp(); withAnimation(.easeOut(duration: 0.2)) { m.wechseln("neu") }; fokus = true }
-            .disabled(wechselGesperrt)
-        let menue = Menu {
-            Section("KI") {
-                ForEach(Self.kiNamen, id: \.0) { k in
-                    Button { Task { guard menuePasst(stand) else { return }; await m.kiSetzen(k.0) } } label: { Label(k.1, systemImage: m.geladen && !m.kiWechselt && !m.kiUnklar && m.ki == k.0 ? "checkmark" : k.2) }
-                        .disabled(!m.geladen || m.kiWechselt || m.sendet)
+        return HStack(spacing: 10) {
+            rundKnopf("line.3.horizontal", "Alle Chats") { fokus = false; leisteOeffnen() }
+                .disabled(wechselGesperrt)
+            Spacer(minLength: 0)
+            Menu {
+                Section("KI") {
+                    ForEach(Self.kiNamen, id: \.0) { k in
+                        Button { Task { guard menuePasst(stand) else { return }; await m.kiSetzen(k.0) } } label: { Label(k.1, systemImage: m.geladen && !m.kiWechselt && !m.kiUnklar && m.ki == k.0 ? "checkmark" : k.2) }
+                            .disabled(!m.geladen || m.kiWechselt || m.sendet)
+                    }
                 }
-            }
-            if !m.istNeu {
-                Section {
-                    if umgebung.neu {
+                if !m.istNeu {
+                    Section {
+                        umbenennenKnopf(stand)
+                        Button { Task { await chatAktion(.anheften(an), chat: stand.id, von: stand) } } label: {
+                            Label(an ? "Anheften" : "Nicht mehr anheften", systemImage: an ? "pin" : "pin.slash")
+                        }
                         Button {
-                            guard chatID == m.id, !m.istNeu else { return }
-                            auswahlText = AuswahlTextEintrag(text: kopfDetails)
-                        } label: { Label("Chatname und Projekt anzeigen", systemImage: "info.circle") }
+                            guard menuePasst(stand) else { return }
+                            umgebung.teilenText(m.alsText)
+                        } label: { Label("Chat teilen", systemImage: "square.and.arrow.up") }
+                        Button(role: .destructive) {
+                            guard menuePasst(stand) else { return }
+                            loeschZiel = stand; loeschenFrage = true
+                        } label: { Label("Löschen", systemImage: "trash") }
                     }
-                    Button {
-                        guard menuePasst(stand) else { return }
-                        neuerName = m.titel; nameZiel = stand; umbenennenAuf = true
-                    } label: { Label("Umbenennen", systemImage: "pencil") }
-                    Button { Task { await chatAktion(.anheften(an), chat: stand.id, von: stand) } } label: {
-                        Label(an ? "Anheften" : "Nicht mehr anheften", systemImage: an ? "pin" : "pin.slash")
-                    }
-                    Button {
-                        guard menuePasst(stand) else { return }
-                        umgebung.teilenText(m.alsText)
-                    } label: { Label("Chat teilen", systemImage: "square.and.arrow.up") }
-                    Button(role: .destructive) {
-                        guard menuePasst(stand) else { return }
-                        loeschZiel = stand; loeschenFrage = true
-                    } label: { Label("Löschen", systemImage: "trash") }
                 }
-            }
-        } label: {
-            if umgebung.neu {
-                kopfAuswahl
-            } else {
+            } label: {
                 HStack(spacing: 7) {
                     if let projekt = m.projekt {
                         ProjektIcon(info: projekt)
@@ -2488,7 +2806,7 @@ struct ChatAnsicht: View {
                         Circle().fill(LinearGradient(colors: [Color(red: 0.3, green: 0.55, blue: 1), Color(red: 0.72, green: 0.58, blue: 1)], startPoint: .topLeading, endPoint: .bottomTrailing)).frame(width: 16, height: 16)
                     }
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(m.projekt?.name ?? (umgebung.neu || m.istNeu || m.titel.isEmpty ? "Hubai" : m.titel)).font(.subheadline.weight(.semibold)).foregroundColor(stil.text).lineLimit(1)
+                        Text(m.projekt?.name ?? (m.istNeu || m.titel.isEmpty ? "Hubai" : m.titel)).font(.subheadline.weight(.semibold)).foregroundColor(stil.text).lineLimit(1)
                         Text(kiName).font(.caption2).foregroundColor(stil.leise)
                     }
                     Image(systemName: "chevron.down").font(.caption2.weight(.bold)).foregroundColor(stil.leise)
@@ -2498,112 +2816,19 @@ struct ChatAnsicht: View {
                 .overlay(Capsule().stroke(stil.rand, lineWidth: 0.5))
                 .frame(maxWidth: 240)
             }
-        }
-
-        return Group {
-            if umgebung.neu {
-                let links = HStack(spacing: 8) {
-                    Button {
-                        if entwurfAktiv || m.ungeklaert { verlassen = true } else { umgebung.schliessen() }
-                    } label: {
-                        Label("Zurück", systemImage: "chevron.left").labelStyle(.iconOnly)
-                            .font(.system(size: 18, weight: .semibold)).foregroundColor(akzent)
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
-                    }.buttonStyle(DruckStil(ruhig: stil.wenigBewegung))
-                    chats
-                }
-                // Erst symmetrisch, dann die freie Breite rechts nutzen.
-                // Lange Namen nutzen danach die verbleibende Breite mit zwei Textzeilen.
-                // Große Schrift behält die Ausweichzeile über die ganze Breite.
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        links
-                        menue.fixedSize(horizontal: true, vertical: false).frame(maxWidth: .infinity)
-                        neu.frame(width: 96, alignment: .trailing)
-                    }
-                    HStack(spacing: 8) {
-                        links
-                        menue.fixedSize(horizontal: true, vertical: false).frame(maxWidth: .infinity)
-                        neu
-                    }
-                    HStack(spacing: 8) {
-                        links
-                        menue.frame(minWidth: kopfMinimum, idealWidth: kopfMinimum, maxWidth: .infinity)
-                        neu
-                    }
-                    VStack(spacing: 4) {
-                        HStack(spacing: 8) {
-                            links
-                            Spacer(minLength: 0)
-                            neu
-                        }
-                        menue
-                    }
-                }
-            } else {
-                HStack(spacing: 10) {
-                    chats
-                    Spacer(minLength: 0)
-                    menue
-                    Spacer(minLength: 0)
-                    neu
-                }
-            }
+            Spacer(minLength: 0)
+            rundKnopf("square.and.pencil", "Neuer Chat") { Vorleser.shared.stopp(); withAnimation(.easeOut(duration: 0.2)) { m.wechseln("neu") }; fokus = true }
+                .disabled(wechselGesperrt)
         }
         .padding(.horizontal, 14)
-        .padding(.top, umgebung.neu ? 5 : 12)
+        .padding(.top, 12)
         .padding(.bottom, 6)
-        .background { kopfGrund }
-    }
-
-    @ViewBuilder private var kopfGrund: some View {
-        if umgebung.neu {
-            stil.frost.ignoresSafeArea(edges: .top).overlay(alignment: .bottom) { trennlinie }
-        } else { stil.bg.ignoresSafeArea(edges: .top) }
-    }
-
-    private var kopfName: String {
-        if !m.istNeu && !m.titel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return m.titel }
-        return m.projekt?.name ?? "Hubai"
-    }
-
-    private var kopfDetails: String {
-        if let projekt = m.projekt?.name, projekt != kopfName {
-            return "\(kopfName)\nProjekt: \(projekt)"
-        }
-        return kopfName
-    }
-
-    private var kopfAuswahl: some View {
-        let name = kopfName
-        return HStack(spacing: 4) {
-            VStack(spacing: 0) {
-                Text(name).font(.subheadline.weight(.semibold)).lineLimit(2)
-                HStack(spacing: 4) {
-                    if let projekt = m.projekt?.name, projekt != name {
-                        Text(projekt).font(.caption).lineLimit(1)
-                        Text("·").font(.caption)
-                    }
-                    Text(kiName).font(.caption).lineLimit(nil).layoutPriority(1)
-                }
-            }
-            .multilineTextAlignment(.center)
-            Image(systemName: "chevron.down").font(.caption2.bold()).accessibilityHidden(true)
-        }
-        .foregroundColor(stil.text)
-        .padding(.horizontal, 8).padding(.vertical, 4)
-        .frame(minHeight: 44)
-        .fixedSize(horizontal: false, vertical: true)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(m.istNeu ? Text("\(name), KI auswählen") : Text("\(kopfDetails), KI auswählen und Chatmenü öffnen"))
-        .accessibilityAddTraits(.isHeader)
-        .accessibilityValue(Text(kiName))
+        .background { stil.bg.ignoresSafeArea(edges: .top) }
     }
 
     private func rundKnopf(_ s: String, _ name: String, _ tippen: @escaping () -> Void) -> some View {
         Button(action: tippen) {
-            Image(systemName: s).font(.system(size: umgebung.neu ? 18 : 16, weight: umgebung.neu ? .medium : .semibold)).foregroundColor(stil.text)
+            Image(systemName: s).font(.system(size: umgebung.neu ? 18 : 16, weight: umgebung.neu ? .medium : .semibold)).foregroundColor(umgebung.neu ? akzent : stil.text)
                 .frame(width: 44, height: 44)
                 .background {
                     // Neues Aussehen: nur das Symbol, die ganze Fläche bleibt antippbar.
@@ -2615,46 +2840,11 @@ struct ChatAnsicht: View {
         .accessibilityLabel(name)
     }
 
-    // MARK: Neuer Chat (H2): Begrüßung und Vorschläge
+    // MARK: Neuer Chat
     private var gruss: String {
         let h = Calendar.current.component(.hour, from: Date())
         return h < 5 ? "Gute Nacht" : h < 11 ? "Guten Morgen" : h < 14 ? "Mahlzeit" : h < 18 ? "Hallo" : "Guten Abend"
     }
-    @State private var fragen = ["Was steht heute an?", "Wie wird das Wetter?", "Welche Aufgaben sind offen?"]
-
-    private var lernendeFragen: some View {
-        VStack(spacing: 8) {
-            ForEach(fragen.indices, id: \.self) { i in
-                let frage = fragen[i]
-                Button {
-                    Task { _ = await m.senden(frage) }
-                } label: {
-                    Text(frage).font(.subheadline.weight(.medium)).foregroundColor(stil.text)
-                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: 44)
-                        .background(stil.fl, in: Capsule())
-                        .overlay(Capsule().stroke(stil.rand, lineWidth: 0.5))
-                }
-                .buttonStyle(DruckStil(ruhig: stil.wenigBewegung))
-                .disabled(wechselGesperrt)
-                .auftritt(i + 2, ruhig: stil.wenigBewegung)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.bottom, 10)
-        .task {
-            guard let daten = try? await HubaiAPI.post("chats", [:]),
-                  let liste = daten["vorschlaege"] as? [String], !Task.isCancelled else { return }
-            let neu = liste.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            guard neu.count == 3, Set(neu).count == 3, !neu.contains("") else { return }
-            fragen = neu
-        }
-    }
-
-    @ViewBuilder private var vorschlagsBereich: some View {
-        if umgebung.neu { lernendeFragen } else { klassischeKarten }
-    }
-
     private var vorschlagKarten: [(String, String)] {
         let h = Calendar.current.component(.hour, from: Date())
         if h >= 5 && h < 11 { return [("Was steht heute an?", "Termine und Aufgaben"), ("Wie wird das Wetter?", "Heute in Berlin"), ("Licht an", "Wohnzimmer und Küche"), ("Kontostand", "Sparkasse und Depot")] }
@@ -2685,68 +2875,24 @@ struct ChatAnsicht: View {
         .padding(.bottom, 10)
     }
 
-    // Die native Begrüßung ist Start. Die anderen Reiter öffnen die bestehenden Seiten.
-    private func reiterOeffnen(_ ziel: HubaiReiter) {
-        guard !wechselt, m.istNeu, !m.sendet, hochladend == 0, !mic.hoert, !mic.prueft else { return }
-        wechselt = true
-        fokus = false
-        umgebung.gehe(ziel.ziel)
-    }
-
-    private var reiterLeiste: some View {
-        HStack(spacing: 0) {
-            ForEach(HubaiReiter.allCases, id: \.self) { reiter in
-                let aktiv = reiter == .start
-                Button {
-                    if aktiv { fokus = false }
-                    else if !entwurfAktiv && !m.ungeklaert { reiterOeffnen(reiter) }
-                    else { wechselZiel = reiter }
-                } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: reiter.symbol)
-                            .font(.system(size: 18, weight: .medium))
-                            .foregroundColor(aktiv ? akzent : stil.leise)
-                            .accessibilityHidden(true)
-                        Text(reiter.rawValue)
-                            .font(.caption.weight(aktiv ? .semibold : .regular))
-                            .foregroundColor(aktiv ? stil.text : stil.leise)
-                            .lineLimit(1).minimumScaleFactor(0.75)
-                    }
-                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 50)
-                    .background(RoundedRectangle(cornerRadius: 17, style: .continuous)
-                        .fill(aktiv ? stil.fl : Color.clear))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text(reiter.rawValue))
-                .accessibilityAddTraits(aktiv ? .isSelected : [])
-            }
-        }
-        .disabled(wechselt || m.sendet || hochladend > 0 || mic.hoert || mic.prueft)
-        .padding(4)
-        .background(RoundedRectangle(cornerRadius: 21, style: .continuous).fill(stil.fl2))
-        .overlay(RoundedRectangle(cornerRadius: 21, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
-        .padding(.horizontal, 14)
-        .confirmationDialog(verlustFrage, isPresented: Binding(
-            get: { wechselZiel != nil }, set: { if !$0 { wechselZiel = nil } }
-        ), titleVisibility: .visible, presenting: wechselZiel) { ziel in
-            Button("Trotzdem wechseln", role: .destructive) { reiterOeffnen(ziel) }
-            Button("Weiter bearbeiten", role: .cancel) {}
-        }
-    }
-
     private var leerAnsicht: some View {
         VStack(spacing: 0) {
             Spacer(minLength: 20)
             HubaiKugel(groesse: umgebung.neu ? 90 : 72, zustand: .ruhe, ruhig: umgebung.neu, wenigBewegung: stil.wenigBewegung)
                 .accessibilityHidden(umgebung.neu)
                 .padding(.bottom, 18)
-            Text("\(gruss), Antonius").font(umgebung.neu ? .title.weight(.bold) : .system(size: 28, weight: .bold)).foregroundColor(stil.text).multilineTextAlignment(.center)
-                .auftritt(0, aktiv: umgebung.neu, ruhig: stil.wenigBewegung)
-            Text("Was soll ich für dich tun?").font(.body).foregroundColor(stil.leise).padding(.top, 4)
-                .auftritt(1, aktiv: umgebung.neu, ruhig: stil.wenigBewegung)
-            Spacer(minLength: 20)
-            vorschlagsBereich
+            if umgebung.neu {
+                Text("Was soll ich für dich tun?").font(.title2.weight(.bold)).foregroundColor(stil.text).multilineTextAlignment(.center)
+                    .auftritt(0, ruhig: stil.wenigBewegung)
+                Spacer(minLength: 20)
+                // Im Projekt beginnt hier ein Thread. Dort helfen die letzten Chats nicht weiter.
+                if !m.imProjekt { LetzteChats(stil: stil, oeffnen: { m.wechseln($0, titel: $1) }, alle: { fokus = false; leisteOeffnen() }).disabled(wechselGesperrt) }
+            } else {
+                Text("\(gruss), Antonius").font(.system(size: 28, weight: .bold)).foregroundColor(stil.text).multilineTextAlignment(.center)
+                Text("Was soll ich für dich tun?").font(.body).foregroundColor(stil.leise).padding(.top, 4)
+                Spacer(minLength: 20)
+                klassischeKarten
+            }
         }
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
@@ -2755,7 +2901,7 @@ struct ChatAnsicht: View {
 
     private var letzteFrage: ChatNachricht? {
         guard umgebung.neu, m.geladen, !m.sendet, !m.laeuft, m.fehler == nil,
-              let n = m.nachrichten.last, n.wer == "claude", !n.gestoppt,
+              let n = m.zuletzt, n.wer == "claude", !n.gestoppt,
               !m.istNeu, !m.id.isEmpty, !n.id.isEmpty else { return nil }
         return n
     }
@@ -2780,8 +2926,44 @@ struct ChatAnsicht: View {
                     }
                 }
                 .id([chat, n.id])
+            } else { offenesZeile }
+        } else { offenesZeile }
+    }
+
+    /// Beim Koordinator: was in den Threads auf ihn wartet oder läuft, an derselben Stelle wie eine offene Frage
+    @ViewBuilder private var offenesZeile: some View {
+        if umgebung.neu, m.ort.koordinator, let team = m.team, !team.offenes.isEmpty {
+            Button { if let pid = m.ort.pid { aktionen.gehe(["b": "projekte", "pid": pid, "teil": "threads"]) } } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: team.fragen > 0 ? "questionmark.circle" : "circle.dotted").font(.body).foregroundColor(stil.akzent)
+                    Text(team.offenes).font(.subheadline.weight(.medium)).monospacedDigit().foregroundColor(stil.text).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundColor(stil.leise)
+                }
+                .padding(.horizontal, 17)
+                .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(DruckStil(ruhig: stil.wenigBewegung, skala: 0.98))
+            .accessibilityHint("Öffnet die Threads")
+            .background(stil.frost)
+            .overlay(alignment: .bottom) { trennlinie }
         }
+    }
+
+    private func threadOeffnen(_ t: ThreadZeile, in karte: String) {
+        guard let pid = m.ort.pid else { return }
+        chatHier("projekt:" + pid + "/" + t.id, titel: t.titel, stelle: karte)
+    }
+
+    /// Ein anderer Chat, auf den dieser zeigt, geht in derselben Ansicht auf. Der Pfeil führt wieder hierher.
+    private func chatHier(_ id: String, titel: String = "", stelle: String? = nil) {
+        guard !wechselGesperrt else {
+            m.melden(m.schreibtMit ? ChatModell.mitschriftHinweis : mic.hoert || mic.prueft ? "Bitte zuerst das Diktat abschließen." : "Bitte zuerst den Entwurf abschließen.")
+            return
+        }
+        Vorleser.shared.stopp()
+        withAnimation(.easeOut(duration: 0.2)) { m.hinein(id, titel: titel, stelle: stelle) }
     }
 
     // MARK: Verlauf
@@ -2799,11 +2981,14 @@ struct ChatAnsicht: View {
     /// Eine neue Ja-Karte zeigt zuerst ihren Anfang: Bei langen Angaben stünde sonst nur das „Ja“ auf dem Schirm.
     private func zurKarte(_ id: String?, _ leser: ScrollViewProxy) {
         guard let id, amEnde else { return }
+        zurStelle(id, leser, .top)
+    }
+    private func zurStelle(_ id: String, _ leser: ScrollViewProxy, _ anker: UnitPoint) {
         // Noch geplante Sprünge ans Ende verwerfen
         fokusFolge &+= 1
         sprungFolge &+= 1
         let stand = sprungFolge
-        DispatchQueue.main.async { if sprungFolge == stand { leser.scrollTo(id, anchor: .top) } }
+        DispatchQueue.main.async { if sprungFolge == stand { leser.scrollTo(id, anchor: anker) } }
     }
 
     private var mitschriftText: String? { m.schreibtMit ? m.nachrichten.last?.text : nil }
@@ -2814,6 +2999,18 @@ struct ChatAnsicht: View {
                     if !m.geladen && m.nachrichten.isEmpty && m.fehler == nil {
                         HStack(spacing: 10) { ProgressView(); Text("Chat wird geladen …").font(.subheadline).foregroundColor(stil.leise) }
                             .frame(maxWidth: .infinity).padding(.top, 40).transition(.opacity)
+                    }
+                    if m.aeltere {
+                        Button {
+                            Task {
+                                guard let oben = await m.aeltereLaden() else { return }
+                                leser.scrollTo(oben, anchor: .top) // was er gerade las, bleibt stehen
+                            }
+                        } label: {
+                            Text("Ältere anzeigen").font(.subheadline.weight(.medium)).foregroundColor(akzent)
+                                .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(DruckStil(ruhig: stil.wenigBewegung))
                     }
                     let marken = umgebung.neu ? ChatZeit.marken(m.nachrichten) : [:]
                     let live: [LivePlatz] = umgebung.neu ? LivePlatz.alle(m.nachrichten, laeuft: m.laeuft, schirm: m.schirm, lauf: m.laufId, start: m.laufStart) : []
@@ -2892,6 +3089,10 @@ struct ChatAnsicht: View {
             .onChange(of: m.nachrichten.count) { n in
                 let vorher = letzteAnzahl
                 letzteAnzahl = n
+                if n > 0, let stelle = m.sprungNach {
+                    m.sprungNach = nil
+                    if m.nachrichten.contains(where: { $0.id == stelle }) { return zurStelle(stelle, leser, .center) }
+                }
                 if VerlaufFolgen.folgt(neu: umgebung.neu, amEnde: amEnde, vorher: vorher, jetzt: n, letzteId: m.nachrichten.last?.id, letzteWer: m.nachrichten.last?.wer, sendet: m.sendet) {
                     withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) }
                 }
@@ -2924,6 +3125,7 @@ struct ChatAnsicht: View {
             }
             .onChange(of: m.id) { neueId in
                 schrittAuswahl = nil
+                angetippt = nil
                 fokusFolge &+= 1
                 sprungFolge &+= 1
                 let stand = sprungFolge
@@ -2967,6 +3169,8 @@ struct ChatAnsicht: View {
         }
         else if n.wer == "system" {
             Text(ChatParser.inline(n.text)).font(.footnote).foregroundColor(stil.leise).multilineTextAlignment(.center).frame(maxWidth: .infinity)
+        } else if n.wer == "threads" {
+            ThreadKarte(threads: n.threads, stil: stil, oeffnen: { threadOeffnen($0, in: n.id) }).antwortEinzug(stil)
         } else if n.wer == "fehler" {
             fehlerKarte(n, dran: n.id == m.letzteNachricht?.id && !m.laeuft)
         } else {
@@ -2991,7 +3195,8 @@ struct ChatAnsicht: View {
                     .id(karte.id)
             } else {
                 Label(ChatText.ohneFirma(n.text), systemImage: "exclamationmark.triangle.fill").font(.subheadline).foregroundColor(.red)
-                if dran { nochmalKnopf(n, n.startFehler ? "KI erneut starten" : "Nochmal versuchen") }
+                // Im Projekt lässt sich nur wiederholen, was hubai dafür aufgehoben hat.
+                if dran, !m.imProjekt || n.startFehler { nochmalKnopf(n, n.startFehler ? "KI erneut starten" : "Nochmal versuchen") }
             }
         }
     }
@@ -3014,6 +3219,7 @@ struct ChatAnsicht: View {
         let bilder = n.anhaenge.filter(ChatText.istMedium) + inhalt.1.filter { !n.anhaenge.contains($0) }
         let andere = n.anhaenge.filter { !ChatText.istMedium($0) }
         return VStack(alignment: .trailing, spacing: 6) {
+            if let von = n.von { Text(von).font(.caption.weight(.medium)).foregroundColor(stil.leise) }
             if umgebung.neu && !bilder.isEmpty {
                 BilderAnsicht(pfade: bilder, stil: stil, aktionen: aktionen)
             } else if !bilder.isEmpty {
@@ -3112,9 +3318,10 @@ struct ChatAnsicht: View {
 
     private func hubaiAntwort(_ n: ChatNachricht, _ i: Int) -> some View {
         let (text, extra) = ChatText.antwortMedien(n.text, neu: umgebung.neu)
-        let letzte = i == m.nachrichten.count - 1
+        let letzte = n.id == m.zuletzt?.id
         let chat = m.id
         return VStack(alignment: .leading, spacing: umgebung.neu ? 4 : 10) {
+            if let von = n.von { Text(von).font(.caption.weight(.medium)).foregroundColor(stil.leise).antwortEinzug(stil) }
             if !umgebung.neu && !n.schritte.isEmpty { FertigSchritte(schritte: n.schritte, dauer: n.dauer, akzent: akzent) }
             if umgebung.neu {
                 let schrittFehler = n.schritte.contains(where: { $0.fehler })
@@ -3131,6 +3338,8 @@ struct ChatAnsicht: View {
                 // Neues Aussehen: Antworttext in eigener, dezenter Fläche; reine Medien/Leertext bekommen keine leere Blase
                 if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     antwortKern(text, n, i).antwortBlase(stil, kugel: letzte && !m.laeuft ? .ruhe : nil)
+                        .onTapGesture { antippen(n, letzte: letzte) }
+                        .environment(\.antwortTipp, { antippen(n, letzte: letzte) })
                 }
             } else {
                 antwortKern(text, n, i)
@@ -3139,10 +3348,38 @@ struct ChatAnsicht: View {
             if umgebung.neu, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !extra.isEmpty { zeitText(n) }
             if n.gestoppt { Text("Gestoppt").font(.caption).foregroundColor(stil.leise) }
             if vorleser.aktiv == n.id { VorleseLeiste(stil: stil).transition(.opacity) }
-            if umgebung.neu { aktionsZeileNeu(n, letzte: letzte) } else { aktionsZeile(n, letzte: letzte) }
+            if !umgebung.neu { aktionsZeile(n, letzte: letzte) }
+            else if letzte || angetippt == n.id || vorleser.aktiv == n.id || vorlesehilfe {
+                aktionsZeileNeu(n, letzte: letzte).antwortEinzug(stil).transition(.opacity)
+            }
+            if umgebung.neu, letzte, !m.laeuft, let zeit = n.weiter { weitergabeKnopf(zeit).antwortEinzug(stil) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .contain).accessibilityLabel("Antwort von Hubai")
+        .accessibilityElement(children: .contain).accessibilityLabel(n.von.map { "Antwort, " + $0 } ?? "Antwort von Hubai")
+    }
+
+    /// Ziel und Wortlaut zeigt danach die Seite des Projekts, gesendet wird erst dort.
+    private func weitergabeKnopf(_ zeit: Double) -> some View {
+        Button {
+            guard let pid = m.ort.pid else { return }
+            var ziel: [String: Any] = ["b": "projekte", "pid": pid, "teil": "threads", "weiter": zeit]
+            if let tid = m.ort.tid { ziel["vonThread"] = tid }
+            aktionen.gehe(ziel)
+        } label: {
+            Label("An Projekt senden", systemImage: "arrowshape.turn.up.right").font(.subheadline.weight(.medium)).foregroundColor(akzent)
+                .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(DruckStil(ruhig: stil.wenigBewegung))
+    }
+
+    /// Die Knöpfe stehen nur unter der letzten Antwort. Unter einer älteren kommen und gehen sie mit einem Tipp.
+    private func antippen(_ n: ChatNachricht, letzte: Bool) {
+        // Text und Blase melden denselben Tipp unter Umständen beide
+        guard umgebung.neu, Date().timeIntervalSince(antippZeit) > 0.3 else { return }
+        antippZeit = Date()
+        if fokus { fokus = false; return }
+        guard !letzte, !vorlesehilfe else { return }
+        withAnimation(stil.wenigBewegung || systemRuhe ? nil : Bewegung.blende) { angetippt = angetippt == n.id ? nil : n.id }
     }
 
     /// Alle Teile (auch „Technisch“) in EINEM Container, damit die Blase genau eine Fläche ist.
@@ -3151,8 +3388,8 @@ struct ChatAnsicht: View {
             VStack(alignment: .leading, spacing: 10) {
                 if umgebung.neu, let t = ChatText.technikTeile(text) {
                     if !t.vorn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { AntwortInhalt(text: t.vorn, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id) }
-                    TechnikEinklapper(stil: stil) { AntwortInhalt(text: t.technik, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id + "-technik") }
-                    if !t.rest.isEmpty { AntwortInhalt(text: t.rest, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id + "-rest") }
+                    TechnikEinklapper(stil: stil) { AntwortInhalt(text: t.technik, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id, teil: "technik") }
+                    if !t.rest.isEmpty { AntwortInhalt(text: t.rest, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id, teil: "rest") }
                 } else {
                     AntwortInhalt(text: text, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id, sprungZiele: umgebung.neu)
                 }
@@ -3163,7 +3400,7 @@ struct ChatAnsicht: View {
 
     private func antwortWiederholen(_ chat: String, stand: UUID, antwort: ChatNachricht) {
         Task {
-            guard !wechselt, wechselZiel == nil, !verlassen, !seitenleiste else { return }
+            guard !verlassen, !seitenleiste else { return }
             await m.nochmal(chat: chat, stand: stand, antwort: antwort)
         }
     }
@@ -3221,7 +3458,7 @@ struct ChatAnsicht: View {
     private func menueFrei(_ chat: String, _ nachricht: ChatNachricht) -> Bool {
         guard !chat.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               chat == m.id, !m.istNeu, m.geladen, m.nachrichten.contains(nachricht),
-              !wechselt, wechselZiel == nil, !verlassen, !seitenleiste else {
+              !verlassen, !seitenleiste else {
             m.melden("Bitte öffne das Menü erneut.")
             return false
         }
@@ -3229,8 +3466,8 @@ struct ChatAnsicht: View {
         guard !m.offeneSendung, !m.sendet, !entwurfAktiv, !fokus, entwurfFehler == nil, !ausSprache,
               !druck.aktiv, !mikroBeruehrt, !sprachmodus, !m.laedtHoch,
               auswahl.isEmpty, !fotosAuf, !dateienAuf, !kameraAuf,
-              !vorschlagSendet, !m.laeuft, m.entwurf.isEmpty else {
-            m.melden("Das Eingabefeld ist noch belegt.")
+              !vorschlagSendet, !m.belegt, m.entwurf.isEmpty else {
+            m.melden(m.belegt ? "Hubai antwortet noch." : "Das Eingabefeld ist noch belegt.")
             return false
         }
         return true
@@ -3239,7 +3476,7 @@ struct ChatAnsicht: View {
     private func bewerten(_ chat: String, _ stand: UUID, _ n: ChatNachricht, _ w: Int) {
         guard !m.gesperrt, m.geladen, !m.istNeu, !chat.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               chat == m.id, stand == m.antwortStand, m.nachrichten.contains(n),
-              !wechselt, wechselZiel == nil, !verlassen, !seitenleiste else {
+              !verlassen, !seitenleiste else {
             m.melden("Bitte öffne das Menü erneut.")
             return
         }
@@ -3266,7 +3503,7 @@ struct ChatAnsicht: View {
     // Ein bereits geöffnetes Menü kann einen Chatwechsel überleben.
     // Lesen braucht kein leeres Eingabefeld und verändert keinen Entwurf.
     private func schritteZeigen(_ chat: String, _ n: ChatNachricht) {
-        guard chat == m.id, !wechselt, wechselZiel == nil, !verlassen, !seitenleiste,
+        guard chat == m.id, !verlassen, !seitenleiste,
               !n.schritte.isEmpty, m.nachrichten.contains(n) else {
             m.melden("Bitte öffne die Antwort erneut.")
             return
@@ -3274,8 +3511,7 @@ struct ChatAnsicht: View {
         schrittAuswahl = SchrittAuswahl(chat: chat, antwort: n)
     }
 
-    /// Neues Aussehen (VI7/VI40): Kopieren, sichtbares „Vorlesen“ in Akzentfarbe, „Mehr“ mit allem Übrigen.
-    /// Kein seitliches Scrollen: bei wenig Platz (320 pt, große Schrift) bricht „Vorlesen“ in eine eigene Zeile um.
+    /// Neues Aussehen (Antonius 25.12.): nur drei Symbole, alles Übrige kurz benannt im Menü.
     private func aktionsZeileNeu(_ n: ChatNachricht, letzte: Bool) -> some View {
         let chat = m.id
         let stand = m.antwortStand
@@ -3291,42 +3527,36 @@ struct ChatAnsicht: View {
         let vorlesen = Button {
             if liest { vorleser.stopp() } else { vorleser.lesen(n.text, id: n.id) }
         } label: {
-            Label(liest ? "Stoppen" : "Vorlesen", systemImage: liest ? "speaker.wave.2.fill" : "speaker.wave.2")
-                .font(.subheadline.weight(.medium)).foregroundColor(akzent)
-                .padding(.horizontal, 10).frame(minHeight: 44).contentShape(Rectangle())
+            Image(systemName: liest ? "speaker.wave.2.fill" : "speaker.wave.2").font(.system(size: 15, weight: .medium)).foregroundColor(liest ? akzent : stil.leise)
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
         .accessibilityLabel(liest ? "Vorlesen stoppen" : "Vorlesen")
         .accessibilityValue(liest ? "läuft" : "")
         let mehr = Menu {
-            if !n.schritte.isEmpty {
-                Button { schritteZeigen(chat, n) } label: {
-                    Label("Arbeitsschritte", systemImage: "list.bullet")
-                }
+            ControlGroup {
+                Button { bewerten(chat, stand, n, 1) } label: { Label("Gut", systemImage: b == 1 ? "hand.thumbsup.fill" : "hand.thumbsup") }
+                    .accessibilityValue(b == 1 ? "ausgewählt" : "")
+                Button { bewerten(chat, stand, n, -1) } label: { Label("Nicht gut", systemImage: b == -1 ? "hand.thumbsdown.fill" : "hand.thumbsdown") }
+                    .accessibilityValue(b == -1 ? "ausgewählt" : "")
+                Button { umgebung.teilenText(ChatParser.klartext(n.text)) } label: { Label("Teilen", systemImage: "square.and.arrow.up") }
             }
-            Button { umgebung.teilenText(ChatParser.klartext(n.text)) } label: { Label("Teilen", systemImage: "square.and.arrow.up") }
-            if letzte && !m.laeuft && !n.geteilt { Button { antwortWiederholen(chat, stand: stand, antwort: n) } label: { Label("Nochmal", systemImage: "arrow.clockwise") } }
-            Button { bewerten(chat, stand, n, 1) } label: { Label("Gut", systemImage: b == 1 ? "hand.thumbsup.fill" : "hand.thumbsup") }
-                .accessibilityValue(b == 1 ? "ausgewählt" : "")
-            Button { bewerten(chat, stand, n, -1) } label: { Label("Nicht gut", systemImage: b == -1 ? "hand.thumbsdown.fill" : "hand.thumbsdown") }
-                .accessibilityValue(b == -1 ? "ausgewählt" : "")
-            Button { auswahlText = AuswahlTextEintrag(text: ChatParser.kopiertext(n.text)) } label: { Label("Text auswählen", systemImage: "selection.pin.in.out") }
+            .modifier(SymbolReihe())
             Button {
                 guard menueFrei(chat, n) else { return }
                 eingabe = "Zu deiner Antwort: "; fokus = true
-            } label: { Label("Darauf antworten", systemImage: "arrowshape.turn.up.left") }
+            } label: { Label("Antworten", systemImage: "arrowshape.turn.up.left") }
+            if m.nachrichten.last == n && !m.laeuft && !n.geteilt && !m.imProjekt { Button { antwortWiederholen(chat, stand: stand, antwort: n) } label: { Label("Nochmal", systemImage: "arrow.clockwise") } }
+            Button { auswahlText = AuswahlTextEintrag(text: ChatParser.kopiertext(n.text)) } label: { Label("Text auswählen", systemImage: "selection.pin.in.out") }
+            if !n.schritte.isEmpty {
+                Button { schritteZeigen(chat, n) } label: { Label("Schritte", systemImage: "list.bullet") }
+            }
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 15, weight: .medium)).foregroundColor(b == 0 ? stil.leise : akzent)
                 .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
         .accessibilityLabel("Mehr")
         .accessibilityValue(b == 1 ? "Gut bewertet" : b == -1 ? "Nicht gut bewertet" : "")
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 0) { kopieren; vorlesen; Spacer(minLength: 0); mehr }
-            VStack(alignment: .leading, spacing: 0) {
-                vorlesen
-                HStack(spacing: 0) { kopieren; Spacer(minLength: 0); mehr }
-            }
-        }
+        return HStack(spacing: 0) { kopieren; vorlesen; mehr }
         .padding(.leading, -8)
         .padding(.vertical, -6)
     }
@@ -3343,7 +3573,7 @@ struct ChatAnsicht: View {
     }
     private var leer: Bool { anhangEntwuerfe.isEmpty && eingabe.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var vorschlaege: [String] {
-        guard !m.laeuft, let l = m.nachrichten.last, l.wer == "claude" else { return [] }
+        guard !m.laeuft, let l = m.zuletzt, l.wer == "claude" else { return [] }
         return ChatParser.vorschlaege(l.text)
     }
 
@@ -3358,8 +3588,8 @@ struct ChatAnsicht: View {
     @State private var vorschlagSendet = false
 
     private var aktuellesAngebot: Angebot? {
-        guard umgebung.neu, !wechselGesperrt, !wechselt, !m.laedtHoch, !sprachmodus, m.entwurf.isEmpty,
-              let letzte = m.nachrichten.last else { return nil }
+        guard umgebung.neu, !wechselGesperrt, !m.laedtHoch, !sprachmodus, m.entwurf.isEmpty,
+              let letzte = m.zuletzt else { return nil }
         let texte = vorschlaege
         guard !texte.isEmpty else { return nil }
         return Angebot(chat: m.id, id: letzte.id, antwort: letzte.text, texte: texte)
@@ -3518,16 +3748,6 @@ struct ChatAnsicht: View {
                             .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
                             .focused($fokus).foregroundColor(stil.text)
                             .padding(.horizontal, 10).padding(.vertical, 5)
-                        if kameraDirekt {
-                            Button {
-                                guard kameraDirekt else { return }
-                                kameraAuf = true
-                            } label: {
-                                Image(systemName: "camera").font(.body).foregroundColor(stil.text)
-                                    .frame(width: 44, height: 44).contentShape(Rectangle())
-                            }
-                            .accessibilityLabel("Foto aufnehmen")
-                        }
                         eingabeAktionen
                     }
                     .padding(.horizontal, -6)
@@ -3560,7 +3780,6 @@ struct ChatAnsicht: View {
         .onChange(of: fokus) { an in
             if umgebung.neu { withAnimation(stil.wenigBewegung || systemRuhe ? nil : Bewegung.blende) { schreibt = an } }
         }
-        .onGeometryChange(for: Bool.self) { $0.size.width >= 350 } action: { platzFuerKamera = $0 }
         .onChange(of: angebot) { _ in vorschlagsBlatt = nil }
         .onChange(of: entwurfAktiv) { m.entwurfOffen = $0 }
         .onChange(of: entwurfFehler) { if let f = $0 { Ansage.sagen(f) } }
@@ -3618,20 +3837,12 @@ struct ChatAnsicht: View {
         !mikroBeruehrt && !druck.aktiv && !mic.hoert && !mic.prueft && !mic.sendenNachStopp
     }
 
-    // Beim Schreiben und bei großer Schrift bleibt die Kamera unter Plus.
-    private var kameraDirekt: Bool {
-        umgebung.neu && platzFuerKamera && schriftstufe <= .large && kameraFrei &&
-            !fokus && !wechselGesperrt && !wechselt &&
-            !m.laeuft && !m.laedtHoch && !sprachmodus && !fotosAuf && !dateienAuf &&
-            UIImagePickerController.isSourceTypeAvailable(.camera)
-    }
-
     private var anhangMenue: some View {
         Menu {
             Button { if hatAnhangplatz() { fotosAuf = true } } label: { Label("Fotos", systemImage: "photo.on.rectangle") }
             if umgebung.neu {
                 Button {
-                    guard !m.sendet, !wechselt else { return }
+                    guard !m.sendet else { return }
                     guard hatAnhangplatz() else { return }
                     // Erst auf ausdrücklichen Wunsch lesen. Text fügt das Textfeld selbst ein.
                     guard let bilder = UIPasteboard.general.images, !bilder.isEmpty else {
@@ -3644,7 +3855,7 @@ struct ChatAnsicht: View {
                     }
                     guard hatAnhangplatz(bilder.count) else { return }
                     for bild in bilder { bildAnhaengen(bild) }
-                } label: { Label("Bilder einfügen", systemImage: "doc.on.clipboard") }
+                } label: { Label("Einfügen", systemImage: "doc.on.clipboard") }
             }
             if UIImagePickerController.isSourceTypeAvailable(.camera) {
                 Button {
@@ -3691,7 +3902,7 @@ struct ChatAnsicht: View {
 
     @ViewBuilder private var aktionsTasten: some View {
         // Dieselbe Gestenfläche bleibt beim Wechsel vom Live-Knopf zum Sendepfeil bestehen.
-        if mic.hoert || (leer ? !m.laeuft : umgebung.neu) {
+        if mic.hoert || (leer ? !m.belegt : umgebung.neu) {
             micKnopf
         }
         if m.laeuft && leer && !mic.hoert {
@@ -3768,7 +3979,7 @@ struct ChatAnsicht: View {
     }
 
     private var sendenKnopf: some View {
-        let aus = offeneAnhaenge || hochladend > 0 || m.sendet || m.laeuft
+        let aus = offeneAnhaenge || hochladend > 0 || m.sendet || m.belegt
         return Button { abschicken(sprache: ausSprache) } label: {
             Image(systemName: "arrow.up")
                 .font(.system(size: 16, weight: .bold))
@@ -3841,7 +4052,7 @@ struct ChatAnsicht: View {
                 druckStart = Date()
                 druckStartetMic = false
                 if mic.hoert { return }
-                guard !m.laeuft else { return }
+                guard !m.belegt else { return }
                 druckStartetMic = true
                 diktatStarten()
             }
@@ -3867,15 +4078,15 @@ struct ChatAnsicht: View {
         }
         // Beim Prüfen die laufende Geste erhalten, auch wenn ein zweiter
         // Finger den Pfeil gedrückt hat. stop() ignoriert weitere Stopps.
-        .disabled(!mic.hoert && m.laeuft)
+        .disabled(!mic.hoert && m.belegt)
         .accessibilityElement(children: .ignore)
         .accessibilityHidden(mic.prueft)
         .accessibilityLabel(mic.hoert ? "Aufnahme stoppen" : "Diktieren")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction {
-            guard !druck.aktiv, !mikroBeruehrt, !mic.prueft, !verlassen, !wechselt else { return }
+            guard !druck.aktiv, !mikroBeruehrt, !mic.prueft, !verlassen else { return }
             if mic.hoert { mic.stop() }
-            else if !m.laeuft && (!m.sendet || mic.abgegeben) {
+            else if !m.belegt && (!m.sendet || mic.abgegeben) {
                 diktatStarten()
                 mic.halten = false
             }
@@ -3913,7 +4124,7 @@ struct ChatAnsicht: View {
     }
 
     private var diktatStand: DiktatStand? {
-        guard !m.offeneSendung, !m.sendet, !m.laeuft, !wechselt, !m.laedtHoch, m.kiSperrhinweis == nil,
+        guard !m.offeneSendung, !m.sendet, !m.belegt, !m.laedtHoch, m.kiSperrhinweis == nil,
               hochladend == 0, !offeneAnhaenge, !fotosAuf, !dateienAuf, !kameraAuf else { return nil }
         return DiktatStand(chat: m.id, ki: m.ki, text: eingabe, anhaenge: anhangEntwuerfe.map(\.id))
     }
@@ -3935,7 +4146,7 @@ struct ChatAnsicht: View {
         }
         guard direkt, fehler == nil, hatText else { return }
         guard unveraendert else {
-            let hinweis = m.laeuft ? "Die Antwort läuft noch. Das Diktat bleibt im Entwurf." : "Diktat eingefügt. Bitte vor dem Senden prüfen."
+            let hinweis = m.belegt ? "Die Antwort läuft noch. Das Diktat bleibt im Entwurf." : "Diktat eingefügt. Bitte vor dem Senden prüfen."
             m.melden(m.kiSperrhinweis ?? hinweis)
             return
         }
@@ -3952,7 +4163,7 @@ struct ChatAnsicht: View {
         guard !(t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && mit.isEmpty), hochladend == 0 else { return }
         if let grund = m.kiSperrhinweis { m.melden(grund); return }
         if umgebung.neu {
-            guard !m.sendet, !m.laeuft, !offeneAnhaenge, !mic.hoert else { return }
+            guard !m.sendet, !m.belegt, !offeneAnhaenge, !mic.hoert else { return }
             guard mit.count <= 10, t.utf16.count <= 20000 else {
                 entwurfFehler = "Bitte höchstens 10 Anhänge und 20.000 Zeichen pro Nachricht senden."
                 return
@@ -4495,13 +4706,13 @@ final class ChatController: UIHostingController<ChatAnsicht> {
     private let bg: UIColor
     let mikro: ChatMikro
     let modell: ChatModell
-    var zu: (() -> Void)?
+    var zu: ((_ gesperrt: Bool) -> Void)?
 
     init(id: String, titel: String, stil: ChatStil, hintergrund: UIColor, hell: Bool, start: String?, umgebung: ChatUmgebung) {
         let m = ChatModell(id: id, titel: titel)
         modell = m
         m.neuesAussehen = umgebung.neu
-        if id == "neu" { m.ki = UserDefaults.standard.string(forKey: "hubaiKi") ?? "auto" }
+        if m.istNeu { m.ki = UserDefaults.standard.string(forKey: "hubaiKi") ?? "auto" }
         self.hell = hell
         bg = hintergrund
         let aufnahme = ChatMikro()
@@ -4517,7 +4728,10 @@ final class ChatController: UIHostingController<ChatAnsicht> {
     }
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        if isBeingDismissed || presentingViewController == nil { modell.sperren(); mikro.abbrechen(auchAbgabe: true); zu?(); zu = nil }
+        if isBeingDismissed || presentingViewController == nil {
+            let gesperrt = modell.gesperrt   // dann hat er nichts verworfen
+            modell.sperren(); mikro.abbrechen(auchAbgabe: true); zu?(gesperrt); zu = nil
+        }
     }
     override var preferredStatusBarStyle: UIStatusBarStyle { hell ? .darkContent : .lightContent }
 }
@@ -4901,23 +5115,76 @@ struct FertigSchritte: View {
     }
 }
 
-// Der geschützte Bildschirm bleibt sichtbar. Die echte Taste pulsiert
-// auch dann an der richtigen Stelle, wenn die Leiste umsortiert wurde.
-final class KugelGespräch: UIHostingController<SprachModus> {
+/// Kugel unten gedrückt halten: dasselbe Gespräch wie oben (Antonius 25.12.). Es wächst aus der Kugel auf und fällt in sie zurück.
+/// Die Seite darunter bleibt mit allen Entwürfen stehen.
+final class KugelGespräch: UIHostingController<SprachModus>, UIViewControllerTransitioningDelegate {
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .portrait }   // wie die Seite darunter
-    init(leiste: HubaiLeiste, stil: ChatStil, schliessen: @escaping () -> Void) {
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+    private weak var leiste: HubaiLeiste?
+
+    init(leiste: HubaiLeiste, stil: ChatStil, schliessen: @escaping (String?) -> Void) {
+        self.leiste = leiste
         let chat = ChatModell(id: "neu", titel: "Live-Gespräch")
         chat.neuesAussehen = true
-        super.init(rootView: SprachModus(m: chat, stil: stil, schliessen: schliessen, ausKugel: true,
-                                         puls: { [weak leiste] aktiv in leiste?.livePuls(aktiv) }))
+        super.init(rootView: SprachModus(m: chat, stil: stil, schliessen: { schliessen(chat.istNeu ? nil : chat.id) }))
         modalPresentationStyle = .overFullScreen
-        modalTransitionStyle = .crossDissolve
+        modalPresentationCapturesStatusBarAppearance = true
+        transitioningDelegate = self
         view.backgroundColor = .clear
         view.isOpaque = false
         view.accessibilityViewIsModal = true
     }
 
     @MainActor required dynamic init?(coder: NSCoder) { fatalError() }
+
+    func animationController(forPresented presented: UIViewController, presenting: UIViewController, source: UIViewController) -> UIViewControllerAnimatedTransitioning? {
+        KugelUebergang(auf: true, leiste: leiste)
+    }
+    func animationController(forDismissed dismissed: UIViewController) -> UIViewControllerAnimatedTransitioning? {
+        KugelUebergang(auf: false, leiste: leiste)
+    }
+}
+
+/// Ein Kreis wächst von der Kugel über den ganzen Schirm, beim Schließen zieht er sich dorthin zurück.
+private final class KugelUebergang: NSObject, UIViewControllerAnimatedTransitioning {
+    private let auf: Bool
+    private weak var leiste: HubaiLeiste?
+    init(auf: Bool, leiste: HubaiLeiste?) { self.auf = auf; self.leiste = leiste }
+
+    func transitionDuration(using kontext: UIViewControllerContextTransitioning?) -> TimeInterval { auf ? 0.42 : 0.34 }
+
+    func animateTransition(using kontext: UIViewControllerContextTransitioning) {
+        guard let vc = kontext.viewController(forKey: auf ? .to : .from), let bild = vc.view else {
+            kontext.completeTransition(!kontext.transitionWasCancelled)
+            return
+        }
+        let buehne = kontext.containerView
+        if auf {
+            bild.frame = kontext.finalFrame(for: vc)
+            buehne.addSubview(bild)
+        }
+        let ort = leiste?.kugelOrt(in: buehne) ?? CGRect(x: buehne.bounds.midX - 22, y: buehne.bounds.maxY - 80, width: 44, height: 44)
+        let weit = hypot(max(ort.midX, buehne.bounds.width - ort.midX), max(ort.midY, buehne.bounds.height - ort.midY))
+        let klein = UIBezierPath(ovalIn: ort).cgPath
+        let gross = UIBezierPath(ovalIn: CGRect(x: ort.midX - weit, y: ort.midY - weit, width: 2 * weit, height: 2 * weit)).cgPath
+        let maske = CAShapeLayer()
+        maske.frame = buehne.bounds
+        maske.path = auf ? gross : klein
+        bild.layer.mask = maske
+        let wachsen = CABasicAnimation(keyPath: "path")
+        wachsen.fromValue = auf ? klein : gross
+        wachsen.toValue = maske.path
+        wachsen.duration = transitionDuration(using: kontext)
+        wachsen.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0.24, 1)
+        CATransaction.begin()
+        CATransaction.setCompletionBlock {
+            bild.layer.mask = nil
+            if !self.auf { bild.removeFromSuperview() }
+            kontext.completeTransition(!kontext.transitionWasCancelled)
+        }
+        maske.add(wachsen, forKey: "hubai.kreis")
+        CATransaction.commit()
+    }
 }
 
 // MARK: - Chatblasen im neuen Aussehen (0a7be0f582, 3B.1/3B.5, VI7/VI40)

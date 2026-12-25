@@ -149,7 +149,7 @@ struct FreigabeKarte: View {
 
     private func knopf(_ t: String, haupt: Bool, _ tun: @escaping () -> Void) -> some View {
         Button(action: tun) {
-            Text(t).font(.subheadline.weight(.semibold)).foregroundColor(haupt ? .white : stil.text)
+            Text(t).font(.subheadline.weight(.semibold)).foregroundColor(haupt ? stil.aufSende : stil.text)
                 .multilineTextAlignment(.center)
                 .padding(.vertical, 11).padding(.horizontal, 10)
                 .frame(maxWidth: .infinity, minHeight: 44)

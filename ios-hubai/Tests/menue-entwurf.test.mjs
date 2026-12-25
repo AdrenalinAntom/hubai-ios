@@ -13,10 +13,13 @@ const regeln = [...frei.matchAll(/guard (.*?) else \{ m\.melden\([^)]+\) return 
 
 test('Beide Ansichten lesen und schreiben chatbezogen, alte unzuordenbare Daumen bleiben unberührt', () => {
   const alt=funktion('aktionsZeile');
-  for (const zeile of [alt,mehr]) {
-    assert.match(zeile, /let chat = m.id let stand = m.antwortStand let b = bewertungen.wert\(chat, n.id\)/);
-    assert.match(zeile, /bewerten\(chat, stand, n, 1\).*bewerten\(chat, stand, n, -1\)/);
-  }
+  assert.match(alt, /let chat = m.id let stand = m.antwortStand let b = bewertungen.wert\(chat, n.id\)/);
+  assert.match(alt, /bewerten\(chat, stand, n, 1\).*bewerten\(chat, stand, n, -1\)/);
+  assert.match(mehr, /let chat = m.id let stand = m.antwortStand let eigene = reaktionen\(n\)\.first \{ !\$0\.hubai \}\?\.emoji/);
+  assert.match(mehr, /reagieren\(chat, stand, n, "👍"\).*reagieren\(chat, stand, n, "👎"\)/);
+  // Merkt sich hubai Reaktionen noch nicht, bleiben die Daumen auf dem iPhone gespeichert.
+  assert.match(swift, /if m\.kannReagieren && n\.mitKennung \{ return n\.reaktionen \}\s+let b = bewertungen\.wert\(m\.id, n\.id\)/);
+  assert.match(funktion('reagieren'), /guard m\.kannReagieren && n\.mitKennung else \{ bewerten\(chat, stand, n, emoji == "👍" \? 1 : -1\); return \}/);
   assert.match(swift, /@ObservedObject private var bewertungen = ChatBewertungen\.gemeinsam/);
   const archiv=swift.split('private final class ChatBewertungen: ObservableObject {')[1].split('\n}')[0];
   assert.match(archiv,/private static let speicher = "hubaiBewertungenV2"/);
@@ -73,8 +76,9 @@ test('Auch das bisherige Aussehen schützt den Entwurf beim Bearbeiten, Antworte
 test('Herkunft vor dem Menü, Prüfung im Knopf vor Text und Fokus', () => {
   assert.match(du, /let chat = m.id .*\.contextMenu \{ .*Button \{ guard menueFrei\(chat, n\) else \{ return \} eingabe = text; fokus = true \} label: \{ Label\("Bearbeiten"/);
   assert.match(mehr, /let chat = m.id .*let mehr = Menu .*Button \{ guard menueFrei\(chat, n\) else \{ return \} eingabe = "Zu deiner Antwort: "; fokus = true \} label: \{ Label\("Antworten"/);
-  assert.match(mehr, /Button \{ bewerten\(chat, stand, n, 1\) \} label: \{ Label\("Gut"/);
-  assert.match(mehr, /Button \{ bewerten\(chat, stand, n, -1\) \} label: \{ Label\("Nicht gut"/);
+  assert.match(mehr, /let daumen = Button \{ reagieren\(chat, stand, n, "👍"\) \}/);
+  assert.match(mehr, /Button \{ reagieren\(chat, stand, n, "👎"\) \} label: \{ Label\("Nicht gut"/);
+  assert.match(funktion('reagieren'), /guard !m\.gesperrt, m\.geladen, chat == m\.id, m\.nachrichten\.contains\(n\), !verlassen, !seitenleiste else \{ .*return \}.*if !weg, emoji == "👎", menueFrei\(chat, n\) \{ eingabe = "Das war nicht gut, weil "; fokus = true \}/);
   assert.match(wert, /if neu == -1 && menueFrei\(chat, n\) \{ eingabe = "Das war nicht gut, weil "; fokus = true \}/);
   assert.match(frei, /return false \} return true$/);
   assert.doesNotMatch(frei, /(?:\w+ = [^=]|Task|await|asyncAfter|senden\()/);

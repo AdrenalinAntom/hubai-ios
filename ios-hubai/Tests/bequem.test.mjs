@@ -20,18 +20,18 @@ test('Ansagen gehen nur über Ansage.swift, also hintereinander und nur mit Voic
 test('Offene Chatliste: VoiceOver bleibt darin und kommt wieder heraus', () => {
   const s = teil(nativ, 'private var chatInhalt: some View', 'private var hinweisBlase');
   assert.match(s, /\.accessibilityHidden\(seitenleiste \|\| \(umgebung\.neu && \(vollbild != nil \|\| !lokaleBilder\.isEmpty\)\)\)/);
-  assert.match(s, /accessibilityLabel\("Chatliste schließen"\)\.accessibilityAddTraits\(\.isButton\)\s+\.accessibilityAction \{ seitenleiste = false \}/);
+  assert.match(s, /accessibilityLabel\(threadsAuf \? "Threads schließen" : "Chatliste schließen"\)\.accessibilityAddTraits\(\.isButton\)\s+\.accessibilityAction \{ seitenleiste = false \}/);
   assert.match(s, /\.accessibilityElement\(children: \.contain\)\s+\.accessibilityAction\(\.escape\) \{ seitenleiste = false \}/);
-  assert.match(extras, /\.accessibilityAddTraits\(hier \? \.isSelected : \[\]\)/);
+  assert.match(lies('../Hubai/Bausteine.swift'), /\.accessibilityAddTraits\(hier \? \[\.isButton, \.isSelected\] : \.isButton\)/);
   assert.match(inhalt, /\.accessibilityElement\(children: \.contain\)\s+\.accessibilityAction\(\.escape, schliessen\)/);
 });
 
 test('VoiceOver sagt, wer spricht, und große Schrift bekommt den Platz', () => {
-  assert.match(nativ, /\.padding\(\.leading, schriftstufe\.isAccessibilitySize \? 12 : 48\)\s+\.accessibilityElement\(children: \.contain\)\.accessibilityLabel\("Deine Nachricht"\)/);
+  assert.match(nativ, /\.padding\(\.leading, schriftstufe\.isAccessibilitySize \? 12 : umgebung\.neu \? 64 : 48\)\s+\.accessibilityElement\(children: \.contain\)\.accessibilityLabel\("Deine Nachricht"\)/);
   assert.match(nativ, /\.accessibilityElement\(children: \.contain\)\.accessibilityLabel\(n\.von\.map \{ "Antwort, " \+ \$0 \} \?\? "Antwort von Hubai"\)/);
   assert.match(nativ, /Text\("Was soll ich für dich tun\?"\)\.font\(\.title2\.weight\(\.bold\)/);
   assert.match(nativ, /lineLimit\(f\.wartet \|\| schrift\.isAccessibilitySize \? nil : 1\)/);
-  assert.match(extras, /private func klein\([^\n]*\n[^\n]*\.lineLimit\(schriftgrad\.isAccessibilitySize \? 3 : 1\)/);
+  assert.match(lies('../Hubai/Bausteine.swift'), /Text\(verbatim: titel\)[^\n]*\n\s*\.lineLimit\(schrift\.isAccessibilitySize \? 2 : 1\)/);
 });
 
 test('Teilen: Auswahl hörbar, Fehler angesagt, große Schrift überlappt nichts', () => {

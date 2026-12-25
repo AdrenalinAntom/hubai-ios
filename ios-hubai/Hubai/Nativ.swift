@@ -171,12 +171,14 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
     private var ausrichten = false
     private var belegung: [LeistenKnopf] = []
     private var markierung: Int?
-    // Neues Aussehen: schwebender Schatten (hinten, farbe und band schneiden ab) und die Markierung hinter den Knöpfen
-    private let schatten = UIView()
+    // Neues Aussehen (Antonius 25.12., wie in der Claude-App): nur Symbole direkt auf der Seite, das gewählte auf einer runden Fläche
+    private let auslauf = CAGradientLayer()   // Die Seite verschwindet weich unter der Leiste, ohne Kante.
+    private var seite: UIColor = HINTERGRUND
     private let marke = UIView()
     private var markePlatz: CGRect?
     private var markeSofort = true   // Belegung, Breite, Schrift neu oder Leiste nicht zu sehen: ohne Gleiten an den Platz
-    private static let leise = UIColor { $0.userInterfaceStyle == .dark ? UIColor(hubaiHex: "#B3BACE")! : UIColor(hubaiHex: "#5E697F")! }
+    private static let leise = UIColor { Grund.leise.ui(hell: $0.userInterfaceStyle != .dark) }
+    private static let deutlich = UIColor { Grund.text.ui(hell: $0.userInterfaceStyle != .dark) }
 
     /// Feder wie Bewegung.feder (0,35 s Antwort), immer von der sichtbaren Lage aus. Bei wenig Bewegung sofort.
     private static func federn(_ dauer: TimeInterval = 0.45, daempfung: CGFloat = 0.78, still: Bool, schritt: @escaping () -> Void) {
@@ -187,10 +189,10 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        if neu && traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) { tiefe() }
+        if neu && traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) { grund() }
         if neu && previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
             markeSofort = true
-            setzen(belegung, akzent: akzent, hintergrund: farbe.backgroundColor, hubai: stelle, neu: true, ruhig: ruhig, ziel: markierung)
+            setzen(belegung, akzent: akzent, hintergrund: seite, hubai: stelle, neu: true, ruhig: ruhig, ziel: markierung)
         }
     }
     private let links = UIStackView()
@@ -242,17 +244,14 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
     private let fabVerlauf = CAGradientLayer()
     private let fabGlanz = CAGradientLayer()
     private let kugelbild = KugelView(frame: .zero)   // dreht sich nur innen: Der Druck liegt auf fab
-    private let ring = UIView()   // feiner Ring um die Kugel wie in der Simulation: 3 Punkte Abstand, 1,5 Punkte Strich
     private var akzent = AKZENT
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        schatten.isHidden = true
-        schatten.isUserInteractionEnabled = false
-        schatten.layer.shadowColor = UIColor(hubaiHex: "#0B1030")!.cgColor
-        schatten.layer.shadowRadius = 14
-        schatten.layer.shadowOffset = CGSize(width: 0, height: 5)
-        addSubview(schatten)
+        auslauf.isHidden = true
+        auslauf.locations = [0, 0.3, 1]
+        layer.addSublayer(auslauf)
+        addInteraction(UILargeContentViewerInteraction(delegate: nil))
         addSubview(hinten)
         farbe.backgroundColor = HINTERGRUND.withAlphaComponent(0.9)
         addSubview(farbe)
@@ -285,11 +284,6 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
         fab.layer.insertSublayer(fabGlanz, above: fabVerlauf)
         kugelbild.isHidden = true
         fab.addSubview(kugelbild)
-        ring.isHidden = true
-        ring.isUserInteractionEnabled = false
-        ring.layer.borderWidth = 1.5
-        ring.layer.borderColor = UIColor(hubaiHex: "#659CFF")!.cgColor
-        fab.addSubview(ring)
         fab.layer.shadowColor = UIColor(hubaiHex: "#7A5CFF")!.cgColor
         fab.layer.shadowOpacity = 0.55
         fab.layer.shadowRadius = 12
@@ -335,7 +329,8 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        !fab.point(inside: touch.location(in: fab), with: nil)
+        // Bei sehr großer Schrift zeigt langes Drücken den Namen groß an. Bearbeiten geht dann über VoiceOver und die Einstellungen.
+        !(neu && traitCollection.preferredContentSizeCategory.isAccessibilityCategory) && !fab.point(inside: touch.location(in: fab), with: nil)
     }
 
     @objc private func langGedrueckt(_ g: UILongPressGestureRecognizer) {
@@ -370,23 +365,17 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
         fabVerlauf.isHidden = neu
         fabGlanz.isHidden = neu
         kugelAbgleichen()
-        ring.isHidden = !neu
         if !neu { fab.layer.shadowPath = nil }
         markierung = ziel
         marke.isHidden = !neu
-        linie.isHidden = neu
-        hinten.clipsToBounds = true
-        for v in [hinten, farbe] { v.layer.cornerRadius = neu ? 32 : 0 }
+        for v in [linie, hinten, farbe] { v.isHidden = neu }
         fab.layer.shadowOpacity = neu ? 0.26 : 0.55
         fab.layer.shadowRadius = neu ? 5 : 12
-        tiefe()
-        if neu {
-            let deckung: CGFloat = UIAccessibility.isReduceTransparencyEnabled ? 1 : 0.87
-            farbe.backgroundColor = (bg ?? .secondarySystemGroupedBackground).withAlphaComponent(deckung)
-        }
+        if neu, let bg { seite = bg }
+        grund()
         if let a = a { akzent = a }
         if !neu, let bg = bg { farbe.backgroundColor = bg.withAlphaComponent(0.92) }
-        marke.backgroundColor = akzent.withAlphaComponent(0.11)
+        marke.backgroundColor = UIColor.label.withAlphaComponent(0.09)
         var halb = (k.count + 1) / 2
         if let h = h, h >= 0, h <= k.count { halb = h }
         // Gleiche Belegung: Die Knöpfe bleiben stehen und wechseln nur ihren Zustand. Gruppen ändern dabei ihre id, nicht Namen und Symbol.
@@ -395,8 +384,8 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
         if !gleich || window == nil || isHidden || alpha < 0.01 { markeSofort = true }
         belegung = k
         anzahl = k.count; stelle = halb
-        let nurSymbol = !neu && k.count > 8
-        zielBreiten = k.map { max(44, ceil(($0.titel as NSString).size(withAttributes: [.font: Self.schrift(true)]).width) + 10) }
+        let nurSymbol = neu || k.count > 8
+        zielBreiten = k.map { _ in 48 }
         let aktiv = k.firstIndex { $0.an }
         let wechsel = aktiv != auswahl
         ausrichten = ziel == nil && (ausrichten || wechsel || freieKnoepfe.count != k.count)
@@ -404,7 +393,7 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
         links.isHidden = neu; rechts.isHidden = neu
         setNeedsLayout()
         if gleich {
-            for (i, x) in k.enumerated() { fuellen(freieKnoepfe[i], x, nurSymbol: false, ziel: ziel == i) }
+            for (i, x) in k.enumerated() { fuellen(freieKnoepfe[i], x, nurSymbol: true, ziel: ziel == i) }
             if wechsel, !markeSofort, !still, let i = aktiv { freieKnoepfe[i].aufspringen() }
             return
         }
@@ -422,13 +411,13 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
         band.accessibilityElements = reihe
     }
 
-    /// Rand und Schatten lösen ihre Farben fest auf, deshalb auch beim Wechsel zwischen hell und dunkel neu setzen.
-    private func tiefe() {
-        let dunkel = traitCollection.userInterfaceStyle == .dark
-        farbe.layer.borderWidth = neu ? 0.5 : 0
-        farbe.layer.borderColor = UIColor.label.withAlphaComponent(dunkel ? 0.12 : 0.08).resolvedColor(with: traitCollection).cgColor
-        schatten.isHidden = !neu
-        schatten.layer.shadowOpacity = dunkel ? 0.45 : 0.14
+    /// Der Verlauf löst seine Farben fest auf, deshalb auch beim Wechsel zwischen hell und dunkel neu setzen.
+    private func grund() {
+        let f = seite.resolvedColor(with: traitCollection)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        auslauf.isHidden = !neu
+        auslauf.colors = [f.withAlphaComponent(0).cgColor, f.withAlphaComponent(0.94).cgColor, f.cgColor]
+        CATransaction.commit()
     }
 
     /// Die Markierung gleitet nur beim Wechsel der Auswahl. Ist sie gerade nicht zu sehen, erscheint sie gleich am richtigen Platz.
@@ -439,10 +428,11 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
             markeBlenden(0, sofort: sofort)
             return
         }
-        let platz = freieKnoepfe[i].frame
+        let taste = freieKnoepfe[i].frame, breite = min(64, taste.width - 2)
+        let platz = CGRect(x: taste.midX - breite / 2, y: taste.midY - 22, width: breite, height: 44)
         let legen: () -> Void = {
             self.marke.frame = platz
-            self.marke.layer.cornerRadius = min(28, platz.width / 2)
+            self.marke.layer.cornerRadius = 22
         }
         if sofort || (marke.layer.presentation() ?? marke.layer).opacity < 0.01 {
             marke.layer.removeAllAnimations()
@@ -466,10 +456,6 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
         guard neu, x.isFinite, band.frame.minX <= x, x <= band.frame.maxX else { return nil }
         let punkt = x - band.frame.minX + band.contentOffset.x
         return freieKnoepfe.firstIndex { $0.frame.minX <= punkt && punkt < $0.frame.maxX }
-    }
-
-    private static func schrift(_ aktiv: Bool) -> UIFont {
-        UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .systemFont(ofSize: 11, weight: aktiv ? .semibold : .medium), maximumPointSize: 17)
     }
 
     private func knopf(_ x: LeistenKnopf, nurSymbol: Bool, ziel: Bool) -> LeistenTaste {
@@ -511,7 +497,7 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
             let t = b.titel
             t.textAlignment = .center
             t.adjustsFontSizeToFitWidth = true
-            t.minimumScaleFactor = neu ? 1 : 0.62
+            t.minimumScaleFactor = 0.62
             t.lineBreakMode = .byClipping
             t.isUserInteractionEnabled = false
             t.translatesAutoresizingMaskIntoConstraints = false
@@ -542,16 +528,21 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
     /// Der Zustand eines Knopfs: Ziel, Farbe, Gewicht und Ansage. Den aktiven Bereich hebt im neuen Aussehen die Markierung dahinter hervor.
     private func fuellen(_ b: LeistenTaste, _ x: LeistenKnopf, nurSymbol: Bool, ziel: Bool) {
         b.id = x.id
-        let farbe = x.an || ziel ? (neu ? akzent : x.farbe ?? akzent) : neu ? Self.leise : UIColor.secondaryLabel
+        let farbe = ziel ? akzent : x.an ? (neu ? Self.deutlich : x.farbe ?? akzent) : neu ? Self.leise : UIColor.secondaryLabel
         if neu {
             b.backgroundColor = ziel ? akzent.withAlphaComponent(0.2) : .clear
             b.layer.cornerRadius = 28
+            // Ohne Namen: Lange drücken zeigt sie bei sehr großer Schrift groß an.
+            b.showsLargeContentViewer = true
+            b.largeContentTitle = x.titel
+            b.largeContentImage = UIImage(systemName: x.symbol)
         }
         let gewicht: UIImage.SymbolWeight = neu ? (x.an ? .medium : .regular) : (x.an ? .semibold : .medium)
-        b.bild.image = (UIImage(systemName: x.symbol) ?? UIImage(systemName: "circle"))?.withConfiguration(UIImage.SymbolConfiguration(pointSize: nurSymbol ? 22 : 20, weight: gewicht))
+        let voll = neu && x.an ? UIImage(systemName: x.symbol + ".fill") : nil
+        b.bild.image = (voll ?? UIImage(systemName: x.symbol) ?? UIImage(systemName: "circle"))?.withConfiguration(UIImage.SymbolConfiguration(pointSize: nurSymbol ? 22 : 20, weight: gewicht))
         b.bild.tintColor = farbe
         b.titel.text = x.titel
-        b.titel.font = neu ? Self.schrift(x.an) : .systemFont(ofSize: 10.5, weight: x.an ? .semibold : .medium)
+        b.titel.font = .systemFont(ofSize: 10.5, weight: x.an ? .semibold : .medium)
         b.titel.textColor = farbe
         b.accessibilityLabel = x.titel
         b.accessibilityTraits = x.an ? [.button, .selected] : .button
@@ -559,20 +550,20 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let flaeche = neu ? CGRect(x: 10, y: 0, width: max(0, bounds.width - 20), height: 64) : bounds
+        let flaeche = neu ? CGRect(x: 8, y: 0, width: max(0, bounds.width - 16), height: 64) : bounds
         band.isScrollEnabled = neu
         if band.frame.width != flaeche.width { markeSofort = true }
         band.frame = flaeche
         band.clipsToBounds = neu
-        band.layer.cornerRadius = neu ? 32 : 0
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        auslauf.frame = bounds
+        CATransaction.commit()
         hinten.frame = flaeche
         farbe.frame = flaeche
         let radius: CGFloat = neu ? 24 : 26
         for layer in [fab.layer, fabVerlauf, fabGlanz] { layer.cornerRadius = radius }
         if neu {
-            schatten.frame = flaeche
-            schatten.layer.shadowPath = UIBezierPath(roundedRect: schatten.bounds, cornerRadius: 32).cgPath
-            let kugelPlatz: CGFloat = 58   // Kugel 48, der Ring braucht 53, dazu Luft zur Markierung daneben
+            let kugelPlatz: CGFloat = 60   // Kugel 48, dazu Luft zur Markierung daneben
             let fest = kugelPlatz + 16
             let breite = max(band.bounds.width, zielBreiten.reduce(0, +) + fest)
             let inhalt = CGSize(width: breite, height: 64)
@@ -586,8 +577,6 @@ final class HubaiLeiste: UIView, UIGestureRecognizerDelegate {
                     fab.bounds = CGRect(x: 0, y: 0, width: 48, height: 48)
                     fab.center = CGPoint(x: x + kugelPlatz / 2, y: 32)
                     kugelbild.frame = fab.bounds.insetBy(dx: 2, dy: 2)
-                    ring.frame = kugelbild.frame.insetBy(dx: -4.5, dy: -4.5)
-                    ring.layer.cornerRadius = ring.bounds.width / 2
                     fab.rand = CGSize(width: (kugelPlatz - 48) / 2, height: 8)
                     fab.layer.shadowPath = UIBezierPath(ovalIn: kugelbild.frame).cgPath
                     x += kugelPlatz
@@ -732,8 +721,10 @@ struct ChatNachricht: Identifiable, Equatable {
     var liveAuftrag = false             // dort erteilter Auftrag. Alles andere daraus ist nur mitgeschrieben, weder Frage noch Antwort
     var geteilt = false                 // Ergebnis zu einem geteilten Link: steht nur dazwischen, ist nie Hubais Antwort auf ihn
     var von: String? = nil              // im Projekt: wer sonst hier schreibt, etwa der Koordinator in einem Thread
-    var threads: [ThreadZeile] = []     // im Projekt: hier gestartete Threads, als Karte zum Antippen
+    var threads: [ThreadZeile] = []     // im Projekt: gestartete Threads, stehen als „2 Threads“ über der Antwort
     var weiter: Double? = nil           // im Projekt: Hubai schlägt vor, das hier an ein anderes Projekt zu geben
+    var reaktionen: [Reaktion] = []
+    var mitKennung = false              // hubai hat ihr eine feste Kennung gegeben: Darauf kann er reagieren
 
     var spracheTitel: String {
         guard let s = laenge else { return "Sprachnachricht" }
@@ -744,6 +735,19 @@ struct ChatNachricht: Identifiable, Equatable {
     static func ganz(_ roh: Any?) -> Int? {
         guard let d = roh as? Double else { return nil }
         return Int(exactly: d.rounded(.towardZero))
+    }
+}
+
+/// Daumen hoch und Ähnliches an einer Nachricht
+struct Reaktion: Equatable, Hashable {
+    let emoji: String
+    let hubai: Bool     // sonst von ihm selbst
+
+    static func liste(_ roh: Any?) -> [Reaktion] {
+        (roh as? [[String: Any]] ?? []).compactMap { r in
+            guard let e = r["emoji"] as? String, !e.isEmpty, e.count <= 2 else { return nil }
+            return Reaktion(emoji: e, hubai: r["von"] as? String == "hubai")
+        }
     }
 }
 
@@ -767,14 +771,6 @@ struct ThreadZeile: Equatable, Identifiable {
     }
 
     var arbeitet: Bool { stand == "arbeitet" }
-    /// Eine Zeile Stand, höchstens drei Wörter
-    var zeile: String {
-        if frage { return "Braucht dich" }
-        if stand == "fertig" { return "Fertig" }
-        if alle > 0 { return "\(fertig) von \(alle)" }
-        return arbeitet ? "Läuft" : "Offen"
-    }
-    var symbol: String { frage ? "questionmark.circle.fill" : stand == "fertig" ? "checkmark.circle.fill" : arbeitet ? "circle.dotted" : "circle" }
 }
 
 /// Was ein Projekt-Gespräch über die Nachrichten hinaus zeigt: Checkliste und Stand eines Threads, Offenes beim Koordinator.
@@ -784,8 +780,7 @@ struct ProjektStand: Equatable {
     let punkte: [Punkt]
     let fertig: Int
     let alle: Int
-    let fragen: Int
-    let laufen: Int
+    let threads: Marken     // alle Threads zusammen, am Knopf oben rechts
     let archiv: Bool
     let fest: Bool          // aus Claude übernommen: Der Titel gehört dorthin
 
@@ -796,16 +791,13 @@ struct ProjektStand: Equatable {
             (p["text"] as? String).map { Punkt(text: $0, stand: p["stand"] as? String ?? "") }
         }
         fertig = zahl(j["fortschritt"], "fertig"); alle = zahl(j["fortschritt"], "alle")
-        fragen = zahl(j["offen"], "fragen"); laufen = zahl(j["offen"], "laufen")
+        threads = Marken(j["marken"])
         archiv = j["archiv"] as? Bool ?? false
         fest = j["import"] as? Bool ?? false
     }
 
-    /// „1 Frage · 2 laufen“, leer wenn beim Koordinator nichts offen ist
-    var offenes: String {
-        [fragen == 0 ? "" : fragen == 1 ? "1 Frage" : "\(fragen) Fragen", laufen == 0 ? "" : laufen == 1 ? "1 läuft" : "\(laufen) laufen"]
-            .filter { !$0.isEmpty }.joined(separator: " · ")
-    }
+    /// Dünner Balken im Kopf eines Threads, solange noch etwas zu tun ist
+    var prozent: Int? { alle > 0 && fertig < alle && stand != "fertig" ? fertig * 100 / alle : nil }
 }
 
 /// Nur eigenständige, sichtbare Fragekarten der letzten Antwort. Die Nummern
@@ -850,9 +842,9 @@ private struct FragenLeiste: View {
                 springen(nr)
             } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: "pin").font(.body).foregroundColor(stil.akzent)
+                    Circle().fill(stil.marke(.frage).flaeche).frame(width: 9, height: 9)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(verbatim: kopfzeile(nr)).font(.caption.weight(.semibold)).monospacedDigit().foregroundColor(stil.akzent)
+                        Text(verbatim: kopfzeile(nr)).font(.caption.weight(.semibold)).monospacedDigit().foregroundColor(stil.leise)
                         Text(verbatim: titel[nr]).font(.subheadline).foregroundColor(stil.text).lineLimit(1)
                     }
                     .contentTransition(.opacity)
@@ -860,14 +852,14 @@ private struct FragenLeiste: View {
                     Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).foregroundColor(stil.leise)
                 }
                 .animation(stil.wenigBewegung || systemRuhe ? nil : Bewegung.blende, value: nr)
-                .padding(.horizontal, 17).padding(.vertical, 7)
-                .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+                .padding(.horizontal, 16).padding(.vertical, 6)
+                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                .glas(RoundedRectangle(cornerRadius: stil.eckig ? 8 : 24, style: .continuous), stil)
                 .contentShape(Rectangle())
             }
             .buttonStyle(DruckStil(ruhig: stil.wenigBewegung, skala: 0.98))
             .accessibilityLabel(Text("Zur Frage \(nr + 1) von \(titel.count): \(titel[nr])"))
-            .background(stil.frost)
-            .overlay(alignment: .bottom) { Rectangle().fill(stil.rand).frame(height: 0.5) }
+            .padding(.horizontal, 16).padding(.bottom, 6)
         }
     }
 
@@ -877,7 +869,7 @@ private struct FragenLeiste: View {
     }
 }
 
-/// Uhrzeit und Tagesmarke im neuen Einzelchat. Nur belegte Zeiten zählen; nichts wird aus ID, Index oder aktueller Uhrzeit abgeleitet.
+/// Wann eine Nachricht kam. Steht nur im Menü der Nachricht (Antonius 25.12.). Nur belegte Zeiten zählen; nichts wird aus ID, Index oder aktueller Uhrzeit abgeleitet.
 enum ChatZeit {
     /// Gültig: endlich und ab Jahr 1973 in Millisekunden (kleinere Werte wären Sekunden/Platzhalter → nicht anzeigen).
     static func gueltig(_ roh: Any?) -> Double? {
@@ -894,7 +886,7 @@ enum ChatZeit {
     private static let tagFormat: DateFormatter = {
         let f = DateFormatter()
         f.locale = .autoupdatingCurrent; f.timeZone = .autoupdatingCurrent
-        f.setLocalizedDateFormatFromTemplate("EEEEdMMMMy")
+        f.dateStyle = .medium; f.timeStyle = .short; f.doesRelativeDateFormatting = true
         return f
     }()
 
@@ -903,20 +895,10 @@ enum ChatZeit {
         return zeitFormat.string(from: Date(timeIntervalSince1970: ms / 1000))
     }
 
-    /// Nachrichten, die eine Zeit zeigen (nicht Systemhinweise, Fehler).
-    static func zeigtZeit(_ n: ChatNachricht) -> Bool { n.wer != "system" && n.wer != "fehler" && n.zeit != nil }
-
-    /// Index → Datumstext, einmal linear: vor dem ersten datierten Eintrag und bei jedem Tageswechsel (lokale Zeitzone, absolutes Datum).
-    static func marken(_ liste: [ChatNachricht], kalender: Calendar = .autoupdatingCurrent) -> [Int: String] {
-        var aus: [Int: String] = [:]
-        var letzter: DateComponents?
-        for (i, n) in liste.enumerated() where zeigtZeit(n) {
-            guard let ms = n.zeit else { continue }
-            let d = Date(timeIntervalSince1970: ms / 1000)
-            let tag = kalender.dateComponents([.era, .year, .month, .day], from: d)
-            if tag != letzter { aus[i] = tagFormat.string(from: d); letzter = tag }
-        }
-        return aus
+    /// „Heute, 10:58“, nicht bei Systemhinweisen und Fehlern
+    static func imMenue(_ n: ChatNachricht) -> String? {
+        guard n.wer != "system", n.wer != "fehler", let ms = n.zeit else { return nil }
+        return tagFormat.string(from: Date(timeIntervalSince1970: ms / 1000))
     }
 }
 
@@ -1084,7 +1066,9 @@ final class ChatModell: ObservableObject {
     @Published var geladen = false
     private var abfrage: Task<Void, Never>?
     private(set) var gesperrt = false
+    private(set) var kannReagieren = false         // hubai nimmt Reaktionen an und merkt sie sich für alle Geräte
     private var generation = 0
+    var gegriffen = false                          // er hat seit dem Öffnen in den Verlauf gegriffen: Erst dann lädt oben Älteres nach, je Griff ein Stück
     private var geladenUm = Date.distantPast      // wann hubai zuletzt den Stand geschickt hat
     private var siehtNach = 0                     // so lange ruht der normale Takt, sonst verwerfen sich beide im langsamen Netz gegenseitig
     private var unklar: Set<String> = []          // Nachrichten und Ja-Karten, zu denen noch keine klare Antwort kam
@@ -1146,7 +1130,7 @@ final class ChatModell: ObservableObject {
     func sperren() {
         guard !gesperrt else { return }
         gesperrt = true
-        generation += 1
+        generation += 1; gegriffen = false
         vorgaenge.removeAll() // Texte nicht im Speicher behalten; der Server kennt die Kennungen weiter
         nachrichten.removeAll { $0.sende != nil }
         frischVergessen()
@@ -1183,7 +1167,7 @@ final class ChatModell: ObservableObject {
             melden("Bitte zuerst die offene Nachricht klären.")
             return
         }
-        generation += 1
+        generation += 1; gegriffen = false
         if !vorgaenge.contains(where: { ChatOrt($0.chat).istNeu }) { neuToken += 1 } // Ungeklärte Sendung im neuen Chat bleibt sichtbar, bis sie geklärt ist
         sendet = false
         erneutLaeuft = false
@@ -1239,9 +1223,10 @@ final class ChatModell: ObservableObject {
                     teil: (n["teil"] as? String).flatMap { $0.isEmpty ? nil : $0 }, startFehler: n["startFehler"] as? Bool ?? false,
                     imGespraech: n["live"] as? Bool ?? false, liveAuftrag: n["liveAuftrag"] as? Bool ?? false,
                     geteilt: n["geteilt"] as? Bool ?? false, von: n["von"] as? String,
-                    threads: (n["threads"] as? [Any] ?? []).compactMap(ThreadZeile.init), weiter: n["weiter"] as? Double)
+                    threads: (n["threads"] as? [Any] ?? []).compactMap(ThreadZeile.init), weiter: n["weiter"] as? Double, reaktionen: Reaktion.liste(n["reaktionen"]), mitKennung: n["id"] is String)
             }
             angekommenErkennen(in: neu)
+            kannReagieren = j["reagieren"] as? Bool == true
             if neuesAussehen {
                 let info = ProjektInfo(j["projekt"])
                 if projekt != info { projekt = info }
@@ -1309,9 +1294,32 @@ final class ChatModell: ObservableObject {
     func aeltereLaden() async -> String? {
         guard aeltere, !gesperrt else { return nil }
         let oben = nachrichten.first?.id, gen = generation
+        siehtNach += 1
+        defer { siehtNach -= 1 }
         abNachricht = max(0, ab - 100)
         await laden()
         return gen == generation ? oben : nil
+    }
+
+    /// Seine Reaktion steht sofort da. Kommt sie nicht an, gilt wieder, was vorher dort stand. nil nimmt sie weg.
+    func reagieren(_ nachricht: String, _ emoji: String?) async {
+        guard kannReagieren, !gesperrt, let i = nachrichten.firstIndex(where: { $0.id == nachricht && $0.mitKennung }) else { return }
+        let chat = id, gen = generation, vorher = nachrichten[i].reaktionen
+        let meine = vorher.filter(\.hubai) + (emoji.map { [Reaktion(emoji: $0, hubai: false)] } ?? [])
+        func setzen(_ l: [Reaktion], statt: [Reaktion]? = nil) {
+            guard gen == generation, let i = nachrichten.firstIndex(where: { $0.id == nachricht }), nachrichten[i].reaktionen != l, statt == nil || nachrichten[i].reaktionen == statt else { return }
+            abruf += 1 // Eine Abfrage von vorher kennt diesen Stand noch nicht
+            nachrichten[i].reaktionen = l
+        }
+        setzen(meine)
+        do {
+            let j = try await HubaiAPI.post("chat-reaktion", ["id": chat, "nachricht": nachricht, "emoji": emoji ?? NSNull()])
+            if j["reaktionen"] != nil { setzen(Reaktion.liste(j["reaktionen"]), statt: meine) }
+        } catch {
+            setzen(vorher, statt: meine)
+            if gen == generation { marke = nil } // Vielleicht kam sie doch an: Der nächste Abruf holt den ganzen Stand.
+            if gen == generation { melden(HubaiAPI.ohneAntwort(error) ? "Reaktion nicht bestätigt, keine Verbindung." : error.localizedDescription) }
+        }
     }
 
     /// Der Chat fragt ohnehin alle paar Sekunden nach. Im Funkloch reicht das als ruhiger Hinweis statt einer roten Meldung.
@@ -2254,6 +2262,7 @@ struct ChatAnsicht: View {
     @State private var diktatVergleich: DiktatStand?
     @FocusState private var fokus: Bool
     @State private var seitenleiste = false
+    @State private var threadsAuf = false   // die Leiste zeigt die Threads dieses Projekts und kommt von rechts
     @State private var lokaleBilder: [UIImage] = []
     @State private var lokaleSeite = 0
     @State private var vollbild: VollbildAuswahl?
@@ -2261,6 +2270,8 @@ struct ChatAnsicht: View {
     @State private var auswahlText: AuswahlTextEintrag?
     @State private var schrittAuswahl: SchrittAuswahl?
     @State private var amEnde = true
+    @State private var griff = 0        // zählt, wie oft er selbst in den Verlauf gegriffen hat (ab iOS 18)
+    @State private var obenSichtbar = false
     @State private var fokusFolge = 0
     @State private var sprungFolge = 0
     @State private var letzteAnzahl = 0
@@ -2272,35 +2283,18 @@ struct ChatAnsicht: View {
     @State private var checklisteAuf = false
     @State private var schritteAuf = false
     @State private var antippZeit = Date.distantPast
-    @State private var angetippt: String?       // ältere Antwort, unter der gerade die Knöpfe stehen
+    @State private var angetippt: String?       // Antwort, unter der gerade die Knöpfe stehen
     @ObservedObject private var bewertungen = ChatBewertungen.gemeinsam
     @State private var gestartet = false
-    @State private var schreibt = false     // folgt dem Fokus, nur für den weichen Rand der Eingabe
+    @State private var schreibt = false     // folgt dem Fokus weich: Eingabe in zwei Zeilen
     @State private var gesendetUm = Date.distantPast
     /// Nach dem Senden liegt an derselben Stelle „Live“ oder „Stopp“. Ein zweiter schneller Tipp gilt noch der Nachricht.
     private var geradeGesendet: Bool { umgebung.neu && (0..<0.6).contains(Date().timeIntervalSince(gesendetUm)) }
 
-    /// Ruhiger Grund der Simulation: oben links ein zarter Schein, sonst einfarbig. Alte Ansicht wie bisher.
-    @ViewBuilder private var grund: some View {
-        if umgebung.neu {
-            // Hell etwas schwächer, damit graue Hinweise direkt auf dem Grund lesbar bleiben.
-            ZStack {
-                stil.bg
-                RadialGradient(colors: [stil.schein.opacity(stil.hell ? 0.7 : 1), stil.schein.opacity(0)], center: UnitPoint(x: 0.02, y: 0.05), startRadius: 0, endRadius: 420)
-            }
-            .ignoresSafeArea()
-        } else { stil.bg.ignoresSafeArea() }
-    }
-
-    /// Zarte Linie unter dem Kopf und über der Eingabe.
-    private var trennlinie: some View {
-        Rectangle().fill(stil.rand).frame(height: 0.5)
-    }
-
     private var chatInhalt: some View {
         ZStack(alignment: .topLeading) {
             VStack(spacing: 0) {
-                kopf
+                if !umgebung.neu { kopfAlt }
                 if m.istNeu && m.nachrichten.isEmpty && !m.laeuft {
                     if umgebung.neu {
                         GeometryReader { platz in
@@ -2312,37 +2306,56 @@ struct ChatAnsicht: View {
                     } else { leerAnsicht }
                 } else { verlauf }
             }
-            .background { grund }
+            // Neues Aussehen: Kopf und Eingabe schweben, der Verlauf läuft darunter durch.
+            .safeAreaInset(edge: .top, spacing: 0) { if umgebung.neu { kopfNeu } }
+            .background { stil.bg.ignoresSafeArea() }
             .safeAreaInset(edge: .bottom, spacing: 0) { eingabeBereich }
             .accessibilityHidden(seitenleiste || (umgebung.neu && (vollbild != nil || !lokaleBilder.isEmpty)))
             // vom linken Rand wischen öffnet die Chats (wie ChatGPT)
             Color.clear.frame(width: 12).frame(maxHeight: .infinity).contentShape(Rectangle()).padding(.top, 64)
-                .gesture(DragGesture(minimumDistance: 12).onEnded { v in if v.translation.width > 50 && !wechselGesperrt { withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = true } } })
+                .gesture(DragGesture(minimumDistance: 12).onEnded { v in if v.translation.width > 50 && !wechselGesperrt { leisteOeffnen() } })
             if seitenleiste {
                 Color.black.opacity(0.45).ignoresSafeArea()
                     .onTapGesture { withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = false } }
-                    .accessibilityElement().accessibilityLabel("Chatliste schließen").accessibilityAddTraits(.isButton)
+                    .accessibilityElement().accessibilityLabel(threadsAuf ? "Threads schließen" : "Chatliste schließen").accessibilityAddTraits(.isButton)
                     .accessibilityAction { seitenleiste = false }
                     .transition(.opacity)
-                let stand = m.menueStand
-                ChatSeitenleiste(stil: stil, neu: umgebung.neu, aktuell: m.id, laeuftHier: m.laeuft, aendern: { aktion, chat in
-                    await chatAktion(aktion, chat: chat, von: stand, liste: true)
-                }, waehlen: { id, titel in
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = false }
-                    m.wechseln(id, titel: titel)
-                }, sprachmodus: {
-                    withAnimation { seitenleiste = false }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { sprachmodus = true }
-                }, gehe: { z in seitenleiste = false; seiteOeffnen(z) }, schliessen: {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = false }
-                })
-                .accessibilityElement(children: .contain)
-                .accessibilityAction(.escape) { seitenleiste = false }
-                .transition(.move(edge: .leading))
-                .gesture(DragGesture(minimumDistance: 16).onEnded { v in if v.translation.width < -60 { withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = false } } })
+                leiste
             }
             hinweisBlase
         }
+    }
+
+    /// Chats und Projekte von links, die Threads eines Projekts von rechts
+    private var leiste: some View {
+        let stand = m.menueStand
+        let seite: Edge = threadsAuf ? .trailing : .leading
+        return ChatSeitenleiste(stil: stil, neu: umgebung.neu, aktuell: m.id, laeuftHier: m.laeuft, threads: threadsAuf ? m.ort.pid : nil, aendern: { aktion, chat in
+            await chatAktion(aktion, chat: chat, von: stand, liste: true)
+        }, waehlen: { id, titel in
+            guard seitenleiste else { return }   // ein neues Projekt war erst fertig, als er schon woanders war
+            let hinein = threadsAuf && !ChatOrt(id).koordinator
+            leisteSchliessen()
+            if hinein { chatHier(id, titel: titel) } else { m.wechseln(id, titel: titel) }
+        }, sprachmodus: {
+            leisteSchliessen()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { sprachmodus = true }
+        }, gehe: { z in seitenleiste = false; seiteOeffnen(z) }, schliessen: leisteSchliessen)
+        .frame(maxWidth: .infinity, alignment: threadsAuf ? .trailing : .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(.escape) { seitenleiste = false }
+        .transition(.move(edge: seite))
+        .gesture(DragGesture(minimumDistance: 16).onEnded { v in
+            if threadsAuf ? v.translation.width > 60 : v.translation.width < -60 { leisteSchliessen() }
+        })
+    }
+    private func leisteOeffnen(threads: Bool = false) {
+        fokus = false
+        threadsAuf = threads
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = true }
+    }
+    private func leisteSchliessen() {
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = false }
     }
 
     @ViewBuilder private var hinweisBlase: some View {
@@ -2361,7 +2374,7 @@ struct ChatAnsicht: View {
             .padding(.horizontal, 16).padding(.vertical, 10)
             .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(stil.fl).shadow(color: .black.opacity(0.25), radius: 12, y: 4))
             .padding(.horizontal, 12)
-            .frame(maxWidth: .infinity).padding(.top, 58)
+            .frame(maxWidth: .infinity).padding(.top, 62)
             .allowsHitTesting(false)
             .transition(.move(edge: .top).combined(with: .opacity))
         }
@@ -2459,16 +2472,16 @@ struct ChatAnsicht: View {
             Button("Weiter bearbeiten", role: .cancel) {}
         }
         .fullScreenCover(isPresented: $sprachmodus) { SprachModus(m: m, stil: stil, schliessen: { sprachmodus = false }) }
-        .sheet(item: $auswahlText) { e in TextAuswahl(text: e.text, schliessen: { auswahlText = nil }) }
-        .sheet(item: $dateiDetails) { DateiDetailsBlatt(details: $0) }
+        .sheet(item: $auswahlText) { e in TextAuswahl(text: e.text, schliessen: { auswahlText = nil }).modifier(BlattGrund(stil: stil)) }
+        .sheet(item: $dateiDetails) { DateiDetailsBlatt(details: $0).modifier(BlattGrund(stil: stil)) }
         .sheet(item: $schrittAuswahl) { auswahl in
-            ArbeitsschritteBlatt(modell: m, auswahl: auswahl)
+            ArbeitsschritteBlatt(modell: m, auswahl: auswahl).modifier(BlattGrund(stil: stil))
         }
         .background {
             // Eigene Ebene: Mehr Blätter an derselben Ansicht überfordern den Übersetzer.
             Color.clear
-                .sheet(isPresented: $checklisteAuf) { ChecklisteBlatt(modell: m) }
-                .sheet(isPresented: $schritteAuf) { ThreadSchritteBlatt(modell: m) }
+                .sheet(isPresented: $checklisteAuf) { ChecklisteBlatt(modell: m).modifier(BlattGrund(stil: stil)) }
+                .sheet(isPresented: $schritteAuf) { ThreadSchritteBlatt(modell: m).modifier(BlattGrund(stil: stil)) }
         }
         .alert("Umbenennen", isPresented: $umbenennenAuf, presenting: nameZiel) { ziel in
             TextField("Name", text: $neuerName)
@@ -2556,6 +2569,7 @@ struct ChatAnsicht: View {
         a.oeffnen = umgebung.oeffnen
         a.teilen = umgebung.teilen
         a.web = umgebung.web
+        a.chat = { ort in chatHier(ort) }
         let mid = m.id, imProjekt = m.imProjekt
         a.gehe = { z in
             guard !wechselGesperrt else {
@@ -2602,31 +2616,25 @@ struct ChatAnsicht: View {
         return ok
     }
 
-    // MARK: Kopf (Antonius 25.12.): in jedem Chat gleich, egal wie er geöffnet wurde. Pfeil, Titel, Stift. Alles Übrige steht hinter dem Titel.
-    @ViewBuilder private var kopf: some View {
-        if umgebung.neu { kopfNeu } else { kopfAlt }
-    }
-
+    // MARK: Kopf (Antonius 25.12., Vorbild Claude-App): runder Pfeil, Titel als Pille, rechts ein runder Knopf. Alles Übrige steht hinter dem Titel.
     private var kopfNeu: some View {
-        HStack(spacing: 4) {
-            Button { zurueckTippen() } label: {
-                Label("Zurück", systemImage: "chevron.left").labelStyle(.iconOnly)
-                    .font(.system(size: 18, weight: .semibold)).foregroundColor(akzent)
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
-            }.buttonStyle(DruckStil(ruhig: stil.wenigBewegung))
-            Menu { kopfMenue } label: { kopfAuswahl }
-                .frame(maxWidth: .infinity)
-            rundKnopf("square.and.pencil", m.imProjekt ? "Neuer Thread" : "Neuer Chat") {
-                Vorleser.shared.stopp()
-                // Aus einem Projekt führt der Pfeil auch vom neuen Thread wieder dorthin zurück
-                withAnimation(.easeOut(duration: 0.2)) { if m.imProjekt { m.hinein(m.ort.daneben) } else { m.wechseln(m.ort.daneben) } }
-                fokus = true
+        HStack(spacing: 10) {
+            GlasKnopf(symbol: "chevron.left", name: "Zurück", stil: stil) { zurueckTippen() }
+            Menu { kopfMenue } label: { kopfPille }.frame(maxWidth: .infinity)
+            if m.imProjekt {
+                GlasKnopf(symbol: "checklist", name: "Threads", stil: stil, marken: m.team?.threads ?? Marken()) { leisteOeffnen(threads: true) }
+                    .disabled(wechselGesperrt)
+            } else {
+                GlasKnopf(symbol: "square.and.pencil", name: "Neuer Chat", stil: stil) {
+                    Vorleser.shared.stopp()
+                    withAnimation(.easeOut(duration: 0.2)) { m.wechseln("neu") }
+                    fokus = true
+                }
+                .disabled(wechselGesperrt)
             }
-            .disabled(wechselGesperrt || m.team?.archiv == true)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background { stil.frost.ignoresSafeArea(edges: .top).overlay(alignment: .bottom) { trennlinie } }
+        .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 10)
+        .background { WeicherRand(farbe: stil.bg, oben: true).padding(.bottom, -14).ignoresSafeArea(edges: .top) }
     }
 
     /// Aus einem Thread zurück zum Koordinator, sonst aus dem Chat. Offene Nachrichten bleiben im Thread stehen.
@@ -2652,32 +2660,22 @@ struct ChatAnsicht: View {
         return m.titel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Hubai" : m.titel
     }
 
-    /// Kleine Zeile unter dem Titel. Im normalen Chat ohne Projekt steht dort nichts.
-    private var kopfZeile: String? {
-        if m.kiWechselt { return "KI wechselt …" }
-        if m.kiUnklar { return "KI wählen" }
-        if m.ort.koordinator { return m.team?.archiv == true ? "Projekt · Archiv" : "Projekt" }
-        let teile = [m.projekt?.name, m.team.flatMap { $0.alle > 0 ? "\($0.fertig) von \($0.alle)" : $0.stand == "fertig" ? "Fertig" : nil }]
-        let zeile = teile.compactMap { $0 }.joined(separator: " · ")
-        return zeile.isEmpty ? nil : zeile
-    }
-
-    private var kopfAuswahl: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 4) {
-                Text(kopfName).font(.subheadline.weight(.semibold)).lineLimit(schriftstufe.isAccessibilitySize ? 2 : 1)
-                Image(systemName: "chevron.down").font(.caption2.bold()).foregroundColor(stil.leise).accessibilityHidden(true)
-            }
-            .foregroundColor(stil.text)
-            if let zeile = kopfZeile {
-                Text(zeile).font(.caption).monospacedDigit().foregroundColor(stil.leise).lineLimit(1)
-            }
+    private var kopfPille: some View {
+        let archiv = m.ort.koordinator && m.team?.archiv == true
+        return HStack(spacing: 6) {
+            Text(kopfName).font(.body.weight(.semibold)).foregroundColor(stil.text).lineLimit(schriftstufe.isAccessibilitySize ? 2 : 1)
+            if archiv { Image(systemName: "archivebox").font(.footnote).foregroundColor(stil.leise) }
         }
         .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity, minHeight: 44)
-        .contentShape(Rectangle())
+        .padding(.horizontal, 18)
+        .frame(minHeight: 44)
+        .overlay(alignment: .bottom) {
+            if let p = m.team?.prozent { DuennerBalken(prozent: p, stil: stil).frame(width: 56).padding(.bottom, 5) }
+        }
+        .glas(Capsule(), stil)
+        .contentShape(Capsule())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text([kopfName, kopfZeile].compactMap { $0 }.joined(separator: ", ")))
+        .accessibilityLabel(Text([kopfName, archiv ? "Archiv" : nil, m.team?.prozent.map { "\($0) Prozent" }].compactMap { $0 }.joined(separator: ", ")))
         .accessibilityHint("Öffnet das Menü")
         .accessibilityAddTraits(.isHeader)
     }
@@ -2687,20 +2685,20 @@ struct ChatAnsicht: View {
         let stand = m.menueStand
         Section {
             if m.ort.koordinator {
-                projektSeite("Threads", "list.bullet", ["teil": "threads"])
                 projektSeite("Notizen", "note.text", ["teil": "notizen"])
                 projektSeite("Dateien", "folder", ["teil": "dateien"])
-                kiMenue(stand)
                 projektSeite("Einstellungen", "gearshape", ["teil": "threads", "einst": 1])
             } else if m.ort.tid != nil {
                 threadMenue(stand)
             } else {
-                Button { fokus = false; leisteOeffnen() } label: { Label("Alle Chats", systemImage: "bubble.left.and.bubble.right") }
+                Button { leisteOeffnen() } label: { Label("Alle Chats", systemImage: "bubble.left.and.bubble.right") }
                     .disabled(wechselGesperrt)
-                kiMenue(stand)
                 if !m.istNeu { chatMenue(stand) }
             }
-        } header: { if kopfName.count > 28 { Text(kopfName) } } // passt nicht in den Kopf, hier steht der Titel ganz
+        } header: { // Ganzer Titel, falls er in der Pille abgeschnitten ist, und bei einem Thread sein Projekt
+            let zeilen = [kopfName.count > 18 ? kopfName : nil, m.ort.tid != nil ? m.projekt?.name : nil].compactMap { $0 }
+            if !zeilen.isEmpty { Text(verbatim: zeilen.joined(separator: " · ")) }
+        }
         if m.geladen, !m.istNeu, !m.ort.koordinator, !(m.imProjekt && m.laeuft) {
             Section {
                 Button(role: .destructive) {
@@ -2730,7 +2728,6 @@ struct ChatAnsicht: View {
         if m.laeuft {
             Button { schritteAuf = true } label: { Label("Schritte", systemImage: "list.bullet") }
         }
-        kiMenue(stand)
         if m.team?.fest != true { umbenennenKnopf(stand) }
         if !m.laeuft, let team = m.team {
             let fertig = team.stand == "fertig"
@@ -2747,13 +2744,25 @@ struct ChatAnsicht: View {
         } label: { Label("Umbenennen", systemImage: "pencil") }
     }
 
-    private func kiMenue(_ stand: ChatStand) -> some View {
-        Menu {
-            ForEach(Self.kiNamen, id: \.0) { k in
-                Button { Task { guard menuePasst(stand) else { return }; await m.kiSetzen(k.0) } } label: { Label(k.1, systemImage: m.geladen && !m.kiWechselt && !m.kiUnklar && m.ki == k.0 ? "checkmark" : k.2) }
-                    .disabled(!m.geladen || m.kiWechselt || m.sendet)
+    @ViewBuilder private func kiAuswahl(_ stand: ChatStand) -> some View {
+        ForEach(Self.kiNamen, id: \.0) { k in
+            Button { Task { guard menuePasst(stand) else { return }; await m.kiSetzen(k.0) } } label: { Label(k.1, systemImage: m.geladen && !m.kiWechselt && !m.kiUnklar && m.ki == k.0 ? "checkmark" : k.2) }
+                .disabled(!m.geladen || m.kiWechselt || m.sendet)
+        }
+    }
+
+    /// Welche KI antwortet. Steht in der Eingabe, sobald er tippt.
+    private var kiKnopf: some View {
+        Menu { kiAuswahl(m.menueStand) } label: {
+            HStack(spacing: 6) {
+                if m.kiUnklar { Circle().fill(stil.marke(.frage).flaeche).frame(width: 8, height: 8) }
+                Text(m.kiWechselt ? "Wechselt …" : m.kiUnklar ? "KI wählen" : m.ki == "auto" ? "Auto" : kiName).font(.subheadline.weight(.medium)).foregroundColor(stil.text).lineLimit(1)
             }
-        } label: { Label("KI · " + kiName, systemImage: "sparkles") }
+                .padding(.horizontal, 14).frame(minHeight: 36)
+                .background(Capsule().fill(stil.fl2))
+                .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("KI: \(kiName)")
     }
 
     private func projektSeite(_ name: String, _ symbol: String, _ ziel: [String: Any]) -> some View {
@@ -2763,25 +2772,16 @@ struct ChatAnsicht: View {
         } label: { Label(name, systemImage: symbol) }
     }
 
-    private func leisteOeffnen() {
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = true }
-    }
-
     /// Kopf im alten Aussehen (H2): Chats, Titel mit KI-Wahl, neuer Chat
     private var kopfAlt: some View {
         let stand = m.menueStand
         let an = !m.angeheftet
         return HStack(spacing: 10) {
-            rundKnopf("line.3.horizontal", "Alle Chats") { fokus = false; leisteOeffnen() }
+            rundKnopf("line.3.horizontal", "Alle Chats") { leisteOeffnen() }
                 .disabled(wechselGesperrt)
             Spacer(minLength: 0)
             Menu {
-                Section("KI") {
-                    ForEach(Self.kiNamen, id: \.0) { k in
-                        Button { Task { guard menuePasst(stand) else { return }; await m.kiSetzen(k.0) } } label: { Label(k.1, systemImage: m.geladen && !m.kiWechselt && !m.kiUnklar && m.ki == k.0 ? "checkmark" : k.2) }
-                            .disabled(!m.geladen || m.kiWechselt || m.sendet)
-                    }
-                }
+                Section("KI") { kiAuswahl(stand) }
                 if !m.istNeu {
                     Section {
                         umbenennenKnopf(stand)
@@ -2828,15 +2828,11 @@ struct ChatAnsicht: View {
 
     private func rundKnopf(_ s: String, _ name: String, _ tippen: @escaping () -> Void) -> some View {
         Button(action: tippen) {
-            Image(systemName: s).font(.system(size: umgebung.neu ? 18 : 16, weight: umgebung.neu ? .medium : .semibold)).foregroundColor(umgebung.neu ? akzent : stil.text)
+            Image(systemName: s).font(.system(size: 16, weight: .semibold)).foregroundColor(stil.text)
                 .frame(width: 44, height: 44)
-                .background {
-                    // Neues Aussehen: nur das Symbol, die ganze Fläche bleibt antippbar.
-                    if umgebung.neu { Color.clear.contentShape(Rectangle()) } else { Circle().fill(stil.fl) }
-                }
-                .overlay { if !umgebung.neu { Circle().stroke(stil.rand, lineWidth: 0.5) } }
+                .background(Circle().fill(stil.fl))
+                .overlay(Circle().stroke(stil.rand, lineWidth: 0.5))
         }
-        .modifier(NeuerDruck(neu: umgebung.neu, ruhig: stil.wenigBewegung))
         .accessibilityLabel(name)
     }
 
@@ -2886,7 +2882,7 @@ struct ChatAnsicht: View {
                     .auftritt(0, ruhig: stil.wenigBewegung)
                 Spacer(minLength: 20)
                 // Im Projekt beginnt hier ein Thread. Dort helfen die letzten Chats nicht weiter.
-                if !m.imProjekt { LetzteChats(stil: stil, oeffnen: { m.wechseln($0, titel: $1) }, alle: { fokus = false; leisteOeffnen() }).disabled(wechselGesperrt) }
+                if !m.imProjekt { LetzteChats(stil: stil, oeffnen: { m.wechseln($0, titel: $1) }, alle: { leisteOeffnen() }).disabled(wechselGesperrt) }
             } else {
                 Text("\(gruss), Antonius").font(.system(size: 28, weight: .bold)).foregroundColor(stil.text).multilineTextAlignment(.center)
                 Text("Was soll ich für dich tun?").font(.body).foregroundColor(stil.leise).padding(.top, 4)
@@ -2926,34 +2922,15 @@ struct ChatAnsicht: View {
                     }
                 }
                 .id([chat, n.id])
-            } else { offenesZeile }
-        } else { offenesZeile }
-    }
-
-    /// Beim Koordinator: was in den Threads auf ihn wartet oder läuft, an derselben Stelle wie eine offene Frage
-    @ViewBuilder private var offenesZeile: some View {
-        if umgebung.neu, m.ort.koordinator, let team = m.team, !team.offenes.isEmpty {
-            Button { if let pid = m.ort.pid { aktionen.gehe(["b": "projekte", "pid": pid, "teil": "threads"]) } } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: team.fragen > 0 ? "questionmark.circle" : "circle.dotted").font(.body).foregroundColor(stil.akzent)
-                    Text(team.offenes).font(.subheadline.weight(.medium)).monospacedDigit().foregroundColor(stil.text).lineLimit(1)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundColor(stil.leise)
-                }
-                .padding(.horizontal, 17)
-                .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(DruckStil(ruhig: stil.wenigBewegung, skala: 0.98))
-            .accessibilityHint("Öffnet die Threads")
-            .background(stil.frost)
-            .overlay(alignment: .bottom) { trennlinie }
         }
     }
 
-    private func threadOeffnen(_ t: ThreadZeile, in karte: String) {
+    /// Einer geht direkt auf, bei mehreren erscheint die Threadliste.
+    private func threadsOeffnen(_ l: [ThreadZeile], in karte: String) {
         guard let pid = m.ort.pid else { return }
-        chatHier("projekt:" + pid + "/" + t.id, titel: t.titel, stelle: karte)
+        if l.count == 1, let t = l.first { chatHier("projekt:" + pid + "/" + t.id, titel: t.titel, stelle: karte) }
+        else if !wechselGesperrt { leisteOeffnen(threads: true) }
     }
 
     /// Ein anderer Chat, auf den dieser zeigt, geht in derselben Ansicht auf. Der Pfeil führt wieder hierher.
@@ -2969,10 +2946,7 @@ struct ChatAnsicht: View {
     // MARK: Verlauf
     private var verlauf: some View {
         ScrollViewReader { leser in
-            VStack(spacing: 0) {
-                fragenLeiste(leser)
-                verlaufListe(leser)
-            }
+            verlaufListe(leser).safeAreaInset(edge: .top, spacing: 0) { VStack(spacing: 0) { fragenLeiste(leser) } }
         }
     }
 
@@ -2995,33 +2969,26 @@ struct ChatAnsicht: View {
 
     private func verlaufListe(_ leser: ScrollViewProxy) -> some View {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: umgebung.neu ? 13 : 18) {
+                LazyVStack(alignment: .leading, spacing: umgebung.neu ? 12 : 18) {
                     if !m.geladen && m.nachrichten.isEmpty && m.fehler == nil {
                         HStack(spacing: 10) { ProgressView(); Text("Chat wird geladen …").font(.subheadline).foregroundColor(stil.leise) }
                             .frame(maxWidth: .infinity).padding(.top, 40).transition(.opacity)
                     }
                     if m.aeltere {
-                        Button {
-                            Task {
-                                guard let oben = await m.aeltereLaden() else { return }
-                                leser.scrollTo(oben, anchor: .top) // was er gerade las, bleibt stehen
+                        // Lädt von selbst nach, sobald er beim Lesen oben ankommt. Ein Tipp geht auch, etwa mit VoiceOver oder nach dem Tipp auf die Uhr.
+                        Button { aeltereHolen(leser) } label: {
+                            Group {
+                                if #available(iOS 18.0, *) { ProgressView() } else { Text("Ältere laden").font(.subheadline).foregroundColor(stil.leise) }
                             }
-                        } label: {
-                            Text("Ältere anzeigen").font(.subheadline.weight(.medium)).foregroundColor(akzent)
-                                .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                            .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
                         }
-                        .buttonStyle(DruckStil(ruhig: stil.wenigBewegung))
+                        .buttonStyle(.plain).accessibilityLabel("Ältere Nachrichten laden")
+                        .onAppear { obenSichtbar = true; if m.gegriffen { aeltereHolen(leser) } }
+                        .onDisappear { obenSichtbar = false }
+                        .onChange(of: griff) { _ in if obenSichtbar { aeltereHolen(leser) } }
                     }
-                    let marken = umgebung.neu ? ChatZeit.marken(m.nachrichten) : [:]
                     let live: [LivePlatz] = umgebung.neu ? LivePlatz.alle(m.nachrichten, laeuft: m.laeuft, schirm: m.schirm, lauf: m.laufId, start: m.laufStart) : []
                     ForEach(Array(m.nachrichten.enumerated()), id: \.element.id) { i, n in
-                        if let tag = marken[i] {
-                            Text(tag).font(.caption.weight(.medium)).foregroundColor(stil.leise).multilineTextAlignment(.center)
-                                .padding(.horizontal, 12).padding(.vertical, 4)
-                                .background(stil.frost, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
-                                .frame(maxWidth: .infinity).accessibilityAddTraits(.isHeader)
-                        }
                         ForEach(live.filter { $0.nachricht == n.id }) { p in liveStelle(p, live, leser) }
                         nachricht(n, i).id(n.id)
                     }
@@ -3045,18 +3012,11 @@ struct ChatAnsicht: View {
             }
             .modifier(LeseBewegung(neu: umgebung.neu) {
                 // Nur bereits geplante Sprünge verwerfen. Der Endmarker bleibt maßgeblich.
+                m.gegriffen = true
+                griff &+= 1
                 fokusFolge &+= 1
                 sprungFolge &+= 1
             })
-            .mask {
-                if umgebung.neu {
-                    VStack(spacing: 0) {
-                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 8)
-                        Color.black
-                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 16)
-                    }
-                } else { Color.black }
-            }
             .refreshable { await m.laden() }
             .scrollDismissesKeyboard(.interactively)
             .overlay(alignment: .bottomTrailing) {
@@ -3136,18 +3096,31 @@ struct ChatAnsicht: View {
             }
     }
 
+    /// Je Griff in den Verlauf höchstens ein Stück. Beim Öffnen ist der Anfang nur kurz zu sehen, dann lädt nichts nach.
+    private func aeltereHolen(_ leser: ScrollViewProxy) {
+        m.gegriffen = false
+        Task {
+            guard let oben = await m.aeltereLaden() else { return }
+            leser.scrollTo(oben, anchor: .top) // was er gerade las, bleibt stehen
+        }
+    }
+
     /// Während Hubai arbeitet: Schritte, dann die Antwort Wort für Wort (H5)
     /// Antonius 13.12.: „immer mitangezeigt, wenn was lädt oder gemacht wird … wie bei der Claude-App“
     @ViewBuilder private var liveTeil: some View {
         VStack(alignment: .leading, spacing: 10) {
-            LiveSchritte(schritte: m.schritte, akzent: akzent, start: m.laufStart, kompakt: !m.entwurf.isEmpty, sendet: m.sendet && !m.laeuft, ruhig: umgebung.neu, wenigBewegung: stil.wenigBewegung)
+            let schritte = LiveSchritte(schritte: m.schritte, akzent: akzent, start: m.laufStart, kompakt: !m.entwurf.isEmpty, sendet: m.sendet && !m.laeuft, ruhig: umgebung.neu, wenigBewegung: stil.wenigBewegung)
             if umgebung.neu {
+                schritte.antwortBlase(stil, schmal: true)
                 // nur Leerraum (Leerzeichen, Zeilenumbrüche, CRLF) → keine leere Blase, aber auch nicht der alte Zweig
                 if !m.entwurf.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    AntwortInhalt(text: m.entwurf, stil: stil, aktionen: aktionen, live: true).antwortBlase(stil, kugel: .denkt)
+                    AntwortInhalt(text: m.entwurf, stil: stil, aktionen: aktionen, live: true).antwortBlase(stil)
                         .auftritt(aktiv: m.istFrisch(ChatModell.liveKennung), ruhig: stil.wenigBewegung, anker: .bottomLeading) { m.gesehen(ChatModell.liveKennung) }
                 }
-            } else if !m.entwurf.isEmpty { LiveAntwort(text: m.entwurf, stil: stil, aktionen: aktionen) }
+            } else {
+                schritte
+                if !m.entwurf.isEmpty { LiveAntwort(text: m.entwurf, stil: stil, aktionen: aktionen) }
+            }
         }
     }
 
@@ -3170,7 +3143,7 @@ struct ChatAnsicht: View {
         else if n.wer == "system" {
             Text(ChatParser.inline(n.text)).font(.footnote).foregroundColor(stil.leise).multilineTextAlignment(.center).frame(maxWidth: .infinity)
         } else if n.wer == "threads" {
-            ThreadKarte(threads: n.threads, stil: stil, oeffnen: { threadOeffnen($0, in: n.id) }).antwortEinzug(stil)
+            ThreadBogen(threads: n.threads, stil: stil) { threadsOeffnen(n.threads, in: n.id) }
         } else if n.wer == "fehler" {
             fehlerKarte(n, dran: n.id == m.letzteNachricht?.id && !m.laeuft)
         } else {
@@ -3211,8 +3184,8 @@ struct ChatAnsicht: View {
 
     private func duBlase(_ n: ChatNachricht) -> some View {
         let akzent = umgebung.neu ? stil.blase : stil.sendefarbe
-        let schriftfarbe = umgebung.neu ? stil.blasenText : Color.white
-        let zart = umgebung.neu ? stil.blasenLeise : Color.white.opacity(0.85)
+        let schriftfarbe = umgebung.neu ? stil.text : Color.white
+        let zart = umgebung.neu ? stil.leise : Color.white.opacity(0.85)
         let chat = m.id
         let inhalt = n.anhaenge.isEmpty ? ChatText.eigeneNachricht(n.text) : (n.text, [String]())
         let text = inhalt.0
@@ -3235,55 +3208,51 @@ struct ChatAnsicht: View {
             }
             ForEach(andere, id: \.self) { p in DateiKarte(pfad: p, stil: stil, aktionen: aktionen).frame(maxWidth: 260) }
             if !text.isEmpty || n.sprache {
-                VStack(alignment: .trailing, spacing: 3) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        if n.sprache {
-                            Label(n.spracheTitel, systemImage: "mic.fill")
-                                .font(.caption2.weight(.semibold)).monospacedDigit().foregroundColor(zart)
-                        }
-                        if n.sende == .mitschrift { SprachWelle(ruhig: systemRuhe || stil.wenigBewegung, farbe: zart) }
-                        if !text.isEmpty {
-                            // Codezaun, eingerückte Zeile oder Inline-Code: auch Links im Original zeigen.
-                            let codeMuster = #"(?m)^ {0,3}(?:```|~~~)|^(?: {4}| {0,3}\t)[ \t]*\S|`[^`]+`"#
-                            if umgebung.neu && text.range(of: codeMuster, options: .regularExpression) != nil {
-                                Text(verbatim: text)
-                                    .font(schrift.text(stil).monospaced())
-                                    .foregroundColor(schriftfarbe)
-                                    .lineLimit(nil)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            } else {
-                                Text(ChatParser.inline(text)).font(schrift.text(stil)).foregroundColor(schriftfarbe).tint(schriftfarbe)
-                            }
+                VStack(alignment: .leading, spacing: 3) {
+                    if n.sprache {
+                        Label(n.spracheTitel, systemImage: "mic.fill")
+                            .font(.caption2.weight(.semibold)).monospacedDigit().foregroundColor(zart)
+                    }
+                    if n.sende == .mitschrift { SprachWelle(ruhig: systemRuhe || stil.wenigBewegung, farbe: zart) }
+                    if !text.isEmpty {
+                        // Codezaun, eingerückte Zeile oder Inline-Code: auch Links im Original zeigen.
+                        let codeMuster = #"(?m)^ {0,3}(?:```|~~~)|^(?: {4}| {0,3}\t)[ \t]*\S|`[^`]+`"#
+                        if umgebung.neu && text.range(of: codeMuster, options: .regularExpression) != nil {
+                            Text(verbatim: text)
+                                .font(schrift.text(stil).monospaced())
+                                .foregroundColor(schriftfarbe)
+                                .lineLimit(nil)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Text(ChatParser.inline(text)).font(schrift.text(stil)).foregroundColor(schriftfarbe).tint(schriftfarbe)
                         }
                     }
-                    if umgebung.neu { zeitText(n, eigene: true) }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(umgebung.neu ? AnyShape(ChatBlasenForm(kleineEcke: .bottomRight, eckig: stil.eckig)).fill(akzent) : AnyShape(RoundedRectangle(cornerRadius: 20, style: .continuous)).fill(akzent))
+                .padding(.horizontal, umgebung.neu ? 16 : 14)
+                .padding(.vertical, umgebung.neu ? 14 : 9)
+                .background((umgebung.neu ? stil.form : RoundedRectangle(cornerRadius: 20, style: .continuous)).fill(akzent))
+                .reaktionen(umgebung.neu ? n.reaktionen : [], links: true, stil)
                 .contextMenu {
-                    Button { UIPasteboard.general.string = text; m.melden("Kopiert") } label: { Label("Kopieren", systemImage: "doc.on.doc") }
-                    Button {
-                        guard menueFrei(chat, n) else { return }
-                        eingabe = text; fokus = true
-                    } label: { Label("Bearbeiten", systemImage: "pencil") }
-                    Button { auswahlText = AuswahlTextEintrag(text: text) } label: { Label("Text auswählen", systemImage: "selection.pin.in.out") }
+                    Section {
+                        Button { UIPasteboard.general.string = text; m.melden("Kopiert") } label: { Label("Kopieren", systemImage: "doc.on.doc") }
+                        Button {
+                            guard menueFrei(chat, n) else { return }
+                            eingabe = text; fokus = true
+                        } label: { Label("Bearbeiten", systemImage: "pencil") }
+                        Button { auswahlText = AuswahlTextEintrag(text: text) } label: { Label("Text auswählen", systemImage: "selection.pin.in.out") }
+                    } header: { nachrichtZeit(n) }
                 }
             }
-            if umgebung.neu, text.isEmpty, !n.sprache, !bilder.isEmpty || !andere.isEmpty { zeitText(n) }
             if let z = n.sende, let k = n.kennung { sendeLeiste(z, k) }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.leading, schriftstufe.isAccessibilitySize ? 12 : 48)
+        .padding(.leading, schriftstufe.isAccessibilitySize ? 12 : umgebung.neu ? 64 : 48)
         .accessibilityElement(children: .contain).accessibilityLabel("Deine Nachricht")
     }
 
-    /// Uhrzeit in der Blase, bei reinen Medien daneben. Keine Schätzung.
-    @ViewBuilder private func zeitText(_ n: ChatNachricht, eigene: Bool = false) -> some View {
-        if ChatZeit.zeigtZeit(n), let z = ChatZeit.uhrzeit(n.zeit) {
-            Text(z).font(.caption2).monospacedDigit().foregroundColor(eigene ? stil.blasenLeise : stil.leise)
-                .accessibilityLabel("Gesendet um \(z)")
-        }
+    /// Datum und Uhrzeit stehen als Überschrift im Menü der eigenen Nachricht, nicht mehr darunter (Antonius 25.12.).
+    @ViewBuilder private func nachrichtZeit(_ n: ChatNachricht) -> some View {
+        if umgebung.neu, let z = ChatZeit.imMenue(n) { Text(z) }
     }
 
     /// Ehrlicher Sendestatus unter der eigenen Blase; erneut gesendet wird nur auf Tippen (gleiche Kennung).
@@ -3321,7 +3290,7 @@ struct ChatAnsicht: View {
         let letzte = n.id == m.zuletzt?.id
         let chat = m.id
         return VStack(alignment: .leading, spacing: umgebung.neu ? 4 : 10) {
-            if let von = n.von { Text(von).font(.caption.weight(.medium)).foregroundColor(stil.leise).antwortEinzug(stil) }
+            if let von = n.von { Text(von).font(.caption.weight(.medium)).foregroundColor(stil.leise) }
             if !umgebung.neu && !n.schritte.isEmpty { FertigSchritte(schritte: n.schritte, dauer: n.dauer, akzent: akzent) }
             if umgebung.neu {
                 let schrittFehler = n.schritte.contains(where: { $0.fehler })
@@ -3337,22 +3306,22 @@ struct ChatAnsicht: View {
                 }
                 // Neues Aussehen: Antworttext in eigener, dezenter Fläche; reine Medien/Leertext bekommen keine leere Blase
                 if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    antwortKern(text, n, i).antwortBlase(stil, kugel: letzte && !m.laeuft ? .ruhe : nil)
-                        .onTapGesture { antippen(n, letzte: letzte) }
-                        .environment(\.antwortTipp, { antippen(n, letzte: letzte) })
+                    antwortKern(text, n, i).antwortBlase(stil)
+                        .reaktionen(reaktionen(n), links: false, stil)
+                        .onTapGesture { antippen(n) }
+                        .environment(\.antwortTipp, { antippen(n) })
                 }
             } else {
                 antwortKern(text, n, i)
             }
             if !extra.isEmpty { BilderAnsicht(pfade: extra, stil: stil, aktionen: aktionen) }
-            if umgebung.neu, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !extra.isEmpty { zeitText(n) }
             if n.gestoppt { Text("Gestoppt").font(.caption).foregroundColor(stil.leise) }
             if vorleser.aktiv == n.id { VorleseLeiste(stil: stil).transition(.opacity) }
             if !umgebung.neu { aktionsZeile(n, letzte: letzte) }
-            else if letzte || angetippt == n.id || vorleser.aktiv == n.id || vorlesehilfe {
-                aktionsZeileNeu(n, letzte: letzte).antwortEinzug(stil).transition(.opacity)
+            else if angetippt == n.id || vorleser.aktiv == n.id || vorlesehilfe {
+                aktionsZeileNeu(n).transition(.opacity)
             }
-            if umgebung.neu, letzte, !m.laeuft, let zeit = n.weiter { weitergabeKnopf(zeit).antwortEinzug(stil) }
+            if umgebung.neu, letzte, !m.laeuft, let zeit = n.weiter { weitergabeKnopf(zeit) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain).accessibilityLabel(n.von.map { "Antwort, " + $0 } ?? "Antwort von Hubai")
@@ -3372,29 +3341,26 @@ struct ChatAnsicht: View {
         .buttonStyle(DruckStil(ruhig: stil.wenigBewegung))
     }
 
-    /// Die Knöpfe stehen nur unter der letzten Antwort. Unter einer älteren kommen und gehen sie mit einem Tipp.
-    private func antippen(_ n: ChatNachricht, letzte: Bool) {
+    /// Knöpfe und Uhrzeit kommen und gehen mit einem Tipp auf die Antwort.
+    private func antippen(_ n: ChatNachricht) {
         // Text und Blase melden denselben Tipp unter Umständen beide
         guard umgebung.neu, Date().timeIntervalSince(antippZeit) > 0.3 else { return }
         antippZeit = Date()
         if fokus { fokus = false; return }
-        guard !letzte, !vorlesehilfe else { return }
+        guard !vorlesehilfe else { return }
         withAnimation(stil.wenigBewegung || systemRuhe ? nil : Bewegung.blende) { angetippt = angetippt == n.id ? nil : n.id }
     }
 
     /// Alle Teile (auch „Technisch“) in EINEM Container, damit die Blase genau eine Fläche ist.
     private func antwortKern(_ text: String, _ n: ChatNachricht, _ i: Int) -> some View {
-        VStack(alignment: .trailing, spacing: 3) {
-            VStack(alignment: .leading, spacing: 10) {
-                if umgebung.neu, let t = ChatText.technikTeile(text) {
-                    if !t.vorn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { AntwortInhalt(text: t.vorn, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id) }
-                    TechnikEinklapper(stil: stil) { AntwortInhalt(text: t.technik, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id, teil: "technik") }
-                    if !t.rest.isEmpty { AntwortInhalt(text: t.rest, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id, teil: "rest") }
-                } else {
-                    AntwortInhalt(text: text, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id, sprungZiele: umgebung.neu)
-                }
+        VStack(alignment: .leading, spacing: 10) {
+            if umgebung.neu, let t = ChatText.technikTeile(text) {
+                if !t.vorn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { AntwortInhalt(text: t.vorn, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id) }
+                TechnikEinklapper(stil: stil) { AntwortInhalt(text: t.technik, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id, teil: "technik") }
+                if !t.rest.isEmpty { AntwortInhalt(text: t.rest, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id, teil: "rest") }
+            } else {
+                AntwortInhalt(text: text, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id, sprungZiele: umgebung.neu)
             }
-            if umgebung.neu { zeitText(n) }
         }
     }
 
@@ -3490,6 +3456,25 @@ struct ChatAnsicht: View {
         }
     }
 
+    /// Merkt hubai sich Reaktionen, gelten sie überall. Sonst bleibt der Daumen auf diesem iPhone.
+    private func reaktionen(_ n: ChatNachricht) -> [Reaktion] {
+        if m.kannReagieren && n.mitKennung { return n.reaktionen }
+        let b = bewertungen.wert(m.id, n.id)
+        return b == 0 ? [] : [Reaktion(emoji: b == 1 ? "👍" : "👎", hubai: false)]
+    }
+
+    private func reagieren(_ chat: String, _ stand: UUID, _ n: ChatNachricht, _ emoji: String) {
+        guard m.kannReagieren && n.mitKennung else { bewerten(chat, stand, n, emoji == "👍" ? 1 : -1); return }
+        guard !m.gesperrt, m.geladen, chat == m.id, m.nachrichten.contains(n), !verlassen, !seitenleiste else {
+            m.melden("Bitte öffne das Menü erneut.")
+            return
+        }
+        let weg = n.reaktionen.contains(Reaktion(emoji: emoji, hubai: false))
+        UISelectionFeedbackGenerator().selectionChanged()
+        if !weg, emoji == "👎", menueFrei(chat, n) { eingabe = "Das war nicht gut, weil "; fokus = true }
+        Task { await m.reagieren(n.id, weg ? nil : emoji) }
+    }
+
     private func klein(_ s: String, _ name: String, an: Bool = false, _ tippen: @escaping () -> Void) -> some View {
         Button(action: tippen) {
             Image(systemName: s).font(.system(size: 15, weight: .medium)).foregroundColor(an ? akzent : stil.leise)
@@ -3511,11 +3496,13 @@ struct ChatAnsicht: View {
         schrittAuswahl = SchrittAuswahl(chat: chat, antwort: n)
     }
 
-    /// Neues Aussehen (Antonius 25.12.): nur drei Symbole, alles Übrige kurz benannt im Menü.
-    private func aktionsZeileNeu(_ n: ChatNachricht, letzte: Bool) -> some View {
+    /// Neues Aussehen (Antonius 25.12.): nur vier Symbole, alles Übrige kurz benannt im Menü.
+    private func aktionsZeileNeu(_ n: ChatNachricht) -> some View {
         let chat = m.id
         let stand = m.antwortStand
-        let b = bewertungen.wert(chat, n.id)
+        let eigene = reaktionen(n).first { !$0.hubai }?.emoji
+        let gut = eigene == "👍"
+        let ueberall = m.kannReagieren && n.mitKennung
         let liest = vorleser.aktiv == n.id
         let kopieren = Button {
             UIPasteboard.general.string = ChatParser.kopiertext(n.text); UINotificationFeedbackGenerator().notificationOccurred(.success); m.melden("Kopiert")
@@ -3532,12 +3519,19 @@ struct ChatAnsicht: View {
         }
         .accessibilityLabel(liest ? "Vorlesen stoppen" : "Vorlesen")
         .accessibilityValue(liest ? "läuft" : "")
+        let daumen = Button { reagieren(chat, stand, n, "👍") } label: {
+            Image(systemName: gut ? "hand.thumbsup.fill" : "hand.thumbsup").font(.system(size: 15, weight: .medium)).foregroundColor(gut ? akzent : stil.leise)
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Daumen hoch")
+        .accessibilityAddTraits(gut ? .isSelected : [])
         let mehr = Menu {
             ControlGroup {
-                Button { bewerten(chat, stand, n, 1) } label: { Label("Gut", systemImage: b == 1 ? "hand.thumbsup.fill" : "hand.thumbsup") }
-                    .accessibilityValue(b == 1 ? "ausgewählt" : "")
-                Button { bewerten(chat, stand, n, -1) } label: { Label("Nicht gut", systemImage: b == -1 ? "hand.thumbsdown.fill" : "hand.thumbsdown") }
-                    .accessibilityValue(b == -1 ? "ausgewählt" : "")
+                Button { reagieren(chat, stand, n, "👎") } label: { Label("Nicht gut", systemImage: "hand.thumbsdown") }
+                if ueberall {
+                    Button { reagieren(chat, stand, n, "❤️") } label: { Label("Herz", systemImage: "heart") }
+                    Button { reagieren(chat, stand, n, "😂") } label: { Label("Lachen", systemImage: "face.smiling") }
+                }
                 Button { umgebung.teilenText(ChatParser.klartext(n.text)) } label: { Label("Teilen", systemImage: "square.and.arrow.up") }
             }
             .modifier(SymbolReihe())
@@ -3551,12 +3545,15 @@ struct ChatAnsicht: View {
                 Button { schritteZeigen(chat, n) } label: { Label("Schritte", systemImage: "list.bullet") }
             }
         } label: {
-            Image(systemName: "ellipsis").font(.system(size: 15, weight: .medium)).foregroundColor(b == 0 ? stil.leise : akzent)
+            Image(systemName: "ellipsis").font(.system(size: 15, weight: .medium)).foregroundColor(stil.leise)
                 .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
         .accessibilityLabel("Mehr")
-        .accessibilityValue(b == 1 ? "Gut bewertet" : b == -1 ? "Nicht gut bewertet" : "")
-        return HStack(spacing: 0) { kopieren; vorlesen; mehr }
+        return HStack(spacing: 0) {
+            kopieren; vorlesen; daumen; mehr
+            Spacer(minLength: 8)
+            if let zeit = ChatZeit.imMenue(n) { Text(zeit).font(.caption).monospacedDigit().foregroundColor(stil.leise).lineLimit(1) }
+        }
         .padding(.leading, -8)
         .padding(.vertical, -6)
     }
@@ -3662,7 +3659,7 @@ struct ChatAnsicht: View {
                                     .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
                                     .padding(.vertical, 8).padding(.horizontal, 13)
                                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+                                    .background(stil.fl2, in: RoundedRectangle(cornerRadius: 16))
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -3679,6 +3676,7 @@ struct ChatAnsicht: View {
                     }
                 }
             }
+            .modifier(BlattGrund(stil: stil))
         }
     }
 
@@ -3740,17 +3738,20 @@ struct ChatAnsicht: View {
                     Text(mic.text).font(.footnote).lineLimit(2).truncationMode(.head).foregroundColor(stil.leise)
                 }
                 if umgebung.neu {
-                    // Die Tippflächen nutzen den Innenrand, ohne das Textfeld zu verkleinern.
-                    HStack(alignment: .center, spacing: 0) {
-                        anhangMenue
+                    // Eine Zeile, solange nichts passiert. Beim Schreiben rückt das Feld nach oben und die KI kommt dazu (Vorbild Claude-App).
+                    // Das Feld bleibt dabei dieselbe Ansicht, sonst verlöre es Fokus und Entwurf.
+                    let eng = eingabeEng
+                    let anordnung = EingabeAnordnung(eng: eng)
+                    anordnung {
                         TextField("Frag Hubai", text: $eingabe, axis: .vertical)
                             .lineLimit(1...zeilenImEntwurf).multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
                             .focused($fokus).foregroundColor(stil.text)
-                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                        anhangMenue
+                        ZStack(alignment: .leading) { if !eng { kiKnopf.transition(.opacity) } }
                         eingabeAktionen
                     }
-                    .padding(.horizontal, -6)
                 } else {
                     TextField(mic.hoert ? (mic.bereit && !mic.prueft ? "Ich höre zu …" : aufnahmeHinweis) : "Nachricht an Hubai", text: $eingabe, axis: .vertical)
                         .lineLimit(1...8)
@@ -3766,35 +3767,41 @@ struct ChatAnsicht: View {
                     }
                 }
             }
-            .padding(.horizontal, umgebung.neu ? 7 : 12)
-            .padding(.top, umgebung.neu ? 5 : 10)
-            .padding(.bottom, umgebung.neu ? 5 : 8)
-            .background(RoundedRectangle(cornerRadius: umgebung.neu ? 27 : 24, style: .continuous).fill(stil.fl))
+            .padding(.horizontal, umgebung.neu ? 6 : 12)
+            .padding(.top, umgebung.neu ? 6 : 10)
+            .padding(.bottom, umgebung.neu ? 6 : 8)
+            .background(RoundedRectangle(cornerRadius: umgebung.neu ? 28 : 24, style: .continuous).fill(umgebung.neu ? stil.feld : stil.fl))
             .overlay(eingabeRand)
-            .padding(.horizontal, 10)
+            .padding(.horizontal, umgebung.neu ? eingabeEng ? 16 : 8 : 10)
         }
         .padding(.top, 6)
         .padding(.bottom, umgebung.neu && !fokus ? 12 : 6)
         .background { eingabeGrund }
-        // Erst nach dem Umbruch durch die Tastatur einfärben: So blendet nur der Rand, und die Maße federn nicht mit.
+        // Erst nach dem Umbruch durch die Tastatur: So federt nur der Wechsel zwischen einer und zwei Zeilen.
         .onChange(of: fokus) { an in
-            if umgebung.neu { withAnimation(stil.wenigBewegung || systemRuhe ? nil : Bewegung.blende) { schreibt = an } }
+            if umgebung.neu { withAnimation(stil.wenigBewegung || systemRuhe ? nil : Bewegung.feder) { schreibt = an } }
         }
         .onChange(of: angebot) { _ in vorschlagsBlatt = nil }
         .onChange(of: entwurfAktiv) { m.entwurfOffen = $0 }
         .onChange(of: entwurfFehler) { if let f = $0 { Ansage.sagen(f) } }
     }
 
-    private var eingabeRand: some View {
-        let form = RoundedRectangle(cornerRadius: umgebung.neu ? 27 : 24, style: .continuous)
-        return form.stroke(stil.rand, lineWidth: 0.5)
-            .overlay(form.stroke(akzent, lineWidth: 1).opacity(schreibt ? 1 : 0).allowsHitTesting(false))
+    /// Eine Zeile: nichts geschrieben, nichts angehängt, keine Aufnahme, keine Tastatur
+    private var eingabeEng: Bool {
+        !schreibt && !entwurfAktiv && entwurfFehler == nil && !m.kiUnklar && !schriftstufe.isAccessibilitySize
+    }
+
+    @ViewBuilder private var eingabeRand: some View {
+        let form = RoundedRectangle(cornerRadius: umgebung.neu ? 28 : 24, style: .continuous)
+        if umgebung.neu {
+            // Heller Rand oben, der nach unten ruhiger wird
+            form.strokeBorder(LinearGradient(colors: [stil.feldrand.opacity(1), stil.feldrand.opacity(0.7)], startPoint: .top, endPoint: .bottom), lineWidth: 1).allowsHitTesting(false)
+        } else { form.stroke(stil.rand, lineWidth: 0.5) }
     }
 
     @ViewBuilder private var eingabeGrund: some View {
-        if umgebung.neu {
-            stil.frost.ignoresSafeArea(edges: .bottom).overlay(alignment: .top) { trennlinie }
-        } else { stil.bg.opacity(0.96).ignoresSafeArea(edges: .bottom) }
+        if umgebung.neu { WeicherRand(farbe: stil.bg, oben: false).padding(.top, -14).ignoresSafeArea(edges: .bottom) }
+        else { stil.bg.opacity(0.96).ignoresSafeArea(edges: .bottom) }
     }
 
     private var eingabeFehler: some View {
@@ -3866,15 +3873,17 @@ struct ChatAnsicht: View {
                 .disabled(umgebung.neu && !kameraFrei)
             }
             Button { if hatAnhangplatz() { dateienAuf = true } } label: { Label("Dateien", systemImage: "folder") }
+            // Solange das Feld eine Zeile ist, steht die KI-Wahl nur hier.
+            if umgebung.neu { Section { Menu { kiAuswahl(m.menueStand) } label: { Label("KI: \(kiName)", systemImage: "cpu") } } }
         } label: {
             Image(systemName: hochladend > 0 ? "hourglass" : "plus")
                 .font(.system(size: 17, weight: .semibold))
-                .foregroundColor(stil.leise)
-                .frame(width: 34, height: 34)
-                .background(Circle().fill(umgebung.neu ? stil.fl : stil.fl2))
+                .foregroundColor(umgebung.neu ? stil.text : stil.leise)
+                .frame(width: umgebung.neu ? 36 : 34, height: umgebung.neu ? 36 : 34)
+                .background(Circle().fill(stil.fl2))
                 .eingabeTippflaeche(umgebung.neu)
         }
-        .accessibilityLabel("Foto oder Datei anhängen")
+        .accessibilityLabel(umgebung.neu ? "Anhängen oder KI wählen" : "Foto oder Datei anhängen")
     }
 
     // Nach Stopp bleibt hoert bis zum Ergebnis wahr. Ein Tipp auf den
@@ -3882,6 +3891,9 @@ struct ChatAnsicht: View {
     private var aufnahmeSendbar: Bool {
         mic.hoert && mic.bereit && !mic.prueft && !mic.sendenNachStopp && !offeneAnhaenge && hochladend == 0
     }
+
+    /// Runde Tasten in der Eingabe: 36 sichtbar, mit dem Rand darum 44 zum Tippen
+    private var tastenMass: CGFloat { umgebung.neu ? 36 : 34 }
 
     /// Welche Taste rechts steht. Nur ihr Wechsel federt, Platz und Tippfläche bleiben gleich.
     private var rechteTaste: Int {
@@ -3907,8 +3919,8 @@ struct ChatAnsicht: View {
         }
         if m.laeuft && leer && !mic.hoert {
             Button { if !geradeGesendet { Task { await m.stoppen() } } } label: {
-                RoundedRectangle(cornerRadius: 3).fill(stil.hell ? Color.white : Color.black).frame(width: 12, height: 12)
-                    .frame(width: 34, height: 34).background(Circle().fill(stil.text))
+                RoundedRectangle(cornerRadius: 3).fill(umgebung.neu ? stil.aufHaupt : stil.hell ? .white : .black).frame(width: 12, height: 12)
+                    .frame(width: tastenMass, height: tastenMass).background(Circle().fill(umgebung.neu ? stil.haupt : stil.text))
                     .eingabeTippflaeche(umgebung.neu)
             }
             .modifier(NeuerDruck(neu: umgebung.neu, ruhig: stil.wenigBewegung))
@@ -3919,10 +3931,10 @@ struct ChatAnsicht: View {
             Button { aufnahmeSenden() } label: {
                 ZStack {
                     Circle().fill(stil.sendefarbe)
-                    if !mic.bereit || mic.prueft || mic.sendenNachStopp { ProgressView().tint(.white) }
-                    else { Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold)).foregroundColor(.white) }
+                    if !mic.bereit || mic.prueft || mic.sendenNachStopp { ProgressView().tint(stil.aufSende) }
+                    else { Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold)).foregroundColor(stil.aufSende) }
                 }
-                .frame(width: 34, height: 34)
+                .frame(width: tastenMass, height: tastenMass)
                 .eingabeTippflaeche(umgebung.neu)
             }
             .modifier(NeuerDruck(neu: umgebung.neu, ruhig: stil.wenigBewegung, blass: false))
@@ -3937,8 +3949,8 @@ struct ChatAnsicht: View {
                 guard !geradeGesendet else { return }
                 fokus = false; sprachmodus = true
             } label: {
-                Image(systemName: "waveform").font(.system(size: 15, weight: .bold)).foregroundColor(umgebung.neu ? .white : (stil.hell ? .white : .black))
-                    .frame(width: 34, height: 34).background(Circle().fill(umgebung.neu ? stil.sendefarbe : stil.text))
+                Image(systemName: "waveform").font(.system(size: 15, weight: .bold)).foregroundColor(umgebung.neu ? stil.aufHaupt : (stil.hell ? .white : .black))
+                    .frame(width: tastenMass, height: tastenMass).background(Circle().fill(umgebung.neu ? stil.haupt : stil.text))
                     .eingabeTippflaeche(umgebung.neu)
             }
             .modifier(NeuerDruck(neu: umgebung.neu, ruhig: stil.wenigBewegung))
@@ -3983,9 +3995,9 @@ struct ChatAnsicht: View {
         return Button { abschicken(sprache: ausSprache) } label: {
             Image(systemName: "arrow.up")
                 .font(.system(size: 16, weight: .bold))
-                .foregroundColor(.white)
-                .frame(width: 34, height: 34)
-                .background(Circle().fill(aus ? Color.gray.opacity(0.5) : stil.sendefarbe))
+                .foregroundColor(aus && umgebung.neu ? stil.leise : stil.aufSende)
+                .frame(width: tastenMass, height: tastenMass)
+                .background(Circle().fill(aus ? umgebung.neu ? stil.fl2 : Color.gray.opacity(0.5) : stil.sendefarbe))
                 .eingabeTippflaeche(umgebung.neu)
         }
         .modifier(NeuerDruck(neu: umgebung.neu, ruhig: stil.wenigBewegung, blass: false))
@@ -4028,14 +4040,14 @@ struct ChatAnsicht: View {
             if umgebung.neu && mic.hoert && !mic.prueft {
                 PegelRing(pegel: mic.pegel, ruhig: systemRuhe || stil.wenigBewegung)
             }
-            Circle().fill(mic.hoert ? (mic.prueft ? Color.gray : Color.red) : (umgebung.neu ? Color.clear : stil.fl2))
+            Circle().fill(mic.hoert ? (mic.prueft ? Color.gray : Color.red) : stil.fl2)
             if mic.hoert {
                 RoundedRectangle(cornerRadius: 3).fill(Color.white).frame(width: 12, height: 12)
             } else {
                 Image(systemName: "mic").font(.system(size: 16, weight: .semibold)).foregroundColor(umgebung.neu ? stil.text : stil.leise)
             }
         }
-        .frame(width: 34, height: 34)
+        .frame(width: tastenMass, height: tastenMass)
         .scaleEffect(druck.aktiv ? 1.15 : 1)
         .animation(.spring(response: 0.25, dampingFraction: 0.7), value: druck.aktiv)
         .contentShape(Circle())
@@ -4940,10 +4952,10 @@ struct LiveSchritte: View {
             } label: {
                 HStack(spacing: 10) {
                     if ruhig {
-                        Arbeitspunkte(farbe: akzent, wenigBewegung: wenigBewegung)
+                        PulsKugel(groesse: 22, wenigBewegung: wenigBewegung)
                         Text(aktuell.jetzt.isEmpty ? aktuell.text : aktuell.jetzt)
                             .font(.subheadline.weight(.medium))   // wächst mit der Schriftgröße des iPhones
-                            .lineLimit(2, reservesSpace: true)
+                            .lineLimit(schrift.isAccessibilitySize ? 2 : 1)
                             .multilineTextAlignment(.leading)
                             .contentTransition(.opacity)
                             .modifier(RuhigerSchimmer(aktiv: schimmert))
@@ -5004,7 +5016,7 @@ struct LiveSchritte: View {
                     SchrittVerlauf(schritte: schritte, laufend: true, akzent: akzent, ruhig: ruhig)
                 }
                 .padding(14)
-                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color(uiColor: .secondarySystemBackground)))
+                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(ruhig ? Color.primary.opacity(0.05) : Color(uiColor: .secondarySystemBackground)))
                 .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
             }
         }
@@ -5189,77 +5201,19 @@ private final class KugelUebergang: NSObject, UIViewControllerAnimatedTransition
 
 // MARK: - Chatblasen im neuen Aussehen (0a7be0f582, 3B.1/3B.5, VI7/VI40)
 
-/// Die Kugel markiert Hubais Antworten. Bei großer Schrift geht die
-/// Breite vollständig an Inhalt und Fragekarten.
-private struct AntwortAbsender: ViewModifier {
-    @Environment(\.dynamicTypeSize) private var schrift
-    let neu: Bool
-    /// Nur die neueste oder gerade entstehende Antwort bewegt ihre Kugel, ältere behalten das feste Bild.
-    let kugel: KugelZustand?
-    func body(content: Content) -> some View {
-        if !neu || schrift > .large {
-            content
-        } else {
-            HStack(alignment: .bottom, spacing: 6) {
-                Group {
-                    if let kugel { KugelBild(zustand: kugel) } else { Image("HubaiKugel").resizable() }
-                }
-                .frame(width: 24, height: 24)
-                .accessibilityHidden(true).allowsHitTesting(false)
-                content
-            }
-        }
-    }
-}
-
-/// Chatblase (Radius 16 oder 8), nur die Ecke auf der Sprecherseite unten ist klein (5). Reine Form, keine Messung.
-struct ChatBlasenForm: Shape {
-    var kleineEcke: UIRectCorner
-    var eckig: Bool
-    /// Radien höchstens halbe kleinere Abmessung (sehr kurze Nachricht, z. B. 32×39 pt): Ecken überschneiden sich nie.
-    static func radien(_ breite: CGFloat, _ hoehe: CGFloat, eckig: Bool) -> (gross: CGFloat, klein: CGFloat) {
-        let g = max(0, min(eckig ? 8 : 16, min(breite, hoehe) / 2))
-        let k = min(5, g)
-        return (g, k)
-    }
-    func path(in rect: CGRect) -> Path {
-        let (gross, klein) = Self.radien(rect.width, rect.height, eckig: eckig)
-        let tl = gross, tr = gross
-        let bl = kleineEcke.contains(.bottomLeft) ? klein : gross
-        let br = kleineEcke.contains(.bottomRight) ? klein : gross
-        var p = Path()
-        p.move(to: CGPoint(x: rect.minX + tl, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.maxX - tr, y: rect.minY))
-        p.addArc(center: CGPoint(x: rect.maxX - tr, y: rect.minY + tr), radius: tr, startAngle: .degrees(-90), endAngle: .degrees(0), clockwise: false)
-        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - br))
-        p.addArc(center: CGPoint(x: rect.maxX - br, y: rect.maxY - br), radius: br, startAngle: .degrees(0), endAngle: .degrees(90), clockwise: false)
-        p.addLine(to: CGPoint(x: rect.minX + bl, y: rect.maxY))
-        p.addArc(center: CGPoint(x: rect.minX + bl, y: rect.maxY - bl), radius: bl, startAngle: .degrees(90), endAngle: .degrees(180), clockwise: false)
-        p.addLine(to: CGPoint(x: rect.minX, y: rect.minY + tl))
-        p.addArc(center: CGPoint(x: rect.minX + tl, y: rect.minY + tl), radius: tl, startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false)
-        p.closeSubpath()
-        return p
-    }
-}
-
 extension View {
     fileprivate func eingabeTippflaeche(_ neu: Bool) -> some View {
-        padding(neu ? 5 : 0)
+        padding(neu ? 4 : 0)
             .background {
                 if neu { Color.clear.contentShape(Rectangle()) }
             }
     }
 
-    /// Gleiche Fläche wie in der Eingabe und im Projektchat.
-    func antwortBlase(_ stil: ChatStil, kugel: KugelZustand? = nil) -> some View {
-        let form = ChatBlasenForm(kleineEcke: .bottomLeft, eckig: stil.eckig)
-        return self
-            .environment(\.antwortUmbruch, true)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(form.fill(stil.fl))
-            .overlay(form.stroke(stil.rand, lineWidth: 0.5))
-            .modifier(AntwortAbsender(neu: stil.neu, kugel: stil.wenigBewegung ? nil : kugel))
-            .padding(.trailing, 24)
+    /// Graue Fläche über die volle Breite. schmal: weniger Rand, für die eine Zeile, während Hubai arbeitet.
+    func antwortBlase(_ stil: ChatStil, schmal: Bool = false) -> some View {
+        environment(\.antwortUmbruch, true)
+            .padding(.horizontal, 16)
+            .padding(.vertical, schmal ? 6 : 14)
+            .background(stil.form.fill(stil.fl))
     }
 }

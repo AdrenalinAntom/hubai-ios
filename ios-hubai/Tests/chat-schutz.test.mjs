@@ -42,7 +42,7 @@ test('Die Übergabe prüft verspätete Freigaben auch ohne iPhone', () => {
 
 test('Swift-Vertrag für Sperre, Fotoauswahl und wiederholtes Öffnen', () => {
   assert.match(app, /modell\.sperren\(\)[\s\S]*?vc\.viewIfLoaded/);
-  assert.match(methode('sperren'), /gesperrt = true\s+generation \+= 1\s+vorgaenge\.removeAll\(\)[\s\S]*stopp\(\)/);
+  assert.match(methode('sperren'), /gesperrt = true\s+generation \+= 1; gegriffen = false\s+vorgaenge\.removeAll\(\)[\s\S]*stopp\(\)/);
   assert.match(methode('stopp'), /abfrage\?\.cancel\(\)\s+abfrage = nil\s+abruf \+= 1/);
   assert.doesNotMatch(methode('stopp'), /gesperrt = true/);
   assert.match(methode('start'), /!gesperrt, abfrage == nil[\s\S]*while !Task.isCancelled/);
@@ -50,7 +50,7 @@ test('Swift-Vertrag für Sperre, Fotoauswahl und wiederholtes Öffnen', () => {
 });
 
 test('Swift-Vertrag für Chatwechsel während Versand, Abo-Auswahl und Face ID', () => {
-  assert.match(methode('wechseln'), /generation \+= 1\s+if !vorgaenge\.contains[^\n]+neuToken \+= 1[^\n]*\s+sendet = false/);
+  assert.match(methode('wechseln'), /generation \+= 1; gegriffen = false\s+if !vorgaenge\.contains[^\n]+neuToken \+= 1[^\n]*\s+sendet = false/);
   for (const name of ['erneut']) {
     const code = methode(name);
     assert.match(code, /guard !gesperrt/);
@@ -393,7 +393,7 @@ const neueZeile = () => swift.slice(swift.indexOf('private func aktionsZeileNeu'
 
 test('Neue Aktionszeile: Vorlesen sichtbar in Akzentfarbe, Stoppen und VoiceOver-Zustand', () => {
   const z = neueZeile();
-  assert.match(swift, /if !umgebung\.neu \{ aktionsZeile\(n, letzte: letzte\) \}\s+else if [^\n]*\{\s+aktionsZeileNeu\(n, letzte: letzte\)\.antwortEinzug\(stil\)/);
+  assert.match(swift, /if !umgebung\.neu \{ aktionsZeile\(n, letzte: letzte\) \}\s+else if [^\n]*\{\s+aktionsZeileNeu\(n\)\.transition\(\.opacity\)/);
   assert.match(z, /systemName: liest \? "speaker\.wave\.2\.fill" : "speaker\.wave\.2"\)[^\n]*foregroundColor\(liest \? akzent : stil\.leise\)/);
   assert.match(z, /if liest \{ vorleser\.stopp\(\) \} else \{ vorleser\.lesen\(n\.text, id: n\.id\) \}/, 'Original-Text, Stopp');
   assert.match(z, /accessibilityLabel\(liest \? "Vorlesen stoppen" : "Vorlesen"\)[\s\S]*accessibilityValue\(liest \? "läuft" : ""\)/);
@@ -403,10 +403,11 @@ test('Neue Aktionszeile: Vorlesen sichtbar in Akzentfarbe, Stoppen und VoiceOver
 test('Neue Aktionszeile: alle Aktionen erhalten, Bewertung mit Auswahlzustand, Nochmal nur bei letzter Antwort', () => {
   const z = neueZeile();
   const menu = z.slice(z.indexOf('let mehr = Menu'), z.indexOf('.accessibilityLabel("Mehr")'));
-  for (const s of ['Teilen', 'Nochmal', 'Gut', 'Nicht gut', 'Text auswählen', 'Antworten', 'Schritte']) assert.ok(menu.includes('Label("' + s + '"'), s);
+  for (const s of ['Teilen', 'Nochmal', 'Nicht gut', 'Herz', 'Lachen', 'Text auswählen', 'Antworten', 'Schritte']) assert.ok(menu.includes('Label("' + s + '"'), s);
   assert.match(menu, /umgebung\.teilenText\(ChatParser\.klartext\(n\.text\)\)/);
   assert.match(menu, /if m\.nachrichten\.last == n && !m\.laeuft && !n\.geteilt && !m\.imProjekt \{ Button \{ antwortWiederholen\(chat, stand: stand, antwort: n\) \}/);
-  assert.match(menu, /bewerten\(chat, stand, n, 1\)[\s\S]*accessibilityValue\(b == 1 \? "ausgewählt"[\s\S]*bewerten\(chat, stand, n, -1\)[\s\S]*accessibilityValue\(b == -1 \? "ausgewählt"/);
+  assert.match(z, /let daumen = Button \{ reagieren\(chat, stand, n, "👍"\) \}[\s\S]*accessibilityLabel\("Daumen hoch"\)\s+\.accessibilityAddTraits\(gut \? \.isSelected : \[\]\)/);
+  assert.match(menu, /reagieren\(chat, stand, n, "👎"\)[\s\S]*if ueberall \{[\s\S]*"❤️"[\s\S]*"😂"/, 'Herz und Lachen nur, wenn hubai sie sich merkt');
   assert.match(z, /UIPasteboard\.general\.string = ChatParser\.kopiertext\(n\.text\)/);
   assert.match(z, /accessibilityLabel\("Kopieren"\)/);
   assert.match(z, /eingabe = "Zu deiner Antwort: "; fokus = true/);
@@ -436,10 +437,10 @@ test('Nochmal prüft nach dem Task-Wechsel die Auswahl, auch bei A → B → A u
 
 test('Neue Aktionszeile: ohne seitliches Scrollen, 44er Flächen, nur Symbole; alte Zeile unverändert', () => {
   const z = neueZeile();
-  assert.doesNotMatch(z, /ScrollView|lineLimit|fixedSize|GeometryReader|onChange|PreferenceKey/);
-  assert.match(z, /return HStack\(spacing: 0\) \{ kopieren; vorlesen; mehr \}/);
-  assert.equal(z.match(/minHeight: 44/g).length, 3, 'Kopieren, Vorlesen, Mehr');
-  assert.equal(z.match(/minWidth: 44/g).length, 3);
+  assert.doesNotMatch(z, /ScrollView|fixedSize|GeometryReader|onChange|PreferenceKey/);
+  assert.match(z, /return HStack\(spacing: 0\) \{\s+kopieren; vorlesen; daumen; mehr\s+Spacer\(minLength: 8\)\s+if let zeit = ChatZeit\.imMenue\(n\)/);
+  assert.equal(z.match(/minHeight: 44/g).length, 4, 'Kopieren, Vorlesen, Daumen, Mehr');
+  assert.equal(z.match(/minWidth: 44/g).length, 4);
   assert.doesNotMatch(z, /zeigeModell/, 'kein Anbietername im neuen Aussehen');
   const alt = swift.slice(swift.indexOf('private func aktionsZeile('), swift.indexOf('private func bewerten'));
   assert.match(alt, /ScrollView\(\.horizontal/, 'horizontaler Rückfall bleibt nur im alten Aussehen');
@@ -448,7 +449,7 @@ test('Neue Aktionszeile: ohne seitliches Scrollen, 44er Flächen, nur Symbole; a
 test('Neue Aktionszeile: Breitenrechnung 320/390 pt (synthetisch, Näherung)', () => {
   const flaeche = 44, rand = 16 * 2, links = 8;
   const alt = 7 * flaeche;                       // Kopieren, Vorlesen, Teilen, Nochmal, Gut, Nicht gut, Mehr
-  const neu = flaeche + (10 + 18 + 4 + 62 + 10) + flaeche; // Kopieren + „Vorlesen“ (Symbol+Text) + Mehr
+  const neu = 4 * flaeche + 8 + 90; // Kopieren, Vorlesen, Daumen, Mehr, dazu „Heute, 10:58“
   for (const [breite, frei] of [[320, 320 - rand + links], [390, 390 - rand + links]]) {
     assert.ok(neu <= frei, 'neu passt bei ' + breite);
     if (breite === 320) assert.ok(alt > frei - links, 'alt: 308 > 296 → Scroll-Rückfall (Laptop-Befund)');
@@ -456,63 +457,38 @@ test('Neue Aktionszeile: Breitenrechnung 320/390 pt (synthetisch, Näherung)', (
 });
 
 // Chatblasen wie iOS (0a7be0f582, 3B.1/3B.5 VI7/VI40) – statische Belege am Quelltext, kein Gerätetest
-test('Chatblasen neu: Form, Seiten, keine leere Blase, alte Ansicht unverändert', () => {
+test('Chatblasen neu: Form, keine leere Blase, alte Ansicht unverändert', () => {
   const du = swift.slice(swift.indexOf('private func duBlase'), swift.indexOf('private func hubaiAntwort'));
-  assert.match(du, /umgebung\.neu \? AnyShape\(ChatBlasenForm\(kleineEcke: \.bottomRight, eckig: stil\.eckig\)\)\.fill\(akzent\) : AnyShape\(RoundedRectangle\(cornerRadius: 20, style: \.continuous\)\)\.fill\(akzent\)/, 'alt bleibt Radius 20 rundum');
+  assert.match(du, /\.background\(\(umgebung\.neu \? stil\.form : RoundedRectangle\(cornerRadius: 20, style: \.continuous\)\)\.fill\(akzent\)\)/, 'alt bleibt Radius 20 rundum');
   assert.match(du, /if !text\.isEmpty \|\| n\.sprache \{/, 'keine leere Blase bei reinen Medien');
   assert.match(du, /\.contextMenu \{[\s\S]*Kopieren[\s\S]*Bearbeiten[\s\S]*Text auswählen/);
   const an = swift.slice(swift.indexOf('private func hubaiAntwort'), swift.indexOf('/// Unter jeder Antwort'));
-  assert.match(an, /if !text\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\.isEmpty \{\s+antwortKern\(text, n, i\)\.antwortBlase\(stil, kugel: letzte && !m\.laeuft \? \.ruhe : nil\)/);
+  assert.match(an, /if !text\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\.isEmpty \{\s+antwortKern\(text, n, i\)\.antwortBlase\(stil\)/);
   assert.match(an, /\} else \{\s+antwortKern\(text, n, i\)\s+\}/, 'alte Ansicht ohne Blase');
   // Aktionszeile, Medien, Vorlesen, Status bleiben außerhalb der Blase
-  const nachBlase = an.slice(an.indexOf('.antwortBlase(stil,'));
+  const nachBlase = an.slice(an.indexOf('.antwortBlase(stil)'));
   for (const w of ['BilderAnsicht', 'Gestoppt', 'VorleseLeiste', 'aktionsZeileNeu', 'aktionsZeile(n, letzte: letzte)']) assert.ok(nachBlase.includes(w), w);
-  assert.doesNotMatch(an.slice(0, an.indexOf('.antwortBlase(stil,')), /aktionsZeile/);
+  assert.doesNotMatch(an.slice(0, an.indexOf('.antwortBlase(stil)')), /aktionsZeile/);
   const kern = swift.slice(swift.indexOf('private func antwortKern'), swift.indexOf('/// Unter jeder Antwort'));
   assert.equal(kern.match(/antwort: naechsteDu\(i\)/g).length, 4, 'Fragekarten, Technik-Aufklappen bleiben');
   assert.match(kern, /TechnikEinklapper/);
-  const form = swift.slice(swift.indexOf('struct ChatBlasenForm'));
-  assert.match(form, /min\(eckig \? 8 : 16, min\(breite, hoehe\) \/ 2\)/);
-  assert.match(form, /kleineEcke\.contains\(\.bottomLeft\) \? klein : gross/);
-  assert.match(form, /kleineEcke\.contains\(\.bottomRight\) \? klein : gross/);
-  assert.match(form, /let form = ChatBlasenForm\(kleineEcke: \.bottomLeft, eckig: stil\.eckig\)/);
-  assert.match(form, /\.background\(form\.fill\(stil\.fl\)\)\s+\.overlay\(form\.stroke\(stil\.rand, lineWidth: 0\.5\)\)/);
-  assert.match(form, /stroke\(stil\.rand/);
-  assert.doesNotMatch(form, /GeometryReader|Timer|onAppear|PreferenceKey/, 'keine Messung/Timer');
-  assert.match(swift, /AntwortInhalt\(text: m\.entwurf, stil: stil, aktionen: aktionen, live: true\)\.antwortBlase\(stil, kugel: \.denkt\)/, 'Live-Antwort gleiche Blase, kein Sprung');
+  const blase = swift.slice(swift.indexOf('func antwortBlase('));
+  assert.match(blase, /\.padding\(\.horizontal, 16\)\s+\.padding\(\.vertical, schmal \? 6 : 14\)\s+\.background\(stil\.form\.fill\(stil\.fl\)\)/);
+  assert.doesNotMatch(blase, /GeometryReader|Timer|onAppear|PreferenceKey/, 'keine Messung/Timer');
+  const inhalt = readFileSync(new URL('../Hubai/ChatInhalt.swift', import.meta.url), 'utf8');
+  assert.match(inhalt, /var form: RoundedRectangle \{ RoundedRectangle\(cornerRadius: eckig \? 8 : 24, style: \.continuous\) \}/);
+  assert.match(swift, /AntwortInhalt\(text: m\.entwurf, stil: stil, aktionen: aktionen, live: true\)\.antwortBlase\(stil\)/, 'Live-Antwort gleiche Blase, kein Sprung');
 });
 
-test('Chatblasen: genau eine Fläche für alle Teile, Live-Leerraum, kleine Blasen', () => {
+test('Chatblasen: genau eine Fläche für alle Teile, Leerraum zählt live als leer', () => {
   // 1) alle Teile (vorn, Technik-Aufklappen, rest) in EINEM Container
   const kern = swift.slice(swift.indexOf('private func antwortKern'), swift.indexOf('/// Unter jeder Antwort'));
-  assert.match(kern, /-> some View \{\s+VStack\(alignment: \.trailing, spacing: 3\) \{\s+VStack\(alignment: \.leading, spacing: 10\) \{\s+if umgebung\.neu, let t = ChatText\.technikTeile\(text\)/);
+  assert.match(kern, /-> some View \{\s+VStack\(alignment: \.leading, spacing: 10\) \{\s+if umgebung\.neu, let t = ChatText\.technikTeile\(text\)/);
   assert.doesNotMatch(kern, /@ViewBuilder/, 'ein Container statt loser Teile');
   assert.ok(kern.indexOf('TechnikEinklapper') > kern.indexOf('VStack(alignment: .leading'));
-  assert.equal((swift.match(/\.antwortBlase\(stil, kugel: /g) || []).length, 2, 'fertig + live, je einmal um den ganzen Kern');
+  // fertig, live, abgebrochen und die Zeile, während Hubai arbeitet
+  assert.equal((swift.match(/\.antwortBlase\(stil/g) || []).length, 4);
   // 2) Live: Leerraum zählt als leer, im neuen Aussehen nie der alte LiveAntwort-Zweig
   const live = swift.slice(swift.indexOf('private var liveTeil'), swift.indexOf('private func naechsteDu'));
-  assert.match(live, /if umgebung\.neu \{[\s\S]*if !m\.entwurf\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\.isEmpty \{\s+AntwortInhalt\([^\n]*live: true\)\.antwortBlase\(stil, kugel: \.denkt\)\s+\.auftritt\([^\n]*\{ m\.gesehen\(ChatModell\.liveKennung\) \}\s+\}\s+\} else if !m\.entwurf\.isEmpty \{ LiveAntwort/);
-  assert.doesNotMatch(live, /umgebung\.neu && !m\.entwurf\.isEmpty/, 'Leerraum würde isEmpty passieren und in LiveAntwort fallen');
-  // 3) Radien: höchstens halbe kleinere Abmessung, auch die kleine Ecke – Formel aus dem Quelltext ausgewertet
-  const g = swift.match(/let g = (max\(0, min\(eckig \? 8 : 16, min\(breite, hoehe\) \/ 2\)\))/);
-  const k = swift.match(/let k = (min\(5, g\))/);
-  assert.ok(g && k, 'Radienformel vorhanden');
-  const radien = new Function('b', 'h', 'eckig', `const min=Math.min,max=Math.max,breite=b,hoehe=h; const g=${g[1]}; const k=${k[1]}; return [g,k];`);
-  for (const eckig of [false, true]) {
-    for (const [b, h] of [[32, 39], [20, 20], [10, 10], [4, 60], [0, 0], [320, 600], [390, 44], [24, 1000], [11, 11]]) {
-      const [gr, kl] = radien(b, h, eckig);
-      assert.deepEqual([gr, kl], [Math.min(eckig ? 8 : 16, b / 2, h / 2), Math.min(5, b / 2, h / 2)]);
-      const m = Math.min(b, h);
-      assert.ok(gr >= 0 && kl >= 0 && kl <= gr, `${b}x${h} Radien gültig`);
-      assert.ok(gr <= m / 2, `${b}x${h}: Ecke ${gr} ≤ halbe kleinere Seite ${m / 2}`);
-      assert.ok(2 * gr <= b && 2 * gr <= h, `${b}x${h}: obere/seitliche Ecken überschneiden sich nicht`);
-      assert.ok(gr + kl <= Math.max(b, h) && gr + kl <= m + 1e-9 || m < 12, `${b}x${h}: gemischte Kante passt`);
-    }
-  }
-  assert.deepEqual(radien(28, 39), [14, 5], '28×39: 16 würde sich überschneiden (32>28), jetzt 14');
-  assert.deepEqual(radien(320, 600), [16, 5], 'normale Blase wie in der Simulation');
-  assert.deepEqual(radien(10, 10), [5, 5], 'winzig: auch kleine Ecke begrenzt');
-  const pfad = swift.slice(swift.indexOf('func path(in rect'), swift.indexOf('extension View'));
-  assert.match(pfad, /Self\.radien\(rect\.width, rect\.height, eckig: eckig\)/);
-  assert.doesNotMatch(pfad, /CGFloat = \d/, 'kein fester Radius im Pfad');
+  assert.match(live, /if umgebung\.neu \{\s+schritte\.antwortBlase\(stil, schmal: true\)[\s\S]*if !m\.entwurf\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\.isEmpty \{\s+AntwortInhalt\([^\n]*live: true\)\.antwortBlase\(stil\)\s+\.auftritt\([^\n]*\{ m\.gesehen\(ChatModell\.liveKennung\) \}\s+\}\s+\} else \{\s+schritte\s+if !m\.entwurf\.isEmpty \{ LiveAntwort/);
 });

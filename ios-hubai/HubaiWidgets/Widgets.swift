@@ -105,12 +105,7 @@ private struct WidgetRahmen: ViewModifier {
         }
         .environment(\.colorScheme, neu || sperrformat ? schema : .dark)
         .containerBackground(for: .widget) {
-            if farben.aktiv(d) {
-                LinearGradient(colors: schema == .light
-                               ? [Color(hex: "#FFFFFF"), Color(hex: "#F4F6FB")]
-                               : [Color(hex: "#1A2333"), Color(hex: "#0E1420")],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-            }
+            if farben.aktiv(d) { Grund.karte.farbe(hell: schema == .light) }
             else if neu { Color(uiColor: .secondarySystemGroupedBackground) }
             else { LinearGradient(colors: [Color(hex: "#161B26"), Color(hex: "#0B0D12")], startPoint: .top, endPoint: .bottom) }
         }

@@ -1,58 +1,70 @@
-// Quellprüfungen für den Kopf im neuen Aussehen (Antonius 25.12.): in jedem Chat gleich, egal wie er geöffnet wurde.
+// Quellprüfungen für den Kopf im neuen Aussehen (Antonius 25.12., Vorbild Claude-App): runder Pfeil, Titel als Pille, rechts ein runder Knopf.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const swift = readFileSync(new URL('../Hubai/Nativ.swift', import.meta.url), 'utf8');
-const kopf = swift.slice(swift.indexOf('// MARK: Kopf (Antonius 25.12.)'), swift.indexOf('// MARK: Neuer Chat'));
+const bausteine = readFileSync(new URL('../Hubai/Bausteine.swift', import.meta.url), 'utf8');
+const anfang = swift.indexOf('// MARK: Kopf (Antonius 25.12.');
+const kopf = swift.slice(anfang, swift.indexOf('// MARK: Neuer Chat'));
 const teil = (von, bis) => {
   const a = kopf.indexOf(von), b = kopf.indexOf(bis, a + von.length);
   assert.ok(a >= 0 && b > a, von);
   return kopf.slice(a, b);
 };
 const neu = teil('private var kopfNeu:', '/// Aus einem Thread zurück');
-const auswahl = teil('private var kopfAuswahl:', '/// Höchstens sechs Einträge');
+const pille = teil('private var kopfPille:', '/// Höchstens sechs Einträge');
 const menue = teil('private var kopfMenue:', '@ViewBuilder private func chatMenue(');
 const chat = teil('private func chatMenue(', '@ViewBuilder private func threadMenue(');
 const thread = teil('private func threadMenue(', 'private func umbenennenKnopf(');
 
-test('Einzelchat, Koordinator und Thread haben denselben Kopf: Pfeil, Titel, Stift', () => {
-  assert.match(kopf, /if umgebung\.neu \{ kopfNeu \} else \{ kopfAlt \}/);
-  assert.match(neu, /Button \{ zurueckTippen\(\) \} label: \{\s+Label\("Zurück", systemImage: "chevron\.left"\)[^]*Menu \{ kopfMenue \} label: \{ kopfAuswahl \}\s+\.frame\(maxWidth: \.infinity\)\s+rundKnopf\("square\.and\.pencil"/);
-  assert.equal(neu.match(/Button \{|rundKnopf\(|Menu \{/g).length, 3, 'nichts Weiteres im Kopf');
-  assert.doesNotMatch(neu, /koordinator|\.tid|seitenleiste/, 'kein Unterschied nach Herkunft');
-  // Der Stift legt daneben an: im Projekt einen Thread, sonst einen Chat
-  assert.match(neu, /m\.imProjekt \? "Neuer Thread" : "Neuer Chat"[^]*m\.wechseln\(m\.ort\.daneben\)/);
-  assert.match(neu, /\.disabled\(wechselGesperrt \|\| m\.team\?\.archiv == true\)/);
+test('Einzelchat, Koordinator und Thread haben denselben Kopf: Pfeil, Titel, ein Knopf', () => {
+  assert.match(swift, /if !umgebung\.neu \{ kopfAlt \}/);
+  assert.equal(swift.match(/\bkopfNeu\b/g).length, 2);
+  assert.match(neu, /GlasKnopf\(symbol: "chevron\.left", name: "Zurück", stil: stil\) \{ zurueckTippen\(\) \}\s+Menu \{ kopfMenue \} label: \{ kopfPille \}\.frame\(maxWidth: \.infinity\)\s+if m\.imProjekt \{\s+GlasKnopf\(symbol: "checklist", name: "Threads"[^\n]*marken: m\.team\?\.threads \?\? Marken\(\)\) \{ leisteOeffnen\(threads: true\) \}[^]*\} else \{\s+GlasKnopf\(symbol: "square\.and\.pencil", name: "Neuer Chat"/);
+  assert.equal(neu.match(/GlasKnopf\(|Menu \{/g).length, 4, 'nichts Weiteres im Kopf');
+  assert.equal(neu.match(/\.disabled\(wechselGesperrt\)/g).length, 2);
+  // Jeder runde Knopf ist 44 groß und trägt höchstens eine Zahl
+  const knopf = bausteine.slice(bausteine.indexOf('struct GlasKnopf:'), bausteine.indexOf('\n}\n', bausteine.indexOf('struct GlasKnopf:')));
+  assert.match(knopf, /\.frame\(width: 44, height: 44\)/);
+  assert.match(knopf, /MarkenZahl\(marken: marken, stil: stil\)/);
+  assert.match(knopf, /\.accessibilityLabel\(name\)/);
 });
 
-test('Titel einzeilig, darunter höchstens eine kleine Zeile, bei großer Schrift zwei Zeilen für den Namen', () => {
-  assert.match(auswahl, /Text\(kopfName\)[^\n]*\.lineLimit\(schriftstufe\.isAccessibilitySize \? 2 : 1\)/);
-  assert.match(auswahl, /if let zeile = kopfZeile \{\s+Text\(zeile\)\.font\(\.caption\)[^\n]*\.lineLimit\(1\)/);
-  assert.match(auswahl, /\.frame\(maxWidth: \.infinity, minHeight: 44\)\s+\.contentShape\(Rectangle\(\)\)/);
-  assert.match(auswahl, /accessibilityLabel\(Text\(\[kopfName, kopfZeile\]\.compactMap \{ \$0 \}\.joined\(separator: ", "\)\)\)/);
-  assert.match(auswahl, /accessibilityAddTraits\(\.isHeader\)/);
-  assert.doesNotMatch(auswahl, /minimumScaleFactor|kiName/, 'welche KI läuft, steht im Menü');
-  const zeile = teil('private var kopfZeile:', 'private var kopfAuswahl:');
-  assert.match(zeile, /m\.ort\.koordinator \{ return m\.team\?\.archiv == true \? "Projekt · Archiv" : "Projekt" \}/);
-  assert.match(zeile, /m\.projekt\?\.name, m\.team\.flatMap \{ \$0\.alle > 0 \? "\\\(\$0\.fertig\) von \\\(\$0\.alle\)"/);
-  assert.match(zeile, /return zeile\.isEmpty \? nil : zeile/, 'ohne Projekt steht dort nichts');
+test('Titel einzeilig, darunter nichts, bei großer Schrift zwei Zeilen', () => {
+  assert.match(pille, /Text\(kopfName\)[^\n]*\.lineLimit\(schriftstufe\.isAccessibilitySize \? 2 : 1\)/);
+  assert.equal(pille.match(/Text\(kopf|Text\(z/g).length, 1, 'keine zweite Zeile');
+  assert.match(pille, /\.frame\(minHeight: 44\)[^]*\.contentShape\(Capsule\(\)\)/);
+  assert.match(pille, /if let p = m\.team\?\.prozent \{ DuennerBalken\(prozent: p, stil: stil\)/, 'nur ein dünner Balken, solange etwas offen ist');
+  assert.match(pille, /accessibilityLabel\(Text\(\[kopfName, archiv \? "Archiv" : nil, m\.team\?\.prozent\.map \{ "\\\(\$0\) Prozent" \}\]/);
+  assert.match(pille, /accessibilityAddTraits\(\.isHeader\)/);
+  assert.doesNotMatch(pille, /minimumScaleFactor|kiName/);
 });
 
 test('Menüs: höchstens sechs Einträge mit ein bis zwei Wörtern, Löschen zuletzt und rot', () => {
-  const eintraege = t => [...t.matchAll(/Label\((?:"([^"]+)"|\w+ \? "([^"]+)" : "([^"]+)")|projektSeite\("([^"]+)"|(umbenennenKnopf|kiMenue)\(/g)].map(m => m[1] ?? m[2] ?? m[4] ?? ({ umbenennenKnopf: 'Umbenennen', kiMenue: 'KI' })[m[5]]);
+  const eintraege = t => [...t.matchAll(/Label\((?:"([^"]+)"|\w+ \? "([^"]+)" : "([^"]+)")|projektSeite\("([^"]+)"|(umbenennenKnopf)\(/g)].map(m => m[1] ?? m[2] ?? m[4] ?? 'Umbenennen');
   const koordinator = eintraege(menue.slice(menue.indexOf('koordinator {'), menue.indexOf('} else if m.ort.tid')));
-  assert.deepEqual(koordinator, ['Threads', 'Notizen', 'Dateien', 'KI', 'Einstellungen']);
+  assert.deepEqual(koordinator, ['Notizen', 'Dateien', 'Einstellungen']);
   const einzel = eintraege(menue.slice(menue.indexOf('} else {'), menue.indexOf('} header:'))).concat(eintraege(chat), 'Löschen');
-  assert.deepEqual(einzel, ['Alle Chats', 'KI', 'Umbenennen', 'Anheften', 'Teilen', 'Löschen']);
+  assert.deepEqual(einzel, ['Alle Chats', 'Umbenennen', 'Anheften', 'Teilen', 'Löschen']);
   const faden = eintraege(thread);
-  assert.deepEqual(faden, ['Checkliste', 'Schritte', 'KI', 'Umbenennen', 'Öffnen']);
+  assert.deepEqual(faden, ['Checkliste', 'Schritte', 'Umbenennen', 'Öffnen']);
   // „Schritte“ gibt es nur, solange er läuft, „Fertig“ und „Löschen“ nur danach
   assert.match(thread, /if m\.laeuft \{\s+Button \{ schritteAuf = true \}/);
   assert.match(thread, /if !m\.laeuft, let team = m\.team \{/);
   assert.match(menue, /if m\.geladen, !m\.istNeu, !m\.ort\.koordinator, !\(m\.imProjekt && m\.laeuft\) \{\s+Section \{\s+Button\(role: \.destructive\)/);
   assert.ok(menue.indexOf('role: .destructive') > menue.indexOf('} header:'));
   for (const name of [...koordinator, ...einzel, ...faden]) assert.ok(name.split(' ').length <= 2, name);
+});
+
+test('Die KI wählt er in der Eingabe, sobald er schreibt', () => {
+  const knopf = teil('private var kiKnopf:', 'private func projektSeite(');
+  assert.match(knopf, /Menu \{ kiAuswahl\(m\.menueStand\) \} label:/);
+  assert.match(knopf, /m\.kiWechselt \? "Wechselt …" : m\.kiUnklar \? "KI wählen" : m\.ki == "auto" \? "Auto" : kiName/);
+  assert.match(knopf, /\.frame\(minHeight: 44\)\.contentShape\(Rectangle\(\)\)/);
+  assert.match(swift, /ZStack\(alignment: \.leading\) \{ if !eng \{ kiKnopf\.transition\(\.opacity\) \} \}/);
+  // Eine offene Wahl macht das Feld von selbst auf, sonst sähe er sie nicht
+  assert.match(swift, /private var eingabeEng: Bool \{\s+!schreibt && !entwurfAktiv && entwurfFehler == nil && !m\.kiUnklar && !schriftstufe\.isAccessibilitySize/);
 });
 
 test('Jeder Menüpunkt gilt nur für den Chat, für den das Menü aufging', () => {
@@ -64,10 +76,10 @@ test('Jeder Menüpunkt gilt nur für den Chat, für den das Menü aufging', () =
   assert.match(thread, /m\.fertigSetzen\(!fertig, von: stand\)/);
 });
 
-test('Ein langer Titel steht im Menü ganz da, ohne Titel heißt der Chat Hubai', () => {
-  assert.match(menue, /header: \{ if kopfName\.count > 28 \{ Text\(kopfName\) \} \}/);
+test('Ein langer Titel steht im Menü ganz da, bei einem Thread auch sein Projekt, ohne Titel heißt der Chat Hubai', () => {
+  assert.match(menue, /let zeilen = \[kopfName\.count > 18 \? kopfName : nil, m\.ort\.tid != nil \? m\.projekt\?\.name : nil\]\.compactMap \{ \$0 \}\s+if !zeilen\.isEmpty \{ Text\(verbatim: zeilen\.joined\(separator: " · "\)\) \}/);
   assert.match(kopf, /if m\.istNeu \{ return m\.imProjekt \? "Neuer Thread" : "Neuer Chat" \}\s+return m\.titel\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\.isEmpty \? "Hubai" : m\.titel/);
-  const inhalt = swift.slice(swift.indexOf('private var chatInhalt:'), swift.indexOf('// MARK: Kopf (Antonius 25.12.)'));
+  const inhalt = swift.slice(swift.indexOf('private var chatInhalt:'), anfang);
   assert.doesNotMatch(inhalt, /Text\(m\.titel\)|largeTitle/, 'der Name steht nur einmal da');
 });
 

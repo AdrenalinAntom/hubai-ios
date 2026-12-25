@@ -69,7 +69,7 @@ final class MedienBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate 
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(red: 0.07, green: 0.11, blue: 0.18, alpha: 1)
+        view.backgroundColor = Grund.bg.ui(hell: false)
         let zu = UIButton(type: .system)
         zu.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)), for: .normal)
         zu.tintColor = .white; zu.backgroundColor = UIColor.white.withAlphaComponent(0.1); zu.layer.cornerRadius = 22

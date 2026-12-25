@@ -17,9 +17,9 @@ const linie = Number(karte.match(/var trennlinie: some View \{\s*Rectangle\(\)\.
 
 test('Nur neue einfache Fragen und Ja/Nein, auch im Verlauf und live', () => {
   const app = swift('Nativ');
-  assert.match(app, /live: true\)\.antwortBlase\(stil, kugel: \.denkt\)/);
-  assert.match(app, /antwortKern\(text, n, i\)\.antwortBlase\(stil, kugel: letzte && !m\.laeuft \? \.ruhe : nil\)/);
-  assert.match(app, /func antwortBlase[^]*?\.environment\(\\\.antwortUmbruch, true\)/);
+  assert.match(app, /live: true\)\.antwortBlase\(stil\)/);
+  assert.match(app, /antwortKern\(text, n, i\)\.antwortBlase\(stil\)/);
+  assert.match(app, /func antwortBlase[^\n]*\s+environment\(\\\.antwortUmbruch, true\)/);
   assert.match(karte, /@Environment\(\\\.self\) private var umgebung/);
   assert.match(karte, /if art == "zahlung" \{ zahlung \} else if stil\.neu \{ neueFrage \} else \{ frage \}/);
   assert.match(karte, /var jaNein: Bool \{\s*let wahl = self\.wahl\s*return wahl.count == 2 && wahl\[0\].lowercased\(\).hasPrefix\("ja"\) && wahl\[1\].lowercased\(\).hasPrefix\("nein"\)/);

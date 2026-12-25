@@ -32,9 +32,21 @@ struct ChatOrt: Equatable {
         tid = teile.count == 2 && !istNeu ? teile[1] : nil
     }
 
+    /// Verweis in einer Antwort: hubai:chat/<id>, hubai:projekt/<pid> oder hubai:projekt/<pid>/<tid>
+    init?(verweis: String) {
+        let teile = verweis.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard (2...3).contains(teile.count) else { return nil }
+        let ort: ChatOrt
+        switch (teile[0], teile.count) {
+        case ("hubai:chat", 2): ort = ChatOrt(teile[1])
+        case ("hubai:projekt", _): ort = ChatOrt("projekt:" + teile.dropFirst().joined(separator: "/"))
+        default: return nil
+        }
+        guard ort.gueltig, !ort.istNeu else { return nil }
+        self = ort
+    }
+
     var koordinator: Bool { pid != nil && tid == nil && !istNeu }
-    /// Was der Stift anlegt: im Projekt einen Thread, sonst einen Chat
-    var daneben: String { pid.map { "projekt:" + $0 + "/neu" } ?? "neu" }
     /// Nur bekannte Formen dürfen geöffnet werden.
     var gueltig: Bool { pid != nil || Self.kennung(id) }
 

@@ -8,41 +8,69 @@ const modell=swift.slice(swift.indexOf('final class ChatListe:'),swift.indexOf('
 const sicht=swift.slice(swift.indexOf('struct ChatSeitenleiste:'),swift.indexOf('// MARK: - Sprachmodus'));
 const neueListe=sicht.slice(sicht.indexOf('// MARK: Neues Aussehen'),sicht.indexOf('// MARK: Altes Aussehen'));
 const alteListe=sicht.slice(sicht.indexOf('// MARK: Altes Aussehen'));
-test('Neue Liste: eine Zeile je Chat, Projekt und Lauf, jede öffnet dieselbe Chat-Ansicht',()=>{
-  assert.match(neueListe,/private func titel\([^\n]*\{\s+Text\(verbatim: t\)[^\n]*\.lineLimit\(schriftgrad\.isAccessibilitySize \? 2 : 1\)\.truncationMode\(\.tail\)/);
-  assert.match(neueListe,/zeile\(hier: ChatOrt\(aktuell\)\.pid == info\.id\) \{ waehlen\("projekt:" \+ info\.id, info\.name\) \}/);
-  assert.match(neueListe,/zeile\(hier: hier\) \{ waehlen\(c\.id, c\.titel\) \}/);
-  assert.match(neueListe,/if let ort \{ waehlen\(ort, l\.titel\) \} else \{ gehe\(\["b": "live", "hb": 1\]\) \}/);
-  assert.doesNotMatch(neueListe,/"b": "projekte"/,'kein Umweg über die Projektseite im Web');
+const bausteine=readFileSync(new URL('../Hubai/Bausteine.swift',import.meta.url),'utf8');
+const zeile=bausteine.slice(bausteine.indexOf('struct ListenZeile:'),bausteine.indexOf('// MARK: - Umschalter'));
+
+test('Bei Chats nur Chats, bei Projekten nur Projekte, Threads sehen genauso aus',()=>{
+  assert.match(neueListe,/if let threads \{ threadZeilen\(threads\) \}\s+else if zeigtProjekte \{ projektZeilen \}\s+else \{ chatZeilen \}/);
+  assert.equal(neueListe.match(/ListenZeile\(/g).length,4,'Koordinator, Thread, Projekt, Chat');
+  assert.match(neueListe,/waehlen\("projekt:" \+ pid \+ "\/" \+ t\.id, t\.titel\)/);
+  assert.match(neueListe,/waehlen\("projekt:" \+ p\.id, p\.name\)/);
+  assert.match(neueListe,/waehlen\(c\.id, c\.titel\)/);
+  assert.doesNotMatch(neueListe,/gehe\(|abschnitt\(|"Läuft|ProjektIcon|KiFarbe|Gestern|wann\(/,'keine Abschnitte, Symbole, KI-Punkte, Uhrzeiten');
   // Der ganze Titel steht im Menü der Zeile
   assert.match(neueListe,/\.contextMenu \{[^]*?Section \{ chatMenue\([^\n]*\) \} header: \{ Text\(verbatim: c\.titel\) \}/);
-  assert.match(neueListe,/klein\(KiFarbe\.wann\(c\.zeit\), hier: hier\)\.fixedSize\(\)/);
 });
 
-test('Neue Liste ohne Knopfsammlung: „Chats“, Stift und Suche, keine Fußzeile und keine Erklärtexte',()=>{
-  const kopf=sicht.slice(sicht.indexOf('var body: some View'),sicht.indexOf('suchfeld\n'));
-  assert.match(kopf,/if neu \{[^]*Text\("Chats"\)[^]*\.accessibilityAddTraits\(\.isHeader\)[^]*Button \{ waehlen\("neu", ""\) \}[^]*\.frame\(width: 44, height: 44\)\.contentShape\(Rectangle\(\)\)[^]*\.accessibilityLabel\("Neuer Chat"\)/);
+test('Eine Zeile zeigt Titel, Kugel, eine Zahl und höchstens einen dünnen Balken',()=>{
+  assert.match(zeile,/Text\(verbatim: titel\)[^]*if let p = marken\.prozent \{ DuennerBalken[^]*if marken\.laeuft \{ PulsKugel[^]*MarkenZahl\(marken: marken, stil: stil\)/);
+  assert.equal(zeile.match(/Text\(verbatim: /g).length,3,'Titel, Textstelle der Suche, Ansage');
+  assert.match(bausteine,/fehler > 0 \? \(\.fehler, fehler\) : frage > 0 \? \(\.frage, frage\) : neu > 0 \? \(\.neu, neu\) : nil/,'rot vor gelb vor blau');
+  assert.match(zeile,/\.accessibilityValue\(marken\.gesprochen\)/);
+  // Was er gerade ansieht, ist gesehen
+  assert.match(neueListe,/var marken = c\.id == aktuell \? Marken\(frage: c\.marken\.frage\) : c\.marken/);
+});
+
+test('Kopf der Liste: Umschalter mit Zahlen und „+“, das zum gewählten Bereich passt',()=>{
+  assert.match(neueListe,/ListenUmschalter\([^]*chatsMarken: liste\.chatsMarken, projekteMarken: liste\.projekteMarken/);
+  assert.match(neueListe,/threads != nil \? "Neuer Thread" : zeigtProjekte \? "Neues Projekt" : "Neuer Chat"/);
+  assert.match(sicht,/var zeigtProjekte: Bool \{ projekteAuf \?\? \(ChatOrt\(aktuell\)\.pid != nil\) \}/);
   assert.match(sicht,/if !neu \{ fusszeile \}/);
   assert.doesNotMatch(neueListe,/aktion\(|"Aussehen"|"Zur App"|Live & Verlauf/);
   for (const s of ['"Zur App"','paintbrush','square.grid.2x2','aktion("waveform", "Sprachmodus"']) assert.ok(alteListe.includes(s),s);
 });
 
+test('Alle Chats sind gleich da, Angeheftetes zuerst, „Mehr anzeigen“ nur unter fünfzig',()=>{
+  assert.match(modell,/var geordnet: \[ChatEintrag\] \{ chats\.filter\(\\\.angeheftet\) \+ chats\.filter \{ !\$0\.angeheftet \} \}/);
+  assert.match(sicht,/chatAnzahl = 50/);assert.match(sicht,/projektAnzahl = 50/);
+  assert.match(neueListe,/mehr\(alle\.count > chatAnzahl\) \{ chatAnzahl \+= 50 \}/);
+  assert.match(neueListe,/mehr\(alle\.count > projektAnzahl\) \{ projektAnzahl \+= 50 \}/);
+});
+
+test('Neues Projekt: bei Funkstille erst nachsehen, ob es schon angelegt ist',()=>{
+  const f=sicht.split('private func projektAnlegen(')[1].split('\n    }\n')[0];
+  assert.match(f,/guard !name\.isEmpty else \{ return \}/);
+  assert.equal(f.match(/HubaiAPI\.post/g).length,1,'nie von selbst noch einmal');
+  assert.match(f,/catch \{[^]*await liste\.laden\(\)\s+projektFehler = liste\.projekte\.contains \{ \$0\.name == name \}/);
+});
+
 test('Zeilen und „Suche löschen“ haben eine Tippfläche von 44 Punkten',()=>{
-  assert.match(neueListe,/\.frame\(maxWidth: \.infinity, minHeight: 44, alignment: \.leading\)[^]*?\.contentShape\(Rectangle\(\)\)/);
+  assert.match(zeile,/\.frame\(maxWidth: \.infinity, minHeight: 56, alignment: \.leading\)[^]*?\.contentShape\(Rectangle\(\)\)/);
   assert.match(sicht,/\.frame\(minHeight: neu \? 44 : nil\)/);
   assert.match(sicht,/Image\(systemName: "xmark\.circle\.fill"\)[^\n]*\s+\.frame\(width: neu \? 44 : nil, height: neu \? 44 : nil\)\.contentShape\(Rectangle\(\)\)\s+\}\s+\.accessibilityLabel\("Suche löschen"\)/);
 });
 
-test('Suche findet auch Projekte beim Namen',()=>{
-  assert.match(sicht,/if neu \{ ForEach\(liste\.passendeProjekte\) \{ p in projektZeile\(p\) \} \}/);
-  assert.match(sicht,/suchhinweis\(leer: t\.isEmpty && !\(neu && !liste\.passendeProjekte\.isEmpty\)\)/);
+test('Suche gilt für das, was gerade zu sehen ist',()=>{
+  assert.match(neueListe,/let sucht = liste\.treffer != nil, alle = sucht \? liste\.passendeProjekte : liste\.projektListe/);
+  assert.match(neueListe,/let treffer = liste\.treffer, alle = treffer \?\? liste\.geordnet/);
+  assert.match(neueListe,/projekteAuf = \$0; aufgetreten = true; suchFokus = false; liste\.suchen\(""\)/);
   assert.match(modell,/var passendeProjekte: \[ProjektInfo\] \{/);
 });
 
 test('Änderung und Leeren entwerten alte Antworten, identische Eingaben starten keine neue Suche',()=>{
   assert.match(modell,/func suchen\(_ text: String\) \{\s*guard !text\.utf8\.elementsEqual\(suchtext\.utf8\) else \{ return \}\s*suchtext = text\s*sucheAktualisieren\(\)/);
   assert.match(modell,/func sucheAktualisieren\(\) \{[^}]*suchstand = \.wartet[^}]*suchlauf = UUID\(\)/);
-  assert.match(sicht,/Button \{ liste\.sucheAktualisieren\(\) \} label: \{\s*Text\("Erneut versuchen"\)/);
+  assert.match(sicht,/Button \{ liste\.sucheAktualisieren\(\) \} label: \{\s*Text\(neu \? "Nochmal" : "Erneut versuchen"\)/);
   assert.match(sicht,/set: \{ liste\.suchen\(\$0\) \}/);
   assert.match(sicht,/Button \{ liste\.suchen\(""\) \}/);
   assert.match(sicht,/let suchlauf = liste\.suchlauf/);
@@ -57,7 +85,7 @@ test('Vor und nach der Netzantwort zählen Suchlauf und Abbruch, auch bei leerem
   assert.match(nach,/guard !Task\.isCancelled, id == suchlauf else \{ return \}/);
   assert.match(nach,/j\["gespraeche"\] as\? \[\[String: Any\]\][\s\S]*suchstand = \.fehler[\s\S]*suchstand = \.fertig\(Self\.eintraege\(j\)\)/);
   assert.doesNotMatch(nach,/if !\w+\.isEmpty/);
-  assert.match(sicht,/case \.wartet:[\s\S]*case \.fehler:[\s\S]*Erneut versuchen[\s\S]*case \.fertig:[\s\S]*Nichts gefunden/);
+  assert.match(sicht,/case \.wartet:[\s\S]*case \.fehler:[\s\S]*Nochmal[\s\S]*case \.fertig:[\s\S]*Nichts gefunden/);
   assert.match(modell,/if nachAenderung[^\n]*sucheAktualisieren\(\)/);
 });
 
@@ -104,4 +132,8 @@ test('Ablaufmodell für vertauschte Antworten, Leeren, Abbruch, Ausfall und neue
   assert.equal(anzeige,'wartet');
   setzen('Plan',true)()(['Plan neu']);
   assert.deepEqual(anzeige,['Plan neu']);
+});
+test('Wer die Threadliste schließt, hat ihre Zahlen gesehen',()=>{
+  assert.match(sicht,/\.onDisappear \{ if let threads \{ liste\.threadsGesehen\(threads\) \} \}/);
+  assert.match(modell,/func threadsGesehen\(_ pid: String\) \{\s+guard threads != nil, threadsStand > 0 else \{ return \}\s+let bis = threadsStand[^\n]*\s+Task \{ _ = try\? await HubaiAPI\.post\("projekt", \["pid": pid, "nurAufgaben": true, "threadsGesehen": bis\]\) \}/);
 });

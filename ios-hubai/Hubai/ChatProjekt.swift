@@ -1,62 +1,12 @@
 import SwiftUI
 
-// Was ein Chat im Projekt zusätzlich zeigt (Antonius 25.12.: eine Ansicht für jeden Chat): gestartete Threads als Karte,
-// Checkliste und Schritte als Blatt. Dazu die letzten Chats unter einem leeren.
+// Was ein Chat im Projekt zusätzlich zeigt (Antonius 25.12.: eine Ansicht für jeden Chat): Checkliste und Schritte
+// eines Threads als Blatt. Dazu die letzten Chats unter einem leeren.
 
-/// Rückt etwas unter oder über einer Antwort so weit ein wie ihre Blase neben der Kugel.
-private struct AntwortEinzug: ViewModifier {
-    @Environment(\.dynamicTypeSize) private var schrift
-    let neu: Bool
-    func body(content: Content) -> some View { content.padding(.leading, neu && schrift <= .large ? 30 : 0) }
-}
-
-/// Gut, Nicht gut und Teilen stehen im Menü als eine Reihe Symbole.
+/// Reaktionen und Teilen stehen im Menü als eine Reihe Symbole.
 struct SymbolReihe: ViewModifier {
     @ViewBuilder func body(content: Content) -> some View {
         if #available(iOS 16.4, *) { content.controlGroupStyle(.compactMenu) } else { content }
-    }
-}
-
-extension View {
-    func antwortEinzug(_ stil: ChatStil) -> some View { modifier(AntwortEinzug(neu: stil.neu)) }
-}
-
-/// Threads, die der Koordinator an dieser Stelle gestartet hat. Ein Tipp öffnet den Thread in derselben Ansicht.
-struct ThreadKarte: View {
-    let threads: [ThreadZeile]
-    let stil: ChatStil
-    let oeffnen: (ThreadZeile) -> Void
-
-    var body: some View {
-        let form = RoundedRectangle(cornerRadius: stil.eckig ? 8 : 16, style: .continuous)
-        VStack(spacing: 0) {
-            ForEach(threads) { t in
-                if t.id != threads.first?.id { Rectangle().fill(stil.rand).frame(height: 0.5).padding(.leading, 46) }
-                Button { oeffnen(t) } label: {
-                    HStack(spacing: 10) {
-                        Group {
-                            if t.arbeitet && !t.frage { Arbeitspunkte(farbe: stil.akzent, wenigBewegung: stil.wenigBewegung) }
-                            else { Image(systemName: t.symbol).font(.body).foregroundColor(t.frage ? .orange : t.stand == "fertig" ? .green : stil.leise) }
-                        }
-                        .frame(width: 24)
-                        Text(t.titel).font(.subheadline.weight(.medium)).foregroundColor(stil.text).lineLimit(2).multilineTextAlignment(.leading)
-                        Spacer(minLength: 0)
-                        Text(t.zeile).font(.caption).monospacedDigit().foregroundColor(stil.leise).lineLimit(1).fixedSize()
-                        Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundColor(stil.leise)
-                    }
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .frame(minHeight: 48)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(DruckStil(ruhig: stil.wenigBewegung, skala: 0.98))
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text("Thread \(t.titel), \(t.zeile)"))
-                .accessibilityAddTraits(.isButton)
-            }
-        }
-        .background(form.fill(stil.fl))
-        .overlay(form.stroke(stil.rand, lineWidth: 0.5))
-        .padding(.trailing, 24)
     }
 }
 
@@ -82,16 +32,8 @@ struct LetzteChats: View {
                     .accessibilityLabel("Alle Chats")
                 }
                 ForEach(Array(chats.enumerated()), id: \.element.id) { i, c in
-                    Button { oeffnen(c.id, c.titel) } label: {
-                        HStack(spacing: 10) {
-                            Text(verbatim: c.titel).font(.body).foregroundColor(stil.text).lineLimit(1)
-                            Spacer(minLength: 0)
-                            Text(KiFarbe.wann(c.zeit)).font(.caption).monospacedDigit().foregroundColor(stil.leise)
-                        }
-                        .frame(minHeight: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(DruckStil(ruhig: stil.wenigBewegung, skala: 0.98))
-                    .auftritt(i + 1, ruhig: stil.wenigBewegung)
+                    ListenZeile(titel: c.titel, marken: c.marken, stil: stil) { oeffnen(c.id, c.titel) }
+                        .auftritt(i + 1, ruhig: stil.wenigBewegung)
                 }
             }
         }

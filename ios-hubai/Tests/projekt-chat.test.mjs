@@ -18,8 +18,11 @@ test('Im Projekt schreibt und spricht er weiter, während Hubai arbeitet: übera
 });
 
 test('Der Pfeil führt auch aus einem neuen Thread zurück, und zwar an die Stelle, von der er kam', () => {
-  assert.match(teil(nativ, 'private var kopfNeu', '\n    }\n'), /if m\.imProjekt \{ m\.hinein\(m\.ort\.daneben\) \} else \{ m\.wechseln\(m\.ort\.daneben\) \}/);
-  assert.match(nativ, /ThreadKarte\(threads: n\.threads, stil: stil, oeffnen: \{ threadOeffnen\(\$0, in: n\.id\) \}\)/);
+  assert.match(nativ, /let hinein = threadsAuf && !ChatOrt\(id\)\.koordinator\s+leisteSchliessen\(\)\s+if hinein \{ chatHier\(id, titel: titel\) \} else \{ m\.wechseln\(id, titel: titel\) \}/);
+  assert.match(nativ, /ThreadBogen\(threads: n\.threads, stil: stil\) \{ threadsOeffnen\(n\.threads, in: n\.id\) \}/);
+  const auf = teil(nativ, 'private func threadsOeffnen(', '\n    }\n');
+  assert.match(auf, /if l\.count == 1, let t = l\.first \{ chatHier\("projekt:" \+ pid \+ "\/" \+ t\.id, titel: t\.titel, stelle: karte\) \}/, 'ein Thread öffnet sich gleich, mehrere als Liste');
+  assert.match(teil(nativ, 'private func chatHier(', '\n    }\n'), /guard !wechselGesperrt else \{[^]*m\.hinein\(id, titel: titel, stelle: stelle\)/);
   assert.match(nativ, /if n > 0, let stelle = m\.sprungNach \{\s+m\.sprungNach = nil\s+if m\.nachrichten\.contains\(where: \{ \$0\.id == stelle \}\) \{ return zurStelle\(stelle, leser, \.center\) \}/);
 });
 

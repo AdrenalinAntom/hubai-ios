@@ -14,48 +14,28 @@ const mischen = (grund, farbe, deckung) => grund.map((g, i) => g * (1 - deckung)
 const hex = h => h.match(/[\dA-Fa-f]{2}/g).map(s => parseInt(s, 16) / 255);
 
 test('Nur beim Öffnen gleiten höchstens acht Zeilen herein, nicht bei Suche, Scrollen oder Aktualisierung', () => {
-  assert.match(seite, /let erste: \[String\] = aufgetreten \? \[\] : ersteZeilen\(mitLaeufen: laufSichtbar\)/);
-  assert.match(seite, /return Array\(zeilen\.prefix\(8\)\)/);
-  assert.match(seite, /\.auftritt\(nr \?\? 7, aktiv: !erste\.isEmpty, ruhig: stil\.wenigBewegung\)/);
-  assert.match(seite, /await liste\.laden\(\)[^}]*aufgetreten = true/);
+  const gleitend = seite.split('func gleitend<')[1].split('\n    }')[0];
+  assert.match(gleitend, /\.auftritt\(min\(nr, 7\), aktiv: !aufgetreten, ruhig: stil\.wenigBewegung\)/);
+  assert.match(seite, /else \{ await liste\.laden\(\) \}[^}]*aufgetreten = true/);
   assert.match(seite, /\.onChange\(of: suchlauf\) \{ _ in aufgetreten = true \}/);
   assert.doesNotMatch(seite, /aufgetreten = false\s*\}/);
-  // Treffer der Suche bleiben ohne Auftritt
-  assert.match(seite, /if let t = liste\.treffer \{\s+trefferListe\(t\)\s+\} else if neu \{\s+neueListe\(laufSichtbar\)/);
-  assert.match(seite, /ForEach\(t\) \{ c in if neu \{ chatZeileNeu\(c\) \} else \{ chatZeile\(c\) \} \}/);
-  // Jede Zeile, die mitzählt, gleitet auch unter demselben Namen herein
-  const liste = seite.slice(seite.indexOf('private func ersteZeilen'), seite.indexOf('private func gleitend'));
-  for (const name of ['"l-" + $0.id', '"p-" + $0.id', '"c-" + $0.id']) assert.ok(liste.includes(name), name);
-  for (const name of ['"l-" + l.id', '"p-" + p.id', '"c-" + c.id']) assert.ok(seite.includes(', ' + name + ', erste)'), name);
+  assert.equal(seite.match(/gleitend\(/g).length, 3, 'Threads, Projekte, Chats');
 });
 
-test('Arbeit zeigt links die vier Punkte auf fester Breite, Warten bleibt ruhig', () => {
-  const zeichen = seite.split('private func punkt(')[1].split('\n    }')[0];
-  assert.match(zeichen, /if arbeitet \{ Arbeitspunkte\(farbe: stil\.akzent, wenigBewegung: stil\.wenigBewegung\) \}/);
-  assert.match(seite, /links\(\)\.frame\(width: Self\.spalte, height: Self\.spalte\)/);
-  assert.ok(Number(seite.match(/static let spalte: CGFloat = (\d+)/)[1]) >= 26);
-  assert.match(seite, /punkt\(arbeitet: laeuft, farbe: KiFarbe\.farbe\(c\.ki\)\)/);
-  assert.match(seite, /punkt\(arbeitet: !l\.stand\.wartend, farbe: \.orange\)/);
-  assert.match(seite, /ProjektIcon\(info: info, groesse: Self\.spalte\)/);
+test('Was läuft, trägt eine kleine pulsierende Kugel am Eintrag, keinen eigenen Bereich', () => {
+  const bausteine = readFileSync(new URL('../Hubai/Bausteine.swift', import.meta.url), 'utf8');
+  assert.match(bausteine, /if marken\.laeuft \{ PulsKugel\(wenigBewegung: stil\.wenigBewegung\)\.transition\(\.opacity\) \}/);
+  assert.match(seite, /marken\.laeuft = laeuft && marken\.frage == 0/, 'wartet sie auf ihn, steht dort die gelbe Zahl statt der Kugel');
+  assert.match(seite, /if !neu \{ await liste\.laeufeBeobachten/, 'die Läufe holt nur noch die alte Ansicht einzeln');
 });
 
 test('Die bisherige Liste behält Farben, Großbuchstaben, Punkte und Knopfstil', () => {
   assert.match(oben, /if neu \{ buttonStyle\(DruckStil\([^\n]*\n\s*else if zeile \{ buttonStyle\(\.plain\) \}\n\s*else \{ self \}/);
-  assert.match(seite, /Text\(neu \? t : t\.uppercased\(with: Locale\(identifier: "de_DE"\)\)\)/);
+  assert.match(seite, /Text\(t\.uppercased\(with: Locale\(identifier: "de_DE"\)\)\)/);
   assert.match(seite, /if laeuft \{ Circle\(\)\.fill\(Color\.green\)/);
   assert.match(seite, /Circle\(\)\.fill\(l\.stand\.wartend \? Color\.orange : Color\.green\)/);
   assert.match(seite, /private func aktion\([^\n]*\n[^\n]*\n[^\n]*\n\s*Image\(systemName: s\)[^\n]*foregroundColor\(farbe\)/);
   assert.match(seite, /if !neu \{ fusszeile \}/);
-});
-
-test('Kleine Schrift bleibt auf der zarten Fläche der aktuellen Zeile lesbar', () => {
-  const [, hell, dunkel] = seite.match(/stil\.akzent\.opacity\(stil\.hell \? ([\d.]+) : ([\d.]+)\)/).map(Number);
-  const deckung = Number(seite.match(/hier \? stil\.text\.opacity\(([\d.]+)\)/)[1]);
-  for (const [grund, akzent, text, zart] of [['F4F6FB', '2261DE', '162038', hell], ['F2F2F7', '2261DE', '000000', hell],
-    ['0E1420', '86B6FF', 'F4F7FF', dunkel], ['05080E', '86B6FF', 'F4F7FF', dunkel]]) {
-    const flaeche = mischen(hex(grund), hex(akzent), zart);
-    assert.ok(kontrast(mischen(flaeche, hex(text), deckung), flaeche) >= 4.5, grund);
-  }
 });
 
 test('Wellen: ein Taktgeber, keiner bei Stille, Denken, stumm, reduzierter Bewegung oder im Hintergrund', () => {
@@ -82,16 +62,13 @@ test('Ringe erscheinen am Rand der Kugel und verschwinden außen ohne Sprung', (
   for (const kugel of [96, 190]) assert.ok(kugel * weite <= 320);
 });
 
-test('Farbschein in den Kugelfarben ruht ohne Zustandswechsel und lässt die Schrift lesbar', () => {
-  const schein = teil('Sprachschein');
-  assert.match(schein, /\.animation\(still \? nil : Animation\.easeInOut\(duration: 6\), value: zustand\)/);
-  assert.doesNotMatch(schein, /repeatForever|TimelineView|\.blur\(/);
+test('Live-Gespräch: ruhiger dunkler Grund wie überall, Schrift darauf lesbar', () => {
+  assert.doesNotMatch(sprache, /Sprachschein/);
+  assert.match(sprache, /if m\.neuesAussehen \{\s+Grund\.bg\.farbe\(hell: false\)\.ignoresSafeArea\(\)/);
   const farben = [...sprache.split('enum SprachFarbe')[1].split('\n}')[0].matchAll(/Color\(red: ([\d.]+) \/ 255, green: ([\d.]+) \/ 255, blue: ([\d.]+)( \/ 255)?\)/g)]
     .map(f => [f[1] / 255, f[2] / 255, f[4] ? f[3] / 255 : +f[3]]);
   assert.deepEqual(farben, ['32B4FF', '535DF9', '8448FF'].map(hex));
-  const kraft = Number(schein.match(/kraft: Double = ([\d.]+)/)[1]);
-  // Ungünstigster Fall: hellste Stelle des Grunds, alle drei Farben übereinander
-  const grund = farben.reduce((g, f) => mischen(g, f, kraft), [0.14, 0.20, 0.35]);
+  const grund = hex('#191919');
   for (const deckung of [0.86, 0.7]) assert.ok(kontrast(mischen(grund, [1, 1, 1], deckung), grund) >= 4.5, String(deckung));
 });
 

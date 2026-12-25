@@ -12,10 +12,19 @@ struct ChatEintrag: Identifiable, Equatable {
     let titel: String
     let zeit: Date
     let projekt: String?
-    let projektInfo: ProjektInfo?
     let angeheftet: Bool
     let treffer: String?
     var ki: String? = nil
+    var marken = Marken()
+    var zeichen: Zeichen? = nil
+}
+
+/// Ein Thread in der Liste seines Projekts
+struct ThreadEintrag: Identifiable, Equatable {
+    let id: String
+    let titel: String
+    let marken: Marken
+    let zeichen: Zeichen?
 }
 
 /// Checklisten gehören zum Thread, nicht zum gesamten Projekt oder zum Werkzeugprotokoll.
@@ -61,10 +70,6 @@ struct LaufKurz: Identifiable, Equatable {
     let schritt: String
     let stand: LaufStand
     let chat: String?
-    let pid: String?
-    let tid: String?
-    let projektName: String?
-    let projektInfo: ProjektInfo?
 
     /// Was darunter steht: was zu tun ist, wie weit es ist, sonst woran gearbeitet wird
     var kurz: String {
@@ -110,8 +115,28 @@ final class ChatListe: ObservableObject {
     @Published var laeuft: Set<String> = []
     @Published var projekte: [ProjektInfo] = []
 
-    // Nur die Übersicht verdichten. Laufende Threads behalten ihr echtes Ziel.
+    /// Die Zahlen an den beiden Umschaltern und je Projekt, gezählt von hubai
+    @Published private(set) var chatsMarken = Marken()
+    @Published private(set) var projekteMarken = Marken()
+    @Published private(set) var projektMarken: [String: Marken] = [:]
+    @Published private(set) var projektZeichen: [String: Zeichen] = [:]
+    /// Threads des Projekts, dessen Liste offen ist. nil, solange noch nichts da ist.
+    @Published private(set) var threads: [ThreadEintrag]?
+    private var threadsStand = 0.0   // von wann dieser Stand ist, nach hubais Uhr
+    @Published private(set) var koordinator = Marken()
+    @Published private(set) var projektName = ""
+
     var hauptprojekte: [ProjektInfo] { ProjektGruppe.aus(projekte).map(\.haupt) }
+
+    /// Hauptprojekte, darunter nur die Bereiche, in denen gerade etwas los ist. So führt jede Zahl auch irgendwohin.
+    var projektListe: [ProjektInfo] {
+        ProjektGruppe.aus(projekte).flatMap { g in
+            [g.haupt] + g.bereiche.filter { b in projektMarken[b.id].map { $0.eine != nil || $0.laeuft } ?? false }
+        }
+    }
+
+    /// Angeheftetes zuerst, danach was zuletzt benutzt wurde
+    var geordnet: [ChatEintrag] { chats.filter(\.angeheftet) + chats.filter { !$0.angeheftet } }
 
     func projekt(_ id: String?) -> ProjektInfo? {
         projekte.first { $0.id == id }
@@ -139,7 +164,7 @@ final class ChatListe: ObservableObject {
     /// Projekte, deren Name zur Suche passt
     var passendeProjekte: [ProjektInfo] {
         let s = begriff
-        return s.count < 2 ? [] : hauptprojekte.filter { $0.name.localizedCaseInsensitiveContains(s) }
+        return s.count < 2 ? [] : projekte.filter { $0.name.localizedCaseInsensitiveContains(s) }
     }
 
     @Published private(set) var laeufe: [LaufKurz] = []
@@ -147,15 +172,20 @@ final class ChatListe: ObservableObject {
 
     /// hubai schickt die Reihenfolge des Anlegens. Oben steht, was zuletzt benutzt wurde, auch in der Suche.
     static func eintraege(_ j: [String: Any]) -> [ChatEintrag] {
+        let wege = Zeichen.wege(j["zeichen_pfade"])
         let alle = (j["gespraeche"] as? [[String: Any]] ?? []).compactMap { g -> ChatEintrag? in
             guard let id = g["id"] as? String else { return nil }
-            return ChatEintrag(id: id, titel: g["titel"] as? String ?? "Chat", zeit: Date(timeIntervalSince1970: (g["zeit"] as? Double ?? 0) / 1000), projekt: g["projekt"] as? String, projektInfo: ProjektInfo(g["projektInfo"]), angeheftet: g["angeheftet"] != nil && !(g["angeheftet"] is NSNull), treffer: g["treffer"] as? String, ki: g["ki"] as? String)
+            return ChatEintrag(id: id, titel: g["titel"] as? String ?? "Chat", zeit: Date(timeIntervalSince1970: (g["zeit"] as? Double ?? 0) / 1000), projekt: g["projekt"] as? String, angeheftet: g["angeheftet"] != nil && !(g["angeheftet"] is NSNull), treffer: g["treffer"] as? String, ki: g["ki"] as? String, marken: Marken(g["marken"]), zeichen: Zeichen(g["zeichen"], wege: wege))
         }
         return alle.sorted { $0.zeit > $1.zeit }
     }
 
     /// Noch keine Liste da und der Abruf ging schief: Dann steht das da, statt einer leeren Seite.
     @Published private(set) var ladeFehler = false
+    @Published private(set) var projekteFehler = false
+    @Published private(set) var geladen = false      // mindestens ein Versuch ist durch
+    var chatsDa: Bool { geladen && !ladeFehler }
+    var projekteDa: Bool { geladen && !projekteFehler }
 
     func laden(nachAenderung: Bool = false) async {
         if nachAenderung && begriff.count >= 2 { sucheAktualisieren() }
@@ -165,7 +195,54 @@ final class ChatListe: ObservableObject {
             if ladeFehler { ladeFehler = false }
         } else if !Task.isCancelled, chats.isEmpty, !ladeFehler { ladeFehler = true }
         if let j = try? await HubaiAPI.post("projekte", [:]) {
-            projekte = (j["projekte"] as? [[String: Any]] ?? []).compactMap { ProjektInfo($0) }
+            let roh = j["projekte"] as? [[String: Any]] ?? []
+            projekte = roh.compactMap { ProjektInfo($0) }
+            let wege = Zeichen.wege(j["zeichen_pfade"])
+            var m: [String: Marken] = [:], z: [String: Zeichen] = [:]
+            for p in roh { if let id = p["id"] as? String { m[id] = Marken(p["marken"]); z[id] = Zeichen(p["zeichen"], wege: wege) } }
+            projektMarken = m; projektZeichen = z
+            let summe = j["marken_summe"] as? [String: Any]
+            chatsMarken = Marken(summe?["chats"]); projekteMarken = Marken(summe?["projekte"])
+            if projekteFehler { projekteFehler = false }
+        } else if !Task.isCancelled, projekte.isEmpty, !projekteFehler { projekteFehler = true }
+        if !geladen { geladen = true }
+    }
+
+    func threadsLaden(_ pid: String) async {
+        let j = try? await HubaiAPI.post("projekt", ["pid": pid, "nurAufgaben": true])
+        if !geladen { geladen = true }
+        guard let j, !Task.isCancelled else {
+            if !Task.isCancelled, threads == nil, !ladeFehler { ladeFehler = true }
+            return
+        }
+        if ladeFehler { ladeFehler = false }
+        projektName = j["name"] as? String ?? projektName
+        koordinator = Marken((j["koord"] as? [String: Any])?["marken"])
+        let wege = Zeichen.wege(j["zeichen_pfade"])
+        threadsStand = j["standZeit"] as? Double ?? 0
+        threads = (j["threads"] as? [[String: Any]] ?? []).compactMap { t in
+            (t["id"] as? String).map { ThreadEintrag(id: $0, titel: t["titel"] as? String ?? "Thread", marken: Marken(t["marken"]), zeichen: Zeichen(t["zeichen"], wege: wege)) }
+        }
+    }
+
+    /// Beim Schließen der Threadliste: Was dort blau oder rot war, hat er gesehen. Kommt es nicht an, bleibt die Zahl bis zum nächsten Mal.
+    func threadsGesehen(_ pid: String) {
+        guard threads != nil, threadsStand > 0 else { return }
+        let bis = threadsStand // Was erst danach fertig wurde, stand hier noch nicht.
+        Task { _ = try? await HubaiAPI.post("projekt", ["pid": pid, "nurAufgaben": true, "threadsGesehen": bis]) }
+    }
+
+    /// Hält Zahlen und Kugeln frisch, solange die Liste offen ist. Läuft irgendwo etwas, öfter. Zurück in der App lädt sie sofort.
+    func auffrischen(_ pid: String?) async {
+        var gewartet: UInt64 = geladen ? 20 : 0
+        while !Task.isCancelled {
+            let laeuft = pid == nil ? chatsMarken.laeuft || projekteMarken.laeuft : threads?.contains { $0.marken.laeuft } == true
+            if gewartet >= (ladeFehler || projekteFehler ? 6 : laeuft ? 8 : 20) {
+                gewartet = 0
+                if let pid { await threadsLaden(pid) } else { await laden() }
+            }
+            do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
+            gewartet += 2
         }
     }
 
@@ -187,9 +264,7 @@ final class ChatListe: ObservableObject {
                 let schritte = x["schritte"] as? [[String: Any]] ?? []
                 let ziel = x["ziel"] as? [String: Any] ?? [:]
                 let chat: String? = (ziel["b"] as? String) == "hubai" ? (ziel["id"] as? String) : nil
-                l.append(LaufKurz(id: id, titel: x["titel"] as? String ?? "Hubai arbeitet", ki: x["ki"] as? String ?? "", schritt: (schritte.last(where: { $0["offen"] as? Bool == true }) ?? schritte.last)?["text"] as? String ?? "", stand: LaufStand(x, ziel: ziel), chat: chat,
-                    pid: (ziel["pid"] ?? x["pid"]) as? String, tid: (ziel["tid"] ?? x["tid"]) as? String,
-                    projektName: x["unter"] as? String, projektInfo: ProjektInfo(x["projektInfo"])))
+                l.append(LaufKurz(id: id, titel: x["titel"] as? String ?? "Hubai arbeitet", ki: x["ki"] as? String ?? "", schritt: (schritte.last(where: { $0["offen"] as? Bool == true }) ?? schritte.last)?["text"] as? String ?? "", stand: LaufStand(x, ziel: ziel), chat: chat))
             }
             if laeufe != l { laeufe = l }
             let fehler = daten == nil
@@ -242,6 +317,8 @@ struct ChatSeitenleiste: View {
     let neu: Bool
     let aktuell: String
     let laeuftHier: Bool
+    /// Statt Chats und Projekten die Threads dieses Projekts
+    var threads: String? = nil
     let aendern: @MainActor (ChatAktion, String) async -> Bool
     let waehlen: (String, String) -> Void
     let sprachmodus: () -> Void
@@ -256,8 +333,12 @@ struct ChatSeitenleiste: View {
     @Environment(\.dynamicTypeSize) fileprivate var schriftgrad
     // Nur beim Öffnen gleiten die ersten Zeilen herein
     @State private var aufgetreten = false
-    // Links in jeder Zeile gleich viel Platz, damit beim Wechsel nichts verrutscht
-    private static let spalte: CGFloat = 28
+    @State private var projekteAuf: Bool?       // nil: noch nicht umgeschaltet, dann passend zum offenen Chat
+    @State private var chatAnzahl = 50
+    @State private var projektAnzahl = 50
+    @State private var neuesProjekt = false
+    @State private var projektFehler: String?
+    private var zeigtProjekte: Bool { projekteAuf ?? (ChatOrt(aktuell).pid != nil) }
 
     private var gruppen: [(String, [ChatEintrag])] {
         let k = Calendar.current
@@ -277,18 +358,9 @@ struct ChatSeitenleiste: View {
         return g
     }
 
-    /// Die ersten acht Zeilen von oben, in der Reihenfolge der Anzeige
-    private func ersteZeilen(mitLaeufen: Bool) -> [String] {
-        var zeilen: [String] = mitLaeufen ? liste.laeufe.map { "l-" + $0.id } : []
-        zeilen += liste.hauptprojekte.map { "p-" + $0.id }
-        for g in gruppen { zeilen += g.1.map { "c-" + $0.id } }
-        return Array(zeilen.prefix(8))
-    }
-
-    /// Beim Öffnen gestaffelt herein, ab der achten Zeile gemeinsam. Danach (`erste` leer) steht alles sofort.
-    private func gleitend<Zeile: View>(_ zeile: Zeile, _ name: String?, _ erste: [String]) -> some View {
-        let nr = name.flatMap { n in erste.firstIndex(of: n) }
-        return zeile.auftritt(nr ?? 7, aktiv: !erste.isEmpty, ruhig: stil.wenigBewegung)
+    /// Beim Öffnen gestaffelt herein, ab der achten Zeile gemeinsam. Danach steht alles sofort.
+    private func gleitend<Zeile: View>(_ zeile: Zeile, _ nr: Int) -> some View {
+        zeile.auftritt(min(nr, 7), aktiv: !aufgetreten, ruhig: stil.wenigBewegung)
     }
 
     var body: some View {
@@ -296,26 +368,14 @@ struct ChatSeitenleiste: View {
         let suchlauf = liste.suchlauf
         let laufSichtbar = phase == .active && liste.treffer == nil
         VStack(alignment: .leading, spacing: 0) {
-            if neu {
-                HStack(spacing: 0) {
-                    Text("Chats").font(.title2.weight(.bold)).foregroundColor(stil.text).accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 0)
-                    Button { waehlen("neu", "") } label: {
-                        Image(systemName: "square.and.pencil").font(.system(size: 18, weight: .medium)).foregroundColor(stil.akzent)
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(DruckStil(ruhig: stil.wenigBewegung))
-                    .accessibilityLabel("Neuer Chat")
-                }
-                .padding(.leading, 18).padding(.trailing, 6).padding(.top, 8)
-            }
-            suchfeld
+            if neu { kopf }
+            if !neu || (threads == nil && (!zeigtProjekte || liste.hauptprojekte.count >= 8)) { suchfeld }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if let t = liste.treffer {
+                    if neu {
+                        neueListe
+                    } else if let t = liste.treffer {
                         trefferListe(t)
-                    } else if neu {
-                        neueListe(laufSichtbar)
                     } else {
                         alteListe(laufSichtbar)
                     }
@@ -327,20 +387,17 @@ struct ChatSeitenleiste: View {
         .frame(width: breite)
         .frame(maxHeight: .infinity)
         .background(stil.bg.ignoresSafeArea())
-        .overlay(Rectangle().fill(stil.rand).frame(width: 0.5).ignoresSafeArea(), alignment: .trailing)
+        .overlay(Rectangle().fill(stil.rand).frame(width: 0.5).ignoresSafeArea(), alignment: threads == nil ? .trailing : .leading)
         .task {
-            await liste.laden()
+            if let threads { await liste.threadsLaden(threads) } else { await liste.laden() }
             // Stehen die ersten Zeilen, gleitet beim Scrollen und Aktualisieren nichts mehr herein.
             try? await Task.sleep(nanoseconds: 700_000_000)
             aufgetreten = true
-            // Im Funkloch weiter versuchen, solange die Liste offen ist.
-            while neu, liste.ladeFehler, !Task.isCancelled {
-                do { try await Task.sleep(nanoseconds: 6_000_000_000) } catch { return }
-                await liste.laden()
-            }
         }
+        .task(id: phase == .active) { if neu, phase == .active { await liste.auffrischen(threads) } }
+        .onDisappear { if let threads { liste.threadsGesehen(threads) } }
         .onChange(of: suchlauf) { _ in aufgetreten = true }
-        .task(id: laufSichtbar) { await liste.laeufeBeobachten(sichtbar: laufSichtbar) }
+        .task(id: laufSichtbar) { if !neu { await liste.laeufeBeobachten(sichtbar: laufSichtbar) } }
         .task(id: suchlauf) { await liste.trefferLaden(suchlauf) }
         .alert("Umbenennen", isPresented: Binding(get: { umbenennen != nil }, set: { if !$0 { umbenennen = nil } }), presenting: umbenennen) { c in
             TextField("Name", text: $neuerName)
@@ -352,12 +409,32 @@ struct ChatSeitenleiste: View {
             }
             Button("Abbrechen", role: .cancel) {}
         }
+        .alert("Neues Projekt", isPresented: $neuesProjekt) {
+            TextField("Name", text: $neuerName)
+            Button("Anlegen") { projektAnlegen(neuerName.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            Button("Abbrechen", role: .cancel) {}
+        }
+        .alert(projektFehler ?? "", isPresented: Binding(get: { projektFehler != nil }, set: { if !$0 { projektFehler = nil } })) { Button("OK") {} }
         .confirmationDialog("Chat löschen?", isPresented: Binding(get: { loeschen != nil }, set: { if !$0 { loeschen = nil } }), titleVisibility: .visible, presenting: loeschen) { c in
             Button("Löschen", role: .destructive) {
                 Task {
                     guard !liste.laeuft.contains(c.id) else { return }
                     if await aendern(.loeschen, c.id), c.id != aktuell { await liste.laden(nachAenderung: true) }
                 }
+            }
+        }
+    }
+
+    private func projektAnlegen(_ name: String) {
+        guard !name.isEmpty else { return }
+        Task {
+            do {
+                let j = try await HubaiAPI.post("projekt-neu", ["name": name])
+                if let pid = j["pid"] as? String { waehlen("projekt:" + pid, name) }
+            } catch {
+                // Kam nur die Antwort nicht an, steht das Projekt schon in der Liste.
+                await liste.laden()
+                projektFehler = liste.projekte.contains { $0.name == name } ? "Das Projekt „\(name)“ steht in der Liste." : error.localizedDescription
             }
         }
     }
@@ -371,7 +448,7 @@ struct ChatSeitenleiste: View {
                 Text(leer ? "Suche gerade nicht verfügbar." : "Nur geladene Titel durchsucht.")
                     .foregroundColor(stil.leise).fixedSize(horizontal: false, vertical: true)
                 Button { liste.sucheAktualisieren() } label: {
-                    Text("Erneut versuchen").frame(minHeight: 44).contentShape(Rectangle())
+                    Text(neu ? "Nochmal" : "Erneut versuchen").frame(minHeight: 44).contentShape(Rectangle())
                 }
             }
             .font(.subheadline).padding(.horizontal, 18)
@@ -403,113 +480,121 @@ struct ChatSeitenleiste: View {
 
     @ViewBuilder private func trefferListe(_ t: [ChatEintrag]) -> some View {
         abschnitt("Treffer")
-        if neu { ForEach(liste.passendeProjekte) { p in projektZeile(p) } }
-        suchhinweis(leer: t.isEmpty && !(neu && !liste.passendeProjekte.isEmpty))
-        ForEach(t) { c in if neu { chatZeileNeu(c) } else { chatZeile(c) } }
+        suchhinweis(leer: t.isEmpty)
+        ForEach(t) { c in chatZeile(c) }
     }
 
     private func abschnitt(_ t: String) -> some View {
-        Text(neu ? t : t.uppercased(with: Locale(identifier: "de_DE")))
-            .font(neu ? Font.footnote.weight(.medium) : Font.caption.weight(.semibold))
-            .foregroundColor(neu ? stil.leise : stil.leise.opacity(0.8))
+        Text(t.uppercased(with: Locale(identifier: "de_DE")))
+            .font(.caption.weight(.semibold))
+            .foregroundColor(stil.leise.opacity(0.8))
             .padding(.horizontal, 18).padding(.top, 16).padding(.bottom, 4)
             .accessibilityAddTraits(.isHeader)
     }
 }
 
-// MARK: Neues Aussehen (Antonius 25.12.): was läuft, Projekte, Chats. Alles öffnet dieselbe Ansicht, jede Zeile sagt nur das Nötigste.
+// MARK: Neues Aussehen (Antonius 25.12.): bei Chats nur Chats, bei Projekten nur Projekte. Eine Zeile ist ein Titel, rechts höchstens Kugel und Zahl.
 extension ChatSeitenleiste {
-    @ViewBuilder private func neueListe(_ laufSichtbar: Bool) -> some View {
-        let erste: [String] = aufgetreten ? [] : ersteZeilen(mitLaeufen: laufSichtbar)
-        if liste.ladeFehler {
-            Text("Die Chats laden gerade nicht. Sobald es wieder geht, stehen sie hier.").font(.subheadline).foregroundColor(stil.leise)
+    private var kopf: some View {
+        HStack(spacing: 10) {
+            if threads != nil {
+                Text(verbatim: liste.projektName.isEmpty ? "Threads" : liste.projektName).font(.title3.weight(.bold)).foregroundColor(stil.text)
+                    .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 6).accessibilityAddTraits(.isHeader)
+            } else {
+                ListenUmschalter(projekte: Binding(get: { zeigtProjekte }, set: { projekteAuf = $0; aufgetreten = true; suchFokus = false; liste.suchen("") }),
+                                 chatsMarken: liste.chatsMarken, projekteMarken: liste.projekteMarken, stil: stil)
+            }
+            GlasKnopf(symbol: "plus", name: threads != nil ? "Neuer Thread" : zeigtProjekte ? "Neues Projekt" : "Neuer Chat", stil: stil) {
+                if let threads { waehlen("projekt:" + threads + "/neu", "") }
+                else if zeigtProjekte { neuerName = ""; neuesProjekt = true }
+                else { waehlen("neu", "") }
+            }
+        }
+        .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 8)
+    }
+
+    @ViewBuilder private var neueListe: some View {
+        if zeigtProjekte && threads == nil ? liste.projekteFehler : liste.ladeFehler {
+            Text("Gerade keine Verbindung. Die Liste lädt von selbst weiter.").font(.subheadline).foregroundColor(stil.leise)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 18).padding(.vertical, 8)
+                .padding(.horizontal, 22).padding(.vertical, 8)
         }
-        if laufSichtbar && !liste.laeufe.isEmpty {
-            gleitend(abschnitt("Läuft gerade"), erste.first, erste)
-            ForEach(liste.laeufe) { l in gleitend(laufZeileNeu(l), "l-" + l.id, erste) }
+        Group {
+            if let threads { threadZeilen(threads) }
+            else if zeigtProjekte { projektZeilen }
+            else { chatZeilen }
         }
-        if !liste.projekte.isEmpty {
-            gleitend(abschnitt("Projekte"), liste.hauptprojekte.first.map { "p-" + $0.id }, erste)
-            ForEach(liste.hauptprojekte) { p in gleitend(projektZeile(p), "p-" + p.id, erste) }
-        }
-        ForEach(gruppen, id: \.0) { g in
-            gleitend(abschnitt(g.0), g.1.first.map { "c-" + $0.id }, erste)
-            ForEach(g.1) { c in gleitend(chatZeileNeu(c), "c-" + c.id, erste) }
-        }
+        .padding(.horizontal, 8)
     }
 
-    /// Eine Zeile, der offene Chat liegt auf getönter Fläche.
-    private func zeile<Links: View, Mitte: View>(hier: Bool, _ tippen: @escaping () -> Void, @ViewBuilder links: () -> Links, @ViewBuilder mitte: () -> Mitte) -> some View {
-        Button(action: tippen) {
-            HStack(spacing: 10) {
-                links().frame(width: Self.spalte, height: Self.spalte)
-                mitte()
+    @ViewBuilder private func threadZeilen(_ pid: String) -> some View {
+        let hier = ChatOrt(aktuell), alle = liste.threads ?? [], symbole = alle.contains { $0.zeichen != nil }
+        if hier.tid != nil {
+            ListenZeile(titel: "Koordinator", marken: liste.koordinator, stil: stil, mitZeichen: symbole) { waehlen("projekt:" + pid, liste.projektName) }
+            if !alle.isEmpty { gruppenLinie }
+        }
+        ForEach(Array(alle.enumerated()), id: \.element.id) { i, t in
+            gleitend(ListenZeile(titel: t.titel, marken: t.marken, stil: stil, hier: hier.tid == t.id, zeichen: t.zeichen, mitZeichen: symbole, trenner: i + 1 < alle.count) { waehlen("projekt:" + pid + "/" + t.id, t.titel) }, i)
+        }
+        if liste.threads?.isEmpty == true { leer("Noch keine Threads") }
+    }
+
+    @ViewBuilder private var projektZeilen: some View {
+        let sucht = liste.treffer != nil, alle = sucht ? liste.passendeProjekte : liste.projektListe
+        let sichtbar = Array(alle.prefix(projektAnzahl)), symbole = !liste.projektZeichen.isEmpty
+        ForEach(Array(sichtbar.enumerated()), id: \.element.id) { i, p in
+            gleitend(projektZeile(p, symbole, trenner: i + 1 < sichtbar.count).padding(.leading, sucht || (p.bereichVon ?? "").isEmpty ? 0 : 20), i)
+        }
+        mehr(alle.count > projektAnzahl) { projektAnzahl += 50 }
+        if alle.isEmpty, liste.projekteDa { leer(sucht ? "Nichts gefunden" : "Noch keine Projekte") }
+    }
+
+    @ViewBuilder private var chatZeilen: some View {
+        let treffer = liste.treffer, alle = treffer ?? liste.geordnet
+        let sichtbar = Array(alle.prefix(chatAnzahl)), symbole = alle.contains { $0.zeichen != nil }
+        // Angeheftetes steht oben für sich, darunter eine deutliche Linie.
+        let grenze = treffer == nil ? sichtbar.lastIndex(where: \.angeheftet) : nil
+        if let treffer { suchhinweis(leer: treffer.isEmpty) }
+        ForEach(Array(sichtbar.enumerated()), id: \.element.id) { i, c in
+            gleitend(chatZeileNeu(c, symbole, trenner: i + 1 < sichtbar.count && i != grenze), i)
+            if i == grenze, i + 1 < sichtbar.count { gruppenLinie }
+        }
+        mehr(alle.count > chatAnzahl) { chatAnzahl += 50 }
+        if treffer == nil, alle.isEmpty, liste.chatsDa { leer("Noch keine Chats") }
+    }
+
+    private var gruppenLinie: some View {
+        Rectangle().fill(stil.rand).frame(height: 1).padding(.horizontal, 14).padding(.vertical, 8).accessibilityHidden(true)
+    }
+
+    private func projektZeile(_ p: ProjektInfo, _ symbole: Bool, trenner: Bool) -> some View {
+        ListenZeile(titel: p.name, marken: liste.projektMarken[p.id] ?? Marken(), stil: stil, hier: ChatOrt(aktuell).pid == p.id,
+                    zeichen: liste.projektZeichen[p.id], mitZeichen: symbole, trenner: trenner) { waehlen("projekt:" + p.id, p.name) }
+    }
+
+    private func chatZeileNeu(_ c: ChatEintrag, _ symbole: Bool, trenner: Bool) -> some View {
+        let laeuft = liste.laeuft.contains(c.id) || (c.id == aktuell && laeuftHier)
+        // Was er gerade ansieht, ist gesehen.
+        var marken = c.id == aktuell ? Marken(frage: c.marken.frage) : c.marken
+        marken.laeuft = laeuft && marken.frage == 0
+        return ListenZeile(titel: c.titel, marken: marken, stil: stil, hier: c.id == aktuell, fund: c.treffer, zeichen: c.zeichen, mitZeichen: symbole, trenner: trenner) { waehlen(c.id, c.titel) }
+            .contextMenu {
+                // Der ganze Titel, falls er in der Zeile abgeschnitten ist
+                Section { chatMenue(c, laeuft: laeuft, loesen: "Lösen") } header: { Text(verbatim: c.titel) }
             }
-            .padding(.horizontal, 10).padding(.vertical, 6)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(hier ? stil.akzent.opacity(stil.hell ? 0.1 : 0.16) : Color.clear))
-            .padding(.horizontal, 8)
-            .contentShape(Rectangle())
-        }
-        .nachgeben(true, ruhig: stil.wenigBewegung, zeile: true)
-        .accessibilityAddTraits(hier ? .isSelected : [])
-    }
-    private func titel(_ t: String) -> some View {
-        Text(verbatim: t).font(.body).foregroundColor(stil.text).lineLimit(schriftgrad.isAccessibilitySize ? 2 : 1).truncationMode(.tail)
-    }
-    /// Auf der getönten Fläche braucht die kleine Schrift mehr Kontrast.
-    private func klein(_ t: String, hier: Bool = false) -> some View {
-        Text(verbatim: t).font(.caption).monospacedDigit().foregroundColor(hier ? stil.text.opacity(0.75) : stil.leise).lineLimit(schriftgrad.isAccessibilitySize ? 3 : 1)
     }
 
-    private func projektZeile(_ info: ProjektInfo) -> some View {
-        zeile(hier: ChatOrt(aktuell).pid == info.id) { waehlen("projekt:" + info.id, info.name) } links: {
-            ProjektIcon(info: info, groesse: Self.spalte)
-        } mitte: { titel(info.name) }
-    }
-
-    /// Springende Punkte bei Arbeit, orange, wenn es auf ihn wartet
-    private func laufZeileNeu(_ l: LaufKurz) -> some View {
-        let ort = l.chat ?? l.pid.flatMap { p in p.isEmpty ? nil : "projekt:" + p + (l.tid.map { "/" + $0 } ?? "") }
-        let unten = [l.chat == nil ? l.projektInfo?.name ?? liste.projekt(l.pid)?.name ?? l.projektName : nil, l.kurz].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-        return zeile(hier: ort == aktuell) {
-            if let ort { waehlen(ort, l.titel) } else { gehe(["b": "live", "hb": 1]) }
-        } links: {
-            punkt(arbeitet: !l.stand.wartend, farbe: .orange)
-        } mitte: {
-            VStack(alignment: .leading, spacing: 1) {
-                titel(l.titel)
-                if !unten.isEmpty { klein(unten, hier: ort == aktuell) }
+    @ViewBuilder private func mehr(_ da: Bool, _ tun: @escaping () -> Void) -> some View {
+        if da {
+            Button(action: tun) {
+                Text("Mehr anzeigen").font(.subheadline.weight(.medium)).foregroundColor(stil.leise)
+                    .frame(maxWidth: .infinity, minHeight: 48).contentShape(Rectangle())
             }
+            .buttonStyle(DruckStil(ruhig: stil.wenigBewegung))
         }
     }
-
-    private func chatZeileNeu(_ c: ChatEintrag) -> some View {
-        let laeuft = liste.laeuft.contains(c.id) || (c.id == aktuell && laeuftHier), hier = c.id == aktuell
-        return zeile(hier: hier) { waehlen(c.id, c.titel) } links: {
-            punkt(arbeitet: laeuft, farbe: KiFarbe.farbe(c.ki))
-        } mitte: {
-            VStack(alignment: .leading, spacing: 1) {
-                titel(c.titel)
-                if let t = c.treffer, !t.isEmpty { klein(t, hier: hier) }
-            }
-            Spacer(minLength: 0)
-            klein(KiFarbe.wann(c.zeit), hier: hier).fixedSize()
-        }
-        .accessibilityValue(laeuft ? "Hubai arbeitet" : "")
-        .contextMenu {
-            // Der ganze Titel, falls er in der Zeile abgeschnitten ist
-            Section { chatMenue(c, laeuft: laeuft, loesen: "Lösen") } header: { Text(verbatim: c.titel) }
-        }
-    }
-
-    private func punkt(arbeitet: Bool, farbe: Color) -> some View {
-        ZStack {
-            if arbeitet { Arbeitspunkte(farbe: stil.akzent, wenigBewegung: stil.wenigBewegung) }
-            else { Circle().fill(farbe).frame(width: 8, height: 8) }
-        }
+    private func leer(_ t: String) -> some View {
+        Text(t).font(.subheadline).foregroundColor(stil.leise).padding(.horizontal, 14).padding(.vertical, 10)
     }
 
     @ViewBuilder fileprivate func chatMenue(_ c: ChatEintrag, laeuft: Bool, loesen: String) -> some View {
@@ -1093,44 +1178,6 @@ private struct Wellenringe: View {
     }
 }
 
-/// Kaum merklicher Farbschein. Er wandert sehr langsam und nur, wenn der Zustand wechselt: In Ruhe steht alles.
-private struct Sprachschein: View {
-    let zustand: KugelZustand
-    let still: Bool
-    private static let kraft: Double = 0.1
-
-    private var lage: (blau: CGSize, indigo: CGSize, violett: CGSize) {
-        switch zustand {
-        case .spricht: return (CGSize(width: 110, height: -200), CGSize(width: -120, height: -30), CGSize(width: -70, height: 230))
-        case .denkt: return (CGSize(width: 0, height: -260), CGSize(width: 100, height: 40), CGSize(width: -110, height: 190))
-        default: return (CGSize(width: -110, height: -170), CGSize(width: 120, height: -60), CGSize(width: 80, height: 250))
-        }
-    }
-
-    var body: some View {
-        let ort = lage
-        Color.clear
-            .overlay {
-                ZStack {
-                    fleck(SprachFarbe.blau).offset(ort.blau)
-                    fleck(SprachFarbe.indigo).offset(ort.indigo)
-                    fleck(SprachFarbe.violett).offset(ort.violett)
-                }
-                .opacity(zustand == .stumm ? 0.5 : 1)
-            }
-            .clipped()
-            .animation(still ? nil : Animation.easeInOut(duration: 6), value: zustand)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
-
-    private func fleck(_ farbe: Color) -> some View {
-        Circle()
-            .fill(RadialGradient(colors: [farbe.opacity(Self.kraft), farbe.opacity(0)], center: .center, startRadius: 0, endRadius: 230))
-            .frame(width: 460, height: 460)
-    }
-}
-
 struct SprachModus: View {
     @ObservedObject var m: ChatModell
     let stil: ChatStil
@@ -1176,13 +1223,13 @@ struct SprachModus: View {
 
     /// Was Hubai gerade am PC oder Home-Server zeigt und tut (Entwurf G3)
     private func schirmKarte(_ schirm: LiveSchirm, hoehe: CGFloat) -> some View {
-        // Der Chat dahinter kann hell sein, das Vollbild ist immer dunkel: Farben, die sich selbst anpassen
+        // Der Chat dahinter kann hell sein, das Vollbild ist immer dunkel.
         var farben = stil
         farben.akzent = .accentColor
-        farben.fl = Color(uiColor: .secondarySystemBackground)
-        farben.rand = Color(uiColor: .separator)
-        farben.text = Color(uiColor: .label)
-        farben.leise = Color(uiColor: .secondaryLabel)
+        farben.fl = Grund.karte.farbe(hell: false)
+        farben.rand = Grund.rand.farbe(hell: false)
+        farben.text = Grund.text.farbe(hell: false)
+        farben.leise = Grund.leise.farbe(hell: false)
         return GespraechsSchirm(schirm: schirm, stil: farben, schritte: schrift.isAccessibilitySize ? 0 : hoehe < 700 ? 1 : 3,
                                 gross: { schirmGross = true }, schliessen: { live.schirmZu() },
                                 sieht: { live.schirmDa(schirm.nr, $0) }, geraet: LiveGeraet.von(schirm.id))
@@ -1207,12 +1254,11 @@ struct SprachModus: View {
         let kugel: CGFloat = schirm != nil ? (eng ? 52 : 72) : eng ? 96 : 190
         let luft: CGFloat = schirm != nil ? 12 : eng ? 22 : m.neuesAussehen ? 30 : 44
         return ZStack {
-            RadialGradient(colors: m.neuesAussehen
-                           ? [Color(red: 0.14, green: 0.20, blue: 0.35), Color(red: 0.055, green: 0.078, blue: 0.125)]
-                           : [Color(red: 0.08, green: 0.1, blue: 0.18), Color(red: 0.02, green: 0.03, blue: 0.05)],
-                           center: UnitPoint(x: 0.5, y: 0.38), startRadius: 10, endRadius: 520).ignoresSafeArea()
             if m.neuesAussehen {
-                Sprachschein(zustand: zustand, still: ruhe || phase != .active).ignoresSafeArea()
+                Grund.bg.farbe(hell: false).ignoresSafeArea()
+            } else {
+                RadialGradient(colors: [Color(red: 0.08, green: 0.1, blue: 0.18), Color(red: 0.02, green: 0.03, blue: 0.05)],
+                               center: UnitPoint(x: 0.5, y: 0.38), startRadius: 10, endRadius: 520).ignoresSafeArea()
             }
             VStack(spacing: 0) {
                 HStack {
@@ -1265,7 +1311,7 @@ struct SprachModus: View {
             if !mitLive && !s.duText.isEmpty { Text("„\(s.duText)“").font(.body).foregroundColor(.white.opacity(0.85)).multilineTextAlignment(.center).lineLimit(4) }
             if !hubaiText.isEmpty { Text(hubaiText).font(.body.weight(.semibold)).foregroundColor(.white).multilineTextAlignment(.center).lineLimit(6) }
             if mitLive && live.meldung != nil {
-                Button("Erneut versuchen") { live.start() }
+                Button("Nochmal") { live.start() }
                     .buttonStyle(.borderedProminent)
                 if live.zugriffFehlt {
                     if let url = URL(string: UIApplication.openSettingsURLString) {

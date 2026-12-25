@@ -45,21 +45,21 @@ struct KiPauseKarte: View {
                 Text("Bis dahin in diesem Chat bei der anderen KI bleiben").font(.subheadline).foregroundColor(stil.text)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .tint(stil.sendefarbe)
+            .tint(akzent)
             .frame(minHeight: 44)
         }
         VStack(spacing: 8) {
             if karte.anmeldung {
-                aussehen(Button(action: anmelden) { beschriftung("Neu anmelden", "person.badge.key") }, haupt: naheliegend == .anmelden)
+                aussehen(Button(action: anmelden) { beschriftung("Neu anmelden", "person.badge.key", haupt: naheliegend == .anmelden) }, haupt: naheliegend == .anmelden)
             }
             if karte.ziele.count == 1 {
-                aussehen(Button { weiter(karte.ziele[0], bleiben) } label: { beschriftung("Mit anderer KI weiter", "arrow.right") }, haupt: naheliegend == .wechseln)
+                aussehen(Button { weiter(karte.ziele[0], bleiben) } label: { beschriftung("Mit anderer KI weiter", "arrow.right", haupt: naheliegend == .wechseln) }, haupt: naheliegend == .wechseln)
             } else if karte.ziele.count > 1 {
                 aussehen(Menu {
                     ForEach(karte.ziele, id: \.self) { k in Button(namen(k)) { weiter(k, bleiben) } }
-                } label: { beschriftung("Mit anderer KI weiter", "arrow.right") }.menuStyle(.button), haupt: naheliegend == .wechseln)
+                } label: { beschriftung("Mit anderer KI weiter", "arrow.right", haupt: naheliegend == .wechseln) }.menuStyle(.button), haupt: naheliegend == .wechseln)
             }
-            aussehen(Button { weiter(karte.von, false) } label: { beschriftung("Nochmal versuchen", "arrow.clockwise") }, haupt: naheliegend == .nochmal)
+            aussehen(Button { weiter(karte.von, false) } label: { beschriftung("Nochmal versuchen", "arrow.clockwise", haupt: naheliegend == .nochmal) }, haupt: naheliegend == .nochmal)
         }
         if let meldung {
             Text(meldung).font(.footnote).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
@@ -67,8 +67,8 @@ struct KiPauseKarte: View {
         Text("Zum Warten einfach offen lassen.").font(.footnote).foregroundColor(stil.leise)
     }
 
-    private func beschriftung(_ titel: String, _ symbol: String) -> some View {
-        Label(titel, systemImage: symbol).font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 34)
+    private func beschriftung(_ titel: String, _ symbol: String, haupt: Bool) -> some View {
+        Label(titel, systemImage: symbol).font(.subheadline.weight(.semibold)).foregroundColor(haupt ? stil.aufSende : akzent).frame(maxWidth: .infinity, minHeight: 34)
     }
 
     @ViewBuilder private func aussehen(_ knopf: some View, haupt: Bool) -> some View {

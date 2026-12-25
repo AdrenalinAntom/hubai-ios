@@ -36,15 +36,16 @@ test('Knöpfe geben nach, bei wenig Bewegung ohne Größenwechsel, gesperrte sin
 });
 
 test('Pfeil, Fragenleiste und Eingaberand beachten beide Einstellungen für wenig Bewegung', () => {
-  assert.equal(nativ.match(/stil\.wenigBewegung \|\| systemRuhe \? nil : Bewegung\.blende/g).length, 4); // auch die Knöpfe unter einer angetippten Antwort
+  assert.equal(nativ.match(/stil\.wenigBewegung \|\| systemRuhe \? nil : Bewegung\.blende/g).length, 3); // Pfeil, Fragenleiste und die Knöpfe unter einer angetippten Antwort
   assert.doesNotMatch(nativ, /withAnimation\(Bewegung\.blende\)/);
   assert.match(teil(nativ, 'struct WeicherWechsel<', '/// Die bestehende Scrollbewegung'), /let animation: Animation\?/);
 });
 
-test('Im Chat bewegt nur die neueste oder entstehende Antwort ihre Kugel', () => {
-  const absender = teil(nativ, 'struct AntwortAbsender:', '/// Chatblase (Radius');
-  assert.match(absender, /if let kugel \{ KugelBild\(zustand: kugel\) \} else \{ Image\("HubaiKugel"\)\.resizable\(\) \}\s+\}\s+\.frame\(width: 24, height: 24\)\s+\.accessibilityHidden\(true\)\.allowsHitTesting\(false\)/);
-  assert.match(nativ, /AntwortAbsender\(neu: stil\.neu, kugel: stil\.wenigBewegung \? nil : kugel\)/);
+test('Im Chat gibt es keine Kugel neben den Antworten, nur eine kleine, solange gearbeitet wird', () => {
+  assert.doesNotMatch(nativ, /AntwortAbsender|KugelBild\(/);
+  assert.match(nativ, /if ruhig \{\s+PulsKugel\(groesse: 22, wenigBewegung: wenigBewegung\)/);
+  const puls = teil(lies('Bausteine.swift'), 'struct PulsKugel:', '// MARK: - Zeile');
+  assert.match(puls, /if wenigBewegung \|\| systemRuhe \|\| phase != \.active \{ bild\(1\) \}\s+else \{ TimelineView/);
   assert.match(nativ, /HubaiKugel\(groesse: umgebung\.neu \? 90 : 72, zustand: \.ruhe, ruhig: umgebung\.neu, wenigBewegung: stil\.wenigBewegung\)/);
 });
 

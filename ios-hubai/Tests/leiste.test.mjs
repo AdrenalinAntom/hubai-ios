@@ -11,7 +11,7 @@ const teil = (von, bis) => {
   return leiste.slice(a, b);
 };
 const taste = teil('final class LeistenTaste:', 'private let band');
-const setzen = teil('func setzen(', '/// Rand und Schatten');
+const setzen = teil('func setzen(', '/// Der Verlauf löst seine Farben');
 const legen = teil('func markeLegen()', 'func markeBlenden(');
 const blenden = teil('func markeBlenden(', '// Web-Geste');
 const fuellen = teil('func fuellen(', 'override func layoutSubviews()');
@@ -58,27 +58,35 @@ test('Drücken verkleinert nur den Inhalt, damit Markierung und Ziel beim Ziehen
   assert.match(taste, /self\.inhalt\.transform = klein \? CGAffineTransform\(scaleX: 0\.92, y: 0\.92\) : \.identity/);
   assert.match(taste, /let klein = an && !still/);
   assert.doesNotMatch(taste, /self\.transform|self\.alpha/);
-  assert.match(teil('func zielFuerZug(', 'private static func schrift'), /freieKnoepfe\.firstIndex \{ \$0\.frame\.minX <= punkt && punkt < \$0\.frame\.maxX \}/);
+  assert.match(teil('func zielFuerZug(', 'private func knopf('), /freieKnoepfe\.firstIndex \{ \$0\.frame\.minX <= punkt && punkt < \$0\.frame\.maxX \}/);
   // Die alte Ansicht wird weiter nur blasser
   assert.match(leiste, /\} else \{\s+b\.addAction\(UIAction \{ \[weak b\] _ in b\?\.alpha = 0\.5 \}, for: \.touchDown\)/);
 });
 
-test('Der Ring lässt 3 Punkte Abstand und bleibt in der 64 Punkte hohen Leiste', () => {
-  const strich = zahl(leiste, /ring\.layer\.borderWidth = ([\d.]+)/);
-  const kugel = zahl(layout, /fab\.bounds = CGRect\(x: 0, y: 0, width: (\d+)/) - 2 * zahl(layout, /kugelbild\.frame = fab\.bounds\.insetBy\(dx: (\d+)/);
-  const ueber = zahl(layout, /ring\.frame = kugelbild\.frame\.insetBy\(dx: -([\d.]+)/);
-  assert.equal(strich, 1.5);
-  assert.equal(ueber - strich, 3);
-  assert.match(leiste, /ring\.layer\.borderColor = UIColor\(hubaiHex: "#659CFF"\)/);
-  assert.ok(kugel + 2 * ueber <= zahl(layout, /let kugelPlatz: CGFloat = (\d+)/));
-  assert.match(setzen, /ring\.isHidden = !neu/);
+test('Nur Symbole wie in der Claude-App: das gewählte gefüllt auf einer runden Fläche, der Name für VoiceOver und lange Drücken', () => {
+  assert.match(setzen, /let nurSymbol = neu \|\| k\.count > 8/);
+  assert.match(fuellen, /let voll = neu && x\.an \? UIImage\(systemName: x\.symbol \+ "\.fill"\) : nil\s+b\.bild\.image = \(voll \?\? UIImage\(systemName: x\.symbol\)/);
+  assert.match(fuellen, /b\.showsLargeContentViewer = true\s+b\.largeContentTitle = x\.titel/);
+  assert.match(leiste, /addInteraction\(UILargeContentViewerInteraction\(delegate: nil\)\)/);
+  assert.match(fuellen, /b\.accessibilityLabel = x\.titel/);
+  assert.match(legen, /breite = min\(64, taste\.width - 2\)[^]*y: taste\.midY - 22, width: breite, height: 44/);
+  assert.match(setzen, /marke\.backgroundColor = UIColor\.label\.withAlphaComponent\(0\.09\)/);
+  // Fünf Bereiche und die Kugel passen auch auf das schmalste iPhone, jede Tippfläche mindestens 44
+  const kugel = zahl(layout, /let kugelPlatz: CGFloat = (\d+)/), ziel = zahl(setzen, /zielBreiten = k\.map \{ _ in (\d+) \}/);
+  assert.ok(ziel >= 44 && 320 - 16 >= kugel + 16 + 4 * ziel);
+  assert.ok(kugel >= 48 + 8);
 });
 
-test('Der Schatten hat eine eigene Ansicht hinter der abschneidenden Leiste', () => {
-  assert.match(leiste, /addSubview\(schatten\)\s+addSubview\(hinten\)/);
-  assert.match(layout, /schatten\.layer\.shadowPath = UIBezierPath\(roundedRect: schatten\.bounds, cornerRadius: 32\)\.cgPath/);
-  assert.match(leiste, /schatten\.isHidden = !neu/);
-  assert.match(leiste, /hasDifferentColorAppearance\(comparedTo: previousTraitCollection\) \{ tiefe\(\) \}/);
+test('Kein Kasten, keine Linie, kein Ring: Die Seite verschwindet weich unter der Leiste', () => {
+  assert.doesNotMatch(leiste, /\bring\b|\bschatten\b/);
+  assert.match(setzen, /for v in \[linie, hinten, farbe\] \{ v\.isHidden = neu \}/);
+  assert.match(leiste, /auslauf\.colors = \[f\.withAlphaComponent\(0\)\.cgColor, f\.withAlphaComponent\(0\.94\)\.cgColor, f\.cgColor\]/);
+  assert.match(leiste, /auslauf\.isHidden = !neu/);
+  assert.match(layout, /auslauf\.frame = bounds/);
+  assert.match(leiste, /hasDifferentColorAppearance\(comparedTo: previousTraitCollection\) \{ grund\(\) \}/);
+  // Die alte Ansicht behält ihren Kasten in der Farbe der Seite
+  assert.match(setzen, /if !neu, let bg = bg \{ farbe\.backgroundColor = bg\.withAlphaComponent\(0\.92\) \}/);
+  assert.match(layout, /linie\.frame = CGRect\(x: 0, y: 0, width: bounds\.width/);
 });
 
 test('„Bewegung reduzieren“ und Hubais „Weniger“ halten jede Bewegung der Leiste an', () => {

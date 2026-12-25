@@ -170,5 +170,5 @@ test('Neues Diktat bleibt beim Loslassen aktiv, Stopp übernimmt, nur der Pfeil 
   assert.match(ende,/if !umgebung\.neu && mic\.hoert && Date\(\)\.timeIntervalSince\(druckStart\) > 0\.45 \{\s+mic\.sendenNachStopp = true\s+mic\.stop\(\)\s+\}\s+else \{ mic\.halten = false \}/);
   assert.match(ende,/else if mic\.hoert \{ mic\.stop\(\) \}/);
   assert.match(swift,/if umgebung\.neu \|\| !mic\.halten \{ return "Pfeil sendet/);
-  assert.match(swift,/LinearGradient\(colors: \[\.black, \.clear\].*height: 16/);
+  assert.match(swift,/if umgebung\.neu \{ WeicherRand\(farbe: stil\.bg, oben: false\)\.padding\(\.top, -14\)\.ignoresSafeArea\(edges: \.bottom\) \}/);
 });

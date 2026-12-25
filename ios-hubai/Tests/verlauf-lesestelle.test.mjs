@@ -178,7 +178,7 @@ test('Fragenleiste navigiert nur zu aktuellen Karten, ohne eine Antwort auszulö
   assert.match(swift, /AntwortInhalt\(text: text, .*nachrichtID: n\.id, sprungZiele: umgebung\.neu\)/);
   assert.match(swift, /ChatParser\.bloecke\(text\)[^]*art == "frage"[^]*teile\.count >= 2/);
   const leiste = swift.slice(swift.indexOf('private struct FragenLeiste:'), swift.indexOf('enum ChatZeit'));
-  assert.match(leiste, /sammler\.antworten\[\$0\] == nil[^]*\.frame\(maxWidth: \.infinity, minHeight: 54[^]*\.contentShape\(Rectangle\(\)\)[^]*\.accessibilityLabel\(Text\("Zur Frage \\\(nr \+ 1\) von \\\(titel\.count\): \\\(titel\[nr\]\)"\)\)/);
+  assert.match(leiste, /sammler\.antworten\[\$0\] == nil[^]*\.frame\(maxWidth: \.infinity, minHeight: 48[^]*\.contentShape\(Rectangle\(\)\)[^]*\.accessibilityLabel\(Text\("Zur Frage \\\(nr \+ 1\) von \\\(titel\.count\): \\\(titel\[nr\]\)"\)\)/);
   assert.match(leiste, /titel\.count > 1 && !schrift\.isAccessibilitySize \? "Offene Frage · \\\(nr \+ 1\) von \\\(titel\.count\)" : "Offene Frage"/);
 });
 
@@ -222,4 +222,10 @@ test('Pfeil: 44×44 pt Tippfläche, VoiceOver-Name, Symbol unverändert; alte An
   assert.match(verlauf, /leser\.scrollTo\("ende", anchor: \.bottom\) \} \} label:/, 'Antippen springt zum Ende');
   assert.equal(verlauf.match(/Timer|Task \{/g)?.length, 1, 'keine neuen Timer');
   assert.match(verlauf, /Task \{\s+guard let oben = await m\.aeltereLaden\(\) else \{ return \}/, 'nur das Nachladen älterer Nachrichten');
+});
+
+test('Älteres lädt oben erst nach, wenn er selbst in diesen Chat gegriffen hat', () => {
+  assert.match(swift, /\.onAppear \{ obenSichtbar = true; if m\.gegriffen \{ aeltereHolen\(leser\) \} \}/);
+  assert.match(swift, /private func aeltereHolen\(_ leser: ScrollViewProxy\) \{\s+m\.gegriffen = false/);
+  assert.equal(swift.match(/generation \+= 1; gegriffen = false/g)?.length, 2, 'auch zurück in denselben Chat beginnt es neu');
 });

@@ -280,9 +280,9 @@ struct SendestatusTests {
         // 15. Ein Ort je Gespräch: Einzelchat, Koordinator, Thread und neuer Thread gehen denselben Weg.
         do {
             let k = ChatOrt("projekt:p1"), t = ChatOrt("projekt:p1/t1"), nt = ChatOrt("projekt:p1/neu"), c = ChatOrt("a1b2"), nc = ChatOrt("neu")
-            precondition(k.koordinator && k.pid == "p1" && k.tid == nil && !k.istNeu && k.daneben == "projekt:p1/neu")
-            precondition(!t.koordinator && t.pid == "p1" && t.tid == "t1" && !t.istNeu && t.daneben == "projekt:p1/neu")
-            precondition(nt.istNeu && nt.tid == nil && !nt.koordinator && nc.istNeu && nc.pid == nil && nc.daneben == "neu" && !c.istNeu && c.daneben == "neu")
+            precondition(k.koordinator && k.pid == "p1" && k.tid == nil && !k.istNeu)
+            precondition(!t.koordinator && t.pid == "p1" && t.tid == "t1" && !t.istNeu)
+            precondition(nt.istNeu && nt.tid == nil && !nt.koordinator && nc.istNeu && nc.pid == nil && !c.istNeu)
             precondition([k, t, nt, c, nc].allSatisfy(\.gueltig) && ChatOrt("projekt:neu").koordinator)
             for kaputt in ["", "projekt:", "projekt:p1/", "projekt:p1/t1/x", "projekt:p 1", "projekt:p1/../x", "a/b", "chat:a", String(repeating: "a", count: 129)] { precondition(!ChatOrt(kaputt).gueltig, kaputt) }
             // Bestätigt ist nur derselbe Ort. Ein neuer Thread bleibt in seinem Projekt, ein neuer Chat landet nie in einem.

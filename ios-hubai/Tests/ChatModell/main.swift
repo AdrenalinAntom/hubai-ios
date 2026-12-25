@@ -154,14 +154,14 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
   let kartenPost = s.post.last { $0["_"] as? String == "chat-senden" }; p(kartenPost?["bezug"] as? String == "n42" && kartenPost?["text"] as? String == "Ja", "Die Antwort nennt ihre Frage")
   s.chat = thread(); m = ChatModell(id: "projekt:p1/t1", titel: "Küche"); m.neuesAussehen = true; await m.laden(); await m.stoppen(); p(s.post.last?["lauf"] as? Double == 77, "Stopp gilt genau diesem Lauf")
   // Thread aus dem Koordinator geöffnet: Zurück führt dorthin, ein neuer Thread bekommt seine Kennung erst beim Senden
-  s.chat = j("{\"laeuft\":false,\"titel\":\"Wohnung\",\"offen\":{\"fragen\":1,\"laufen\":2},\"nachrichten\":[{\"id\":\"n1\",\"wer\":\"claude\",\"text\":\"Drei Threads laufen.\",\"zeit\":\(Int(jetzt - 60000))},{\"id\":\"n2\",\"wer\":\"threads\",\"text\":\"\",\"threads\":[{\"tid\":\"t1\",\"titel\":\"Küche\",\"stand\":\"arbeitet\",\"fertig\":3,\"alle\":5},{\"tid\":\"t2\",\"titel\":\"Bad\",\"frage\":true},{\"titel\":\"kaputt\"}]}]}")
+  s.chat = j("{\"laeuft\":false,\"titel\":\"Wohnung\",\"marken\":{\"frage\":1,\"neu\":3,\"laeuft\":true},\"nachrichten\":[{\"id\":\"n1\",\"wer\":\"claude\",\"text\":\"Drei Threads laufen.\",\"zeit\":\(Int(jetzt - 60000))},{\"id\":\"n2\",\"wer\":\"threads\",\"text\":\"\",\"threads\":[{\"tid\":\"t1\",\"titel\":\"Küche\",\"stand\":\"arbeitet\",\"fertig\":3,\"alle\":5},{\"tid\":\"t2\",\"titel\":\"Bad\",\"frage\":true},{\"titel\":\"kaputt\"}]}]}")
   m = ChatModell(id: "projekt:p1", titel: "Wohnung"); m.neuesAussehen = true; await m.laden()
-  p(m.ort.koordinator && m.team?.offenes == "1 Frage · 2 laufen" && m.zuletzt?.id == "n1", "Koordinator: was offen ist, in einer Zeile")
-  p(m.nachrichten.last?.threads.map(\.zeile) == ["3 von 5", "Braucht dich"], "Gestartete Threads mit Stand, Kaputtes fehlt")
-  m.hinein("projekt:p1/t1", titel: "Küche", stelle: "n2"); p(m.id == "projekt:p1/t1" && m.rueckweg.map(\.id) == ["projekt:p1"], "In den Thread hinein")
-  p(m.zurueck() && m.id == "projekt:p1" && m.rueckweg.isEmpty && m.sprungNach == "n2" && !m.zurueck(), "Zurück zum Koordinator an dieselbe Stelle, von dort hinaus")
-  m.hinein(m.ort.daneben); p(m.id == "projekt:p1/neu" && m.sprungNach == nil && m.zurueck() && m.id == "projekt:p1", "Vom neuen Thread führt der Pfeil ins Projekt zurück")
-  m.wechseln(m.ort.daneben); p(m.istNeu && m.imProjekt && m.geladen && m.id == "projekt:p1/neu", "Stift im Projekt: neuer Thread")
+  p(m.ort.koordinator && m.team?.threads.eine?.zahl == 1 && m.team?.threads.eine?.art == .frage && m.team?.threads.laeuft == true && m.zuletzt?.id == "n1", "Koordinator: eine Zahl, die Frage geht vor Erledigtem")
+  p(m.nachrichten.last?.threads.map(\.id) == ["t1", "t2"] && m.nachrichten.last?.threads.map(\.arbeitet) == [true, false], "Gestartete Threads mit Stand, Kaputtes fehlt")
+  m.gegriffen = true; m.hinein("projekt:p1/t1", titel: "Küche", stelle: "n2"); p(m.id == "projekt:p1/t1" && m.rueckweg.map(\.id) == ["projekt:p1"], "In den Thread hinein")
+  p(m.zurueck() && m.id == "projekt:p1" && m.rueckweg.isEmpty && m.sprungNach == "n2" && !m.gegriffen && !m.zurueck(), "Zurück zum Koordinator an dieselbe Stelle, ohne dass dort Älteres nachlädt, von dort hinaus")
+  m.hinein("projekt:p1/neu"); p(m.id == "projekt:p1/neu" && m.sprungNach == nil && m.zurueck() && m.id == "projekt:p1", "Vom neuen Thread führt der Pfeil ins Projekt zurück")
+  m.wechseln("projekt:p1/neu"); p(m.istNeu && m.imProjekt && m.geladen && m.id == "projekt:p1/neu", "Stift im Projekt: neuer Thread")
   s.chat = thread(); let kNeu = m.beginnen("Lampen kaufen")!; s.antwort = ["ok": true, "id": "projekt:p2/t9", "kennung": kNeu]; _ = await m.ausfuehren(kNeu)
   p(m.id == "projekt:p1/neu" && m.offeneSendung, "Antwort aus einem fremden Projekt: nicht dorthin, Nachricht bleibt offen")
   m.wechseln("projekt:p1"); s.antwort = nil
@@ -176,6 +176,18 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
   s.chat = j("{\"laeuft\":false,\"nachrichten\":[{\"id\":\"x\",\"wer\":\"claude\",\"text\":\"[[frage:Los?|Ja|Nein]]\",\"zeit\":\(Int(jetzt))}]}"); m = ChatModell(id: "C", titel: ""); m.neuesAussehen = true; await m.laden()
   _ = m.antworten("Ja", frage: "x", abgelehnt: { _ in false }); await warte(0.1)
   let chatPost = s.post.last { $0["_"] as? String == "chat-senden" }; p(chatPost?["text"] as? String == "Ja" && chatPost?["bezug"] == nil && chatPost?["gesehen"] != nil, "Normaler Chat wie bisher")
+  // Reaktionen: sofort da, hubais Stand gilt, bei einem Fehler wieder wie vorher
+  func mitReaktion(_ an: Bool = true) -> [String: Any] { j("{\"laeuft\":false,\(an ? "\"reagieren\":true," : "")\"nachrichten\":[{\"id\":\"r1\",\"wer\":\"du\",\"text\":\"Hallo\",\"zeit\":\(Int(jetzt)),\"reaktionen\":[{\"emoji\":\"👍\",\"von\":\"hubai\"},{\"von\":\"du\"}]},{\"id\":\"r2\",\"wer\":\"claude\",\"text\":\"Hi\",\"zeit\":\(Int(jetzt))},{\"wer\":\"claude\",\"text\":\"Ohne Kennung\",\"zeit\":\(Int(jetzt))}]}") }
+  s.chat = mitReaktion(); m = await modell()
+  p(m.kannReagieren && m.nachrichten[0].reaktionen == [Reaktion(emoji: "👍", hubai: true)] && m.nachrichten[1].reaktionen.isEmpty, "Hubais Reaktion gelesen, Kaputtes fehlt")
+  s.antwort = ["ok": true, "reaktionen": [["emoji": "❤️", "von": "du"]]]; s.dauert = 0.1
+  let setzt = Task { await m.reagieren("r2", "❤️") }; await warte(0.03)
+  p(m.nachrichten[1].reaktionen == [Reaktion(emoji: "❤️", hubai: false)], "Seine Reaktion steht sofort da"); await setzt.value
+  p(s.post.count == 1 && s.post[0]["_"] as? String == "chat-reaktion" && s.post[0]["id"] as? String == "A" && s.post[0]["nachricht"] as? String == "r2" && s.post[0]["emoji"] as? String == "❤️", "Reaktion geht genau einmal hinaus")
+  s.antwort = ["ok": true, "reaktionen": [Any]()]; await m.reagieren("r2", nil); p(s.post.last?["emoji"] is NSNull && m.nachrichten[1].reaktionen.isEmpty, "Noch ein Tipp nimmt sie weg")
+  s.wirft = netz(-1001); await m.reagieren("r1", "😂"); p(s.post.count == 3 && m.nachrichten[0].reaktionen == [Reaktion(emoji: "👍", hubai: true)], "Nicht angekommen: wieder wie vorher, nie von selbst noch einmal")
+  s.wirft = nil; s.dauert = 0; await m.reagieren(m.nachrichten[2].id, "👍"); p(s.post.count == 3, "Ohne Kennung vom Server keine Reaktion")
+  s.chat = mitReaktion(false); m = await modell(); await m.reagieren("r2", "👍"); p(!m.kannReagieren && s.post.isEmpty, "Kann hubai es noch nicht, geht nichts hinaus"); s.antwort = nil
   print(gut, "ok,", schlecht, "Fehler"); exit(0)
 }
 Task { @MainActor in await lauf() }

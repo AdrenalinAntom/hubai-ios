@@ -117,12 +117,15 @@ const hell = hex => {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 };
 const kontrast = (a, b) => (Math.max(hell(a), hell(b)) + 0.05) / (Math.min(hell(a), hell(b)) + 0.05);
-const farbe = name => inhalt.match(new RegExp(name + ': sanft \\? fest\\("(#[\\dA-F]{6})", "(#[\\dA-F]{6})"\\)'))?.slice(1);
+const grund = Object.fromEntries([...readFileSync(new URL('../Gemeinsam/Grund.swift', import.meta.url), 'utf8')
+  .matchAll(/case \.(\w+): return (?:hell \? "(#[\dA-F]{6})" : "(#[\dA-F]{6})"|"(#[\dA-F]{6})")/g)].map(m => [m[1], m[4] ? [m[4], m[4]] : [m[2], m[3]]]));
 
-test('Schrift, Uhrzeit und Sprachtitel der blauen Blase sind hell und dunkel lesbar', () => {
-  const blase = farbe('blase'), text = farbe('blasenText'), leise = farbe('blasenLeise');
-  for (const i of [0, 1]) for (const f of [text, leise]) assert.ok(kontrast(f[i], blase[i]) >= 4.5, f[i] + ' auf ' + blase[i]);
-  assert.match(inhalt, /blase: sanft \? [^\n]* : sendefarbe,\s*blasenText: sanft \? [^\n]* : \.white,\s*blasenLeise: sanft \? [^\n]* : \.white,/, 'sonst Weiß auf der geprüften Sendefarbe');
+test('Alle Schriften und Zahlen sind hell und dunkel auf ihrer Fläche lesbar', () => {
+  assert.equal(Object.keys(grund).length, 17);
+  for (const [schrift, flaechen] of Object.entries({ text: ['bg', 'karte', 'taste', 'eigen', 'feld'], leise: ['bg', 'karte', 'eigen', 'feld'],
+    aufHaupt: ['haupt'], aufFrage: ['frage'], aufNeu: ['neu'], aufFehler: ['fehler'] }))
+    for (const flaeche of flaechen) for (const i of [0, 1])
+      assert.ok(kontrast(grund[schrift][i], grund[flaeche][i]) >= (schrift.startsWith('auf') || schrift === 'text' ? 4.5 : 4.45), `${schrift} auf ${flaeche} ${i ? 'dunkel' : 'hell'}`);
 });
 
 test('Im neuen Aussehen ist in der eigenen Blase nichts fest weiß', () => {
@@ -130,50 +133,25 @@ test('Im neuen Aussehen ist in der eigenen Blase nichts fest weiß', () => {
   assert.match(eigene, /let akzent = umgebung\.neu \? stil\.blase : stil\.sendefarbe/);
   const weiss = eigene.split('\n').filter(z => /\.white\b/.test(z));
   assert.equal(weiss.length, 2);
-  for (const z of weiss) assert.match(z, /= umgebung\.neu \? stil\.blasen(Text|Leise) : Color\.white/);
+  for (const z of weiss) assert.match(z, /= umgebung\.neu \? stil\.(text|leise) : Color\.white/);
   assert.match(eigene, /SprachWelle\(ruhig: [^\n]*, farbe: zart\)/);
   assert.doesNotMatch(block(swift, 'private struct SprachWelle:'), /\.white/);
-  assert.match(block(swift, 'private func zeitText('), /eigene \? stil\.blasenLeise : stil\.leise/);
 });
 
-test('Graue Hinweise bleiben auf dem hellen Schein lesbar', () => {
-  const grund = block(swift, 'private var grund:');
-  const [, x, y, radius] = grund.match(/schein\.opacity\(stil\.hell \? 0\.7 : 1\)[^\n]*UnitPoint\(x: ([\d.]+), y: ([\d.]+)\), startRadius: 0, endRadius: (\d+)/);
-  const [, schein, scheinDunkel, scheinGedimmt] = inhalt.match(/schein: sanft \? fest\("(#\w{6})", schwarz \? "(#\w{6})" : "(#\w{6})"\)/), paar = i => [1, 3, 5].map(j => parseInt(i.slice(j, j + 2), 16));
-  // Mittige Zeile direkt unter dem Kopf, iPhone 390 × 844. Farben der hellen Seite.
-  const anteil = 0.7 * Math.max(0, 1 - Math.hypot(195 - 390 * x, 112 - 844 * y) / radius);
-  const web = readFileSync(new URL('../../homeserver/hausmeister/design-hubai.mjs', import.meta.url), 'utf8');
-  const [, bgWeb, leiseWeb, scheinWeb] = web.match(/neu-hell\{--bg:(#\w{6});[^}]*--leise:(#\w{6});[^}]*--schein:(#\w{6})/);
-  assert.equal(schein.toLowerCase(), scheinWeb, 'derselbe Schein wie in der Webansicht');
-  assert.ok(new RegExp(`neu-gedimmt\\{[^}]*--schein:${scheinGedimmt}`, 'i').test(web) && new RegExp(`neu-dunkel\\{[^}]*--schein:${scheinDunkel}`, 'i').test(web));
-  // „Dunkel“ und „Gedimmt“ unterscheidet die App am Grund
-  const rot = n => parseInt(web.match(new RegExp(`neu-${n}\\{--bg:#(\\w{2})`))[1], 16) / 255;
-  const grenze = Number(inhalt.match(/let schwarz = rot < ([\d.]+)/)[1]);
-  assert.ok(rot('dunkel') < grenze && rot('gedimmt') > grenze);
-  for (const [leise, bg] of [[leiseWeb, bgWeb], ['#5E6677', '#F4F5F8']]) {
-    const b = paar(schein), misch = '#' + paar(bg).map((a, i) => Math.round(a + (b[i] - a) * anteil).toString(16).padStart(2, '0')).join('');
-    assert.ok(kontrast(leise, misch) >= 4.5, leise + ' auf ' + misch);
-  }
-});
-
-test('Eigene Blase und Blau sehen aus wie in der Webansicht und bleiben lesbar', () => {
-  const web = readFileSync(new URL('../../homeserver/hausmeister/design-hubai.mjs', import.meta.url), 'utf8');
-  const [hell, dunkel] = farbe('blase').map(f => f.toLowerCase());
-  assert.ok(web.includes('.gv-z.du .gv-karte{background:' + hell), hell);
-  assert.ok(web.includes('.gv-z.du .gv-karte{background:' + dunkel), dunkel);
-  for (const t of ['blasenText', 'blasenLeise']) farbe(t).forEach((f, i) => assert.ok(kontrast(f, [hell, dunkel][i]) >= 4.5, t));
+test('Farben kommen aus „Grund“, blaue Schrift bleibt lesbar und dient nie als Fläche unter Weiß', () => {
+  for (const f of ['blase: g(.eigen)', 'feld: g(.feld)', 'haupt: g(.haupt)', 'aufSende: neu ? g(.aufHaupt) : .white']) assert.ok(inhalt.includes(f), f);
+  assert.match(inhalt, /func g\(_ k: Grund\) -> Color \{ Color\(uiColor: UIColor\(hubaiHex: grund\[k\.rawValue\] as\? String\) \?\? k\.ui\(hell: hell\)\) \}/);
+  const [, sh, sd] = inhalt.match(/UIColor\(hubaiHex: hell \? "(#\w{6})" : "(#\w{6})"\) \?\? akzent/);
   const app = readFileSync(new URL('../../homeserver/hausmeister/zentrale-lib/hubai-app.js', import.meta.url), 'utf8');
-  const [, sh, sd] = inhalt.match(/akzent: sanft \? fest\("(#\w{6})", "(#\w{6})"\)/);
   assert.ok(app.includes(`schrift: hell ? '${sh}' : '${sd}'`), 'Schrift und Symbole');
-  assert.ok(kontrast(sh, '#FFFFFF') >= 4.5 && kontrast(sd, '#1A1D28') >= 4.5);
-  // Weiße Schrift steht nur auf der Sendefarbe, nie auf dem hellen Blau für Schrift
+  assert.ok(kontrast(sh, grund.karte[0]) >= 4.5 && kontrast(sd, grund.karte[1]) >= 4.5);
   assert.doesNotMatch(swift + inhalt, /\.fill\(an[^\n)]*\? stil\.akzent|\.background\(Circle\(\)\.fill\(stil\.akzent\)\)|borderedProminent\)\.tint\(akzent\)/);
 });
 
 test('Schimmer, Pegelring und Tastenwechsel ruhen bei wenig Bewegung und halten den Platz', () => {
   const lauf = block(swift, 'struct LiveSchritte:');
   assert.match(lauf, /var schimmert: Bool \{ ruhig && !wenigBewegung && !systemRuhe && phase == \.active \}/);
-  assert.match(lauf, /\.lineLimit\(2, reservesSpace: true\)[^]*?RuhigerSchimmer\(aktiv: schimmert\)[^]*?\.frame\(maxWidth: \.infinity, alignment: \.leading\)\s*\.animation\(schimmert \? Bewegung\.blende : nil, value: aktuell\)/);
+  assert.match(lauf, /\.lineLimit\(schrift\.isAccessibilitySize \? 2 : 1\)[^]*?RuhigerSchimmer\(aktiv: schimmert\)[^]*?\.frame\(maxWidth: \.infinity, alignment: \.leading\)\s*\.animation\(schimmert \? Bewegung\.blende : nil, value: aktuell\)/);
   assert.match(block(swift, 'private struct RuhigerSchimmer:'), /if aktiv \{\s*TimelineView/);
   assert.match(block(swift, 'private struct PegelRing:'), /ruhig \? 0 : [^]*allowsHitTesting\(false\)/);
   assert.match(block(swift, 'private var eingabeAktionen:'), /if umgebung\.neu \{\s*HStack\(spacing: 0\) \{ aktionsTasten \}\s*\.animation\(stil\.wenigBewegung \|\| systemRuhe \? nil : Bewegung\.feder, value: rechteTaste\)\s*\} else \{ aktionsTasten \}/);

@@ -23,69 +23,48 @@ struct ChatStil {
     let neu: Bool
     let eckig: Bool
     let faktor: CGFloat?
-    // Farben der Codex-Simulation (24.12.): eigene Blase, Kopf/Fuß wie Milchglas, Schein oben links
+    // Farben nach Antonius' Vorbild (25.12.): neutral, eigene Nachrichten rotbraun, ein heller Hauptknopf
     let blase: Color
-    let blasenText: Color
-    let blasenLeise: Color
-    let frost: Color
-    let schein: Color
-
-    // Der Web-Akzent ist für Text auf der Oberfläche optimiert. Eigene
-    // Nachrichten und Sendetasten tragen dagegen immer weiße Schrift.
-    private static func mitWeisserSchrift(_ farbe: UIColor) -> Color {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        guard farbe.getRed(&r, green: &g, blue: &b, alpha: &a) else { return .indigo }
-        func linear(_ wert: CGFloat) -> Double {
-            let x = Double(wert)
-            return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4)
-        }
-        // Den Farbton der persönlichen Auswahl bewahren. Einmal je Chat.
-        for _ in 0..<12 {
-            let l = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
-            if 1.05 / (l + 0.05) >= 4.5 { break }
-            r *= 0.9
-            g *= 0.9
-            b *= 0.9
-        }
-        return Color(uiColor: UIColor(red: r, green: g, blue: b, alpha: 1))
-    }
+    let feld: Color
+    let feldrand: Color
+    let haupt: Color
+    let aufHaupt: Color
+    /// Schrift auf der Sendefarbe
+    let aufSende: Color
+    private let marken: [Marken.Art: MarkenFarbe]
+    struct MarkenFarbe { let flaeche: Color; let schrift: Color }
+    func marke(_ art: Marken.Art) -> MarkenFarbe { marken[art] ?? MarkenFarbe(flaeche: leise, schrift: bg) }
 
     static func aus(_ d: [String: Any], akzent: UIColor, hintergrund: UIColor, hell: Bool) -> ChatStil {
         func f(_ k: String, _ alt: UIColor) -> Color { Color(uiColor: UIColor(hubaiHex: d[k] as? String) ?? alt) }
         // JSON-Zahlen wie 1 lassen sich ebenfalls zu Bool überbrücken.
         let neu = (d["neu"] as? NSNumber).map { CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue } ?? false
         let groesse = neu ? d["chat_groesse"] as? String : nil
-        let blau = d["chat_blau"] as? Bool == true
-        let senden = blau ? UIColor(hubaiHex: hell ? "#2261DE" : "#2866EE") ?? akzent : akzent
-        let sendefarbe = neu ? mitWeisserSchrift(senden) : Color(uiColor: akzent)
-        // Blaue Gestaltung: ruhige Blase der Simulation. Andere Akzente behalten die gefüllte Blase mit weißer Schrift.
-        let sanft = neu && blau
-        // „Dunkel“ hat fast schwarzen Grund und einen eigenen, schwächeren Schein als „Gedimmt“
-        var rot: CGFloat = 1
-        hintergrund.getRed(&rot, green: nil, blue: nil, alpha: nil)
-        let schwarz = rot < 0.04
-        func fest(_ h: String, _ d: String) -> Color { Color(uiColor: UIColor(hubaiHex: hell ? h : d) ?? akzent) }
+        // Das gerade gewählte Aussehen schickt die Seite mit („grund“). Fehlt etwas, gelten die festen Werte der App.
+        let grund = d["grund"] as? [String: Any] ?? [:]
+        func g(_ k: Grund) -> Color { Color(uiColor: UIColor(hubaiHex: grund[k.rawValue] as? String) ?? k.ui(hell: hell)) }
         return ChatStil(
-            // Schrift und Symbole im selben Blau wie die Webansicht. Flächen mit weißer Schrift nehmen die Sendefarbe.
-            akzent: sanft ? fest("#1F5AD0", "#8DBAFF") : Color(uiColor: akzent),
-            sendefarbe: sendefarbe,
+            akzent: neu && d["chat_blau"] as? Bool == true ? Color(uiColor: UIColor(hubaiHex: hell ? "#1F5AD0" : "#8DBAFF") ?? akzent) : Color(uiColor: akzent),
+            sendefarbe: neu ? g(.haupt) : Color(uiColor: akzent),
             wenigBewegung: neu && d["chat_ruhig"] as? Bool == true,
             bg: Color(uiColor: hintergrund),
-            fl: f("fl", hell ? .white : UIColor(hubaiHex: "#161A22")!),
-            fl2: f("fl2", hell ? UIColor(hubaiHex: "#EEF0F4")! : UIColor(hubaiHex: "#1F242E")!),
-            rand: f("rand", hell ? UIColor(hubaiHex: "#E3E6EC")! : UIColor(hubaiHex: "#262C38")!),
-            text: f("text", hell ? UIColor(hubaiHex: "#11141B")! : UIColor(hubaiHex: "#F2F4F8")!),
-            leise: f("leise", hell ? UIColor(hubaiHex: "#646C7C")! : UIColor(hubaiHex: "#9AA3B2")!),
+            fl: f("fl", Grund.karte.ui(hell: hell)),
+            fl2: f("fl2", Grund.taste.ui(hell: hell)),
+            rand: f("rand", Grund.rand.ui(hell: hell)),
+            text: f("text", Grund.text.ui(hell: hell)),
+            leise: f("leise", Grund.leise.ui(hell: hell)),
             hell: hell,
             neu: neu,
             eckig: neu && d["chat_stil"] as? String == "eckig",
             faktor: groesse == "klein" ? 0.9 : groesse == "gross" ? 1.17 : nil,
-            blase: sanft ? fest("#D6E5FF", "#234578") : sendefarbe,
-            blasenText: sanft ? fest("#131829", "#FFFFFF") : .white,
-            blasenLeise: sanft ? fest("#4B5870", "#C3D3EE") : .white,
-            frost: sanft ? fest("#FAFBFF", "#191B25").opacity(0.95) : Color(uiColor: hintergrund).opacity(0.92),
-            schein: sanft ? fest("#D3E2FF", schwarz ? "#19213A" : "#28314D") : Color(uiColor: akzent).opacity(hell ? 0.14 : 0.18))
+            blase: g(.eigen), feld: g(.feld), feldrand: g(.feldrand), haupt: g(.haupt), aufHaupt: g(.aufHaupt),
+            aufSende: neu ? g(.aufHaupt) : .white,
+            marken: [.frage: MarkenFarbe(flaeche: g(.frage), schrift: g(.aufFrage)), .neu: MarkenFarbe(flaeche: g(.neu), schrift: g(.aufNeu)),
+                     .fehler: MarkenFarbe(flaeche: g(.fehler), schrift: g(.aufFehler))])
     }
+
+    /// Alle Blasen und Karten im Chat haben rundum dieselben Ecken.
+    var form: RoundedRectangle { RoundedRectangle(cornerRadius: eckig ? 8 : 24, style: .continuous) }
 }
 
 // MARK: - Was der Chat-Bildschirm für die Karten tun kann
@@ -95,6 +74,7 @@ struct ChatAktionen {
     var teilen: (URL, String?) -> Void = { _, _ in }      // Datei laden und Teilen-Menü
     var gehe: ([String: Any]) -> Void = { _ in }          // Seite der App öffnen (Dateien, Vorgänge …)
     var web: (URL) -> Void = { _ in }                     // Webseite in der App öffnen
+    var chat: (String) -> Void = { _ in }                 // anderer Chat, Thread oder Projekt, auf den die Antwort verweist
     /// Antwort auf eine Frage-Karte. false: nichts angelegt, die Karte bleibt offen.
     /// Das zweite Stück läuft, wenn hubai die Antwort später ausdrücklich ablehnt. true: auf einem anderen Gerät schon beantwortet.
     /// Es sagt, ob der Text ins Eingabefeld soll, weil er sonst verloren wäre.
@@ -666,9 +646,14 @@ struct AntwortInhalt: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .environment(\.openURL, OpenURLAction { u in
+            if u.scheme == "hubai" { oeffnen(u); return .handled }
             if u.scheme == "http" || u.scheme == "https" { aktionen.web(u); return .handled }
             return .systemAction
         })
+    }
+
+    private func oeffnen(_ u: URL) {
+        if u.scheme == "hubai" { if let ort = ChatOrt(verweis: u.absoluteString) { aktionen.chat(ort.id) } } else { aktionen.web(u) }
     }
 
     @ViewBuilder private func block(_ b: ChatBlock, fragen: Int) -> some View {
@@ -724,8 +709,11 @@ struct AntwortInhalt: View {
 
     /// Fertige Antworten: Text direkt gedrückt halten → Wörter markieren, Griffe ziehen, kopieren (wie in Claude)
     private func wahl(_ t: String, _ stilArt: UIFont.TextStyle, fett: Bool = false, zeilen: CGFloat = 0, farbe: Color? = nil) -> some View {
-        return WahlText(text: ChatParser.inline(t), art: stilArt, punkte: schrift.punkte(stil), fett: fett, zeilenAbstand: zeilen, farbe: UIColor(farbe ?? stil.text), akzent: UIColor(stil.akzent),
-                 ganz: { ChatParser.kopiertext(text) }, link: { aktionen.web($0) }, kopiert: { aktionen.melden("Kopiert") })
+        let inhalt = ChatParser.inline(t)
+        let chips = inhalt.runs.contains { $0.link?.scheme == "hubai" }
+        return WahlText(text: inhalt, chips: chips, art: stilArt, punkte: schrift.punkte(stil), fett: fett, zeilenAbstand: zeilen, farbe: UIColor(farbe ?? stil.text), akzent: UIColor(stil.akzent),
+                 ganz: { ChatParser.kopiertext(text) }, link: { oeffnen($0) }, kopiert: { aktionen.melden("Kopiert") })
+            .id(chips)
     }
 }
 
@@ -733,6 +721,8 @@ struct AntwortInhalt: View {
 
 struct WahlText: UIViewRepresentable {
     let text: AttributedString
+    /// Verweise auf Threads und Chats stehen als blaue Chips im Text (Antonius 25.12.).
+    let chips: Bool
     let art: UIFont.TextStyle
     let punkte: CGFloat?
     var fett = false
@@ -746,7 +736,7 @@ struct WahlText: UIViewRepresentable {
     func makeCoordinator() -> Helfer { Helfer() }
 
     func makeUIView(context: Context) -> UITextView {
-        let t = UITextView()
+        let t = chips ? context.coordinator.mitChips() : UITextView()
         t.isEditable = false
         t.isSelectable = true
         t.isScrollEnabled = false
@@ -769,8 +759,10 @@ struct WahlText: UIViewRepresentable {
         context.coordinator.link = link
         context.coordinator.kopiert = kopiert
         t.adjustsFontForContentSizeCategory = punkte == nil
-        let neu = Self.bauen(text, art: art, punkte: punkte, fett: fett, zeilen: zeilenAbstand, farbe: farbe)
-        if t.attributedText != neu { t.attributedText = neu }
+        let neu = Self.bauen(text, art: art, punkte: punkte, fett: fett, zeilen: zeilenAbstand, farbe: farbe, chip: akzent)
+        // Das Zeichen im Chip entsteht jedes Mal neu und gleicht deshalb nie dem alten.
+        let stand = chips ? "\(text)\(farbe)\(akzent)\(punkte ?? 0)\(t.traitCollection.preferredContentSizeCategory.rawValue)" : ""
+        if chips ? context.coordinator.stand != stand : t.attributedText != neu { t.attributedText = neu; context.coordinator.stand = stand }
         t.linkTextAttributes = [.foregroundColor: akzent]
         t.tintColor = akzent
     }
@@ -799,7 +791,7 @@ struct WahlText: UIViewRepresentable {
         return UIFont(descriptor: d, size: 0)
     }
 
-    static func bauen(_ a: AttributedString, art: UIFont.TextStyle, punkte: CGFloat?, fett: Bool, zeilen: CGFloat, farbe: UIColor) -> NSAttributedString {
+    static func bauen(_ a: AttributedString, art: UIFont.TextStyle, punkte: CGFloat?, fett: Bool, zeilen: CGFloat, farbe: UIColor, chip: UIColor) -> NSAttributedString {
         let absatz = NSMutableParagraphStyle()
         absatz.lineSpacing = zeilen
         let m = NSMutableAttributedString()
@@ -812,7 +804,20 @@ struct WahlText: UIViewRepresentable {
                 .paragraphStyle: absatz,
             ]
             if i.contains(.strikethrough) { attr[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-            if let u = lauf.link { attr[.link] = u }
+            if let u = lauf.link {
+                attr[.link] = u
+                if u.scheme == "hubai" {
+                    attr[.backgroundColor] = chip.withAlphaComponent(0.13)
+                    let zeichen = NSTextAttachment()
+                    zeichen.accessibilityLabel = "Öffnen:"
+                    let gross = UIImage.SymbolConfiguration(font: attr[.font] as? UIFont ?? .preferredFont(forTextStyle: art), scale: .small)
+                    zeichen.image = UIImage(systemName: "bubble.left", withConfiguration: gross)?.withTintColor(chip, renderingMode: .alwaysOriginal)
+                    let vorn = NSMutableAttributedString(attachment: zeichen)
+                    vorn.append(NSAttributedString(string: "\u{00A0}"))
+                    vorn.addAttributes(attr, range: NSRange(location: 0, length: vorn.length))
+                    m.append(vorn)
+                }
+            }
             m.append(NSAttributedString(string: stueck, attributes: attr))
         }
         return m
@@ -823,10 +828,22 @@ struct WahlText: UIViewRepresentable {
         var ganz: () -> String = { "" }
         var link: (URL) -> Void = { _ in }
         var kopiert: () -> Void = {}
+        var stand = ""
+        private var speicher: NSTextStorage?
+
+        /// Nur dieser Weg kann die Fläche hinter einem Verweis rund zeichnen.
+        func mitChips() -> UITextView {
+            let text = NSTextStorage(), satz = ChipSatz(), platz = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+            platz.widthTracksTextView = true
+            text.addLayoutManager(satz)
+            satz.addTextContainer(platz)
+            speicher = text
+            return UITextView(frame: .zero, textContainer: platz)
+        }
 
         func textView(_ t: UITextView, shouldInteractWith u: URL, in r: NSRange, interaction: UITextItemInteraction) -> Bool {
-            if interaction == .invokeDefaultAction, u.scheme == "http" || u.scheme == "https" { link(u); return false }
-            return true
+            if interaction == .invokeDefaultAction, ["http", "https", "hubai"].contains(u.scheme ?? "") { link(u); return false }
+            return u.scheme != "hubai"
         }
 
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith andere: UIGestureRecognizer) -> Bool { true }
@@ -852,6 +869,17 @@ struct WahlText: UIViewRepresentable {
             return UIMenu(children: suggestedActions + [alles])
         }
 
+    }
+}
+
+/// Zeichnet die Fläche hinter einem Verweis je Zeile als runden Chip.
+private final class ChipSatz: NSLayoutManager {
+    override func fillBackgroundRectArray(_ flaechen: UnsafePointer<CGRect>, count: Int, forCharacterRange bereich: NSRange, color: UIColor) {
+        color.setFill()
+        for i in 0..<count {
+            let f = flaechen[i].insetBy(dx: -3, dy: 1)
+            UIBezierPath(roundedRect: f, cornerRadius: min(9, f.height / 2)).fill()
+        }
     }
 }
 
@@ -1825,7 +1853,7 @@ struct FrageKarte: View {
                 if an { Image(systemName: "checkmark").font(.footnote.weight(.bold)) }
                 Text(t).font(.subheadline.weight(.semibold)).lineLimit(2)
             }
-            .foregroundColor(an || (haupt && !fertig) ? .white : stil.text)
+            .foregroundColor(an || (haupt && !fertig) ? stil.aufSende : stil.text)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 11).padding(.horizontal, 10)
             .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(an || (haupt && !fertig) ? stil.sendefarbe : stil.fl2))
@@ -2045,7 +2073,7 @@ struct FrageKarte: View {
                 ForEach(wahl, id: \.self) { o in
                     let an = gewaehlt == o.lowercased()
                     Button { waehlen(o) } label: {
-                        Text(o).font(.subheadline.weight(.medium)).foregroundColor(an ? .white : stil.text)
+                        Text(o).font(.subheadline.weight(.medium)).foregroundColor(an ? stil.aufSende : stil.text)
                             .padding(.horizontal, 14).padding(.vertical, 9)
                             .background(Capsule().fill(an ? stil.sendefarbe : stil.fl2))
                     }
@@ -2715,7 +2743,7 @@ struct VorleseLeiste: View {
         let tempo = String(format: "%g", v.tempo).replacingOccurrences(of: ".", with: ",")
         HStack(spacing: stil.neu ? 0 : 10) {
             Button { if let a = v.aktiv { v.lesen("", id: a) } } label: {
-                Image(systemName: v.pausiert && !geht ? "play.fill" : "pause.fill").font(.system(size: 12, weight: .bold)).foregroundColor(.white)
+                Image(systemName: v.pausiert && !geht ? "play.fill" : "pause.fill").font(.system(size: 12, weight: .bold)).foregroundColor(stil.aufSende)
                     .frame(width: 30, height: 30).background(Circle().fill(stil.sendefarbe))
                     .frame(width: flaeche, height: flaeche).contentShape(Rectangle())
             }
@@ -2773,6 +2801,7 @@ struct AuswahlText: UIViewRepresentable {
         let t = UITextView()
         t.isEditable = false
         t.isSelectable = true
+        t.backgroundColor = .clear
         t.font = .preferredFont(forTextStyle: .body)
         t.textContainerInset = UIEdgeInsets(top: 16, left: 14, bottom: 30, right: 14)
         t.text = text

@@ -9,14 +9,15 @@ const rand = Number(swift.match(/func eingabeTippflaeche\(_ neu: Bool\) -> some 
 
 test('Alle sechs Trefferbereiche liegen im Label bzw. vor der Mikrofon-Geste', () => {
   assert.match(swift.slice(swift.indexOf('func eingabeTippflaeche')), /func eingabeTippflaeche[^{]+\{[^{}]+\.background \{\s*if neu \{\s*Color\.clear\.contentShape\(Rectangle\(\)\)/);
-  assert.equal(34 + 2 * rand, 44);
+  const mass = Number(swift.match(/private var tastenMass: CGFloat \{ umgebung\.neu \? (\d+) : 34 \}/)[1]);
+  assert.equal(mass + 2 * rand, 44);
   const flaechen = tasten.split('.eingabeTippflaeche(umgebung.neu)');
   assert.equal(flaechen.length, 7);
   const symbole = ['"plus"', 'm.stoppen()', 'aufnahmeSenden()', '"waveform"', 'abschicken(', '"mic"'];
   for (const [i, symbol] of symbole.entries()) {
     const teil = flaechen[i].slice(flaechen[i].lastIndexOf(i === 5 ? 'private var micKnopf:' : 'Button'));
     assert.ok(teil.includes(symbol), symbol);
-    assert.match(teil, /\.frame\(width: 34, height: 34\)[^{}]*$/);
+    assert.match(teil, i === 0 ? /\.frame\(width: umgebung\.neu \? 36 : 34, height: umgebung\.neu \? 36 : 34\)[^{}]*$/ : /\.frame\(width: tastenMass, height: tastenMass\)[^{}]*(?:\{[^{}]*\}[^{}]*)*$/);
     if (i < 5) {
       assert.ok(teil.includes('} label: {'));
       assert.match(flaechen[i+1], /^\s*\}/);
@@ -26,38 +27,28 @@ test('Alle sechs Trefferbereiche liegen im Label bzw. vor der Mikrofon-Geste', (
   assert.equal(flaechen[6].trim(), '');
 });
 
-test('Kamera steht im Plus-Menü, daneben ein einziges stabiles Schreibfeld', () => {
-  const zeile = bereich.match(/HStack\(alignment: \.center, spacing: (\d+)\) \{\s*anhangMenue\s*TextField[\s\S]+?eingabeAktionen\s*\}\s*\.padding\(\.horizontal, (-?\d+)\)/);
-  assert.ok(zeile);
-  assert.equal(zeile[0].match(/TextField\(/g).length,1);
-  assert.match(zeile[0], /TextField\("Frag Hubai"[\s\S]*\.focused\(\$fokus\)[\s\S]*padding\(\.horizontal, 10\)/);
+test('Kamera steht im Plus-Menü, ein einziges stabiles Schreibfeld in einer oder zwei Zeilen', () => {
+  const bausteine = readFileSync(new URL('../Hubai/Bausteine.swift', import.meta.url), 'utf8');
+  const feld = bereich.match(/let anordnung = EingabeAnordnung\(eng: eng\)\s+anordnung \{([^]+?)\n {20}\}\n/)?.[1];
+  assert.ok(feld);
+  // Vier feste Teile: Der Wechsel zwischen einer und zwei Zeilen ordnet nur um, das Feld behält Fokus und Entwurf.
+  assert.equal(feld.match(/^ {24}\S/gm).filter(z => !z.trim().startsWith('.')).length, 4);
+  assert.match(feld, /TextField\("Frag Hubai", text: \$eingabe, axis: \.vertical\)[^]*\.focused\(\$fokus\)[^]*anhangMenue\s+ZStack\(alignment: \.leading\) \{ if !eng \{ kiKnopf[^\n]*\s+eingabeAktionen/);
+  assert.match(bausteine, /struct EingabeAnordnung: Layout[^]*guard subviews\.count == 4/);
   assert.doesNotMatch(bereich, /kameraAuf/);
   assert.match(bereich, /private var kameraFrei: Bool \{\s*!mikroBeruehrt && !druck\.aktiv && !mic\.hoert && !mic\.prueft && !mic\.sendenNachStopp\s*\}/);
-  assert.match(tasten,/guard !umgebung\.neu \|\| kameraFrei else \{ return \}\s*kameraAuf = true\s*\} label: \{ Label\("Kamera"[^\n]+\s*\.disabled\(umgebung\.neu && !kameraFrei\)/);
-  assert.match(zeile[0], /\.lineLimit\(1\.\.\.zeilenImEntwurf\).*\s+\.frame\(maxWidth: \.infinity, minHeight: 34, alignment: \.leading\)/);
-  assert.match(bereich, /\.padding\(\.horizontal, umgebung.neu \? 7 : 12\)[^{}]+\.padding\(\.horizontal, 10\)/);
+  assert.match(tasten, /guard !umgebung\.neu \|\| kameraFrei else \{ return \}\s*kameraAuf = true\s*\} label: \{ Label\("Kamera"[^\n]+\s*\.disabled\(umgebung\.neu && !kameraFrei\)/);
   assert.match(tasten, /if mic\.hoert \|\| \(leer \? !m\.belegt : umgebung\.neu\) \{\s*micKnopf\s*\}\s*if m\.laeuft && leer && !mic\.hoert/);
-  const abstand = Number(zeile[1]), aussen = 10 + 7 + Number(zeile[2]);
-  const taste = 34 + 2 * rand;
-  assert.ok(aussen >= 10);
-  for (const breite of [320, 349, 350, 375, 390, 393, 430]) {
-    for (const zustand of ['leer', 'Entwurf', 'Aufnahme', 'Stopp']) {
-      const anzahl = zustand === 'Stopp' ? 2 : 3;
-      const feld = breite - 2 * aussen - anzahl * (taste + abstand);
-      assert.ok(feld >= breite - 34 - anzahl * (34 + 6));
-      assert.ok(feld - 20 >= 146);
-      for (const schrift of [21, 42]) for (const zeilen of [1, 3, 6]) {
-        const text = Math.max(34, schrift * zeilen);
-        const hoehe = Math.max(taste, text);
-        let x = aussen;
-        for (const [w, h] of [[taste,taste], [feld,text], ...Array(anzahl - 1).fill([taste,taste])]) {
-          const y = (hoehe - h) / 2;
-          assert.ok(y >= 0 && y + h <= hoehe && x + w <= breite - aussen);
-          x += w + abstand;
-        }
-        assert.equal(x - abstand, breite - aussen);
-      }
-    }
+  const luecke = Number(bausteine.match(/static let luecke: CGFloat = (\d+)/)[1]);
+  const [, innen] = bereich.match(/\.padding\(\.horizontal, umgebung\.neu \? (\d+) : 12\)/).map(Number);
+  const [, ruhe, tippen] = bereich.match(/\.padding\(\.horizontal, umgebung\.neu \? eingabeEng \? (\d+) : (\d+) : 10\)/).map(Number);
+  assert.deepEqual([ruhe, tippen], [16, 8]);
+  // Eine Zeile ist 56 hoch: Taste 44, darum je 6
+  assert.equal(44 + 2 * innen, 56);
+  for (const breite of [320, 349, 375, 390, 430]) {
+    const eng = breite - 2 * (ruhe + innen) - 3 * 44 - 2 * luecke;
+    assert.ok(eng - 16 >= 100, `Platz für „Frag Hubai“ bei ${breite}: ${eng}`);
+    assert.ok(breite - 2 * (tippen + innen) - 16 >= 0.85 * breite - 16, 'beim Schreiben fast die ganze Breite');
   }
 });
 

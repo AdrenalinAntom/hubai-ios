@@ -22,7 +22,7 @@ let HINTERGRUND: UIColor = {
     if let hx = UserDefaults.standard.string(forKey: "hubaiFarbe"), hx.count == 7, let v = UInt32(hx.dropFirst(), radix: 16) {
         return UIColor(red: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255, blue: CGFloat(v & 0xFF) / 255, alpha: 1)
     }
-    return UIColor(red: 0x0B / 255, green: 0x0D / 255, blue: 0x12 / 255, alpha: 1)
+    return Grund.bg.ui(hell: false)
 }()
 /// Schrift, die auf dieser Farbe lesbar ist (die Designs sind mal hell, mal dunkel)
 func schriftAuf(_ farbe: UIColor) -> UIColor {
@@ -622,9 +622,9 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         startBild.text = "Hubai"
         startBild.font = .preferredFont(forTextStyle: .largeTitle)
         startBild.textAlignment = .center
-        startBild.backgroundColor = .systemBackground
-        startBild.textColor = .label
-        lade.color = .secondaryLabel
+        startBild.backgroundColor = HINTERGRUND
+        startBild.textColor = schriftAuf(HINTERGRUND)
+        lade.color = schriftAuf(HINTERGRUND).withAlphaComponent(0.6)
         view.addSubview(startBild)
         // Kreisel nur, wenn es wirklich dauert
         lade.hidesWhenStopped = true
@@ -1170,7 +1170,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         case "aussehen":
             // Hell/Dunkel der App auch für Statusleiste und Hintergrund
             hell = d["hell"] as? Bool ?? false
-            var farbe = hell ? UIColor(red: 0xF4 / 255, green: 0xF5 / 255, blue: 0xF8 / 255, alpha: 1) : HINTERGRUND
+            var farbe = hell ? Grund.bg.ui(hell: true) : HINTERGRUND
             // Genau die Farbe des Designs (Ozean, Wald …), damit beim Laden und Wechseln nichts aufblitzt
             if let hx = d["farbe"] as? String, hx.count == 7, hx.hasPrefix("#"), let v = UInt32(hx.dropFirst(), radix: 16) {
                 farbe = UIColor(red: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255, blue: CGFloat(v & 0xFF) / 255, alpha: 1)
@@ -1195,9 +1195,8 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             let roh = d["knoepfe"] as? [[String: Any]] ?? []
             let k = roh.map { LeistenKnopf(id: $0["id"] as? String ?? "", titel: $0["titel"] as? String ?? "", symbol: $0["symbol"] as? String ?? "circle", an: $0["an"] as? Bool ?? false, farbe: UIColor(hubaiHex: $0["farbe"] as? String)) }
             let neu = d["neu"] as? Bool == true
-            let grund = neu ? d["fl"] : d["bg"]
             leiste.setzen(k, akzent: UIColor(hubaiHex: d["akzent"] as? String),
-                          hintergrund: UIColor(hubaiHex: grund as? String), hubai: d["hubai"] as? Int,
+                          hintergrund: UIColor(hubaiHex: d["bg"] as? String), hubai: d["hubai"] as? Int,
                           neu: neu, ruhig: d["ruhig"] as? Bool == true, ziel: d["ziel"] as? Int)
             leisteLegen()
             let sichtbar = (d["sichtbar"] as? Bool ?? true) && (neu || !k.isEmpty)

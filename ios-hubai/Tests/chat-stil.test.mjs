@@ -40,7 +40,7 @@ test('Eigener Text, Live-Absatz, beide Listen, Zitat und fertiger Text teilen di
   assert.equal(block.match(/Text\(ChatParser.inline\((t|rest|e\.0)\)\).font\(schrift.text\(stil\)\)/g)?.length, 4);
   assert.match(block, /font\(schrift.text\(stil\).weight\(.semibold\).monospacedDigit\(\)\)/);
   assert.equal(block.match(/wahl\((t|rest|e\.0), .body/g)?.length, 4);
-  assert.match(block, /WahlText\(text: ChatParser.inline\(t\), art: stilArt, punkte: schrift.punkte\(stil\)/);
+  assert.match(block, /let inhalt = ChatParser.inline\(t\)[^]*WahlText\(text: inhalt, chips: chips, art: stilArt, punkte: schrift.punkte\(stil\)/);
   assert.match(nativ, /TechnikEinklapper\(stil: stil\) \{ AntwortInhalt\(text: t.technik, stil: stil/);
   assert.match(inhalt, /Self.bauen\(text, art: art, punkte: punkte/);
   assert.match(inhalt, /\.font: schrift\(art, punkte: punkte/);

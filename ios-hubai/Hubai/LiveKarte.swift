@@ -844,7 +844,7 @@ struct LiveKarte: View {
     private func knopf(_ t: String, _ symbol: String, voll: Bool, _ tun: @escaping () -> Void) -> some View {
         Button(action: tun) {
             Label(t, systemImage: symbol).font(.subheadline.weight(.semibold))
-                .foregroundColor(voll ? .white : .red)
+                .foregroundColor(voll ? stil.aufSende : .red)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .background(voll ? stil.sendefarbe : Color.red.opacity(0.12), in: Capsule())
                 .contentShape(Capsule())

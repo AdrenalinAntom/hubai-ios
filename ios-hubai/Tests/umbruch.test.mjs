@@ -14,10 +14,10 @@ const zahl = (s, re) => Number(s.match(re)?.[1]);
 
 test('Nur die neue Blase schaltet Verlauf, Technik und Live um', () => {
   assert.ok(chat.includes('enum AntwortUmbruch: EnvironmentKey {\n    static let defaultValue = false'));
-  assert.ok(blase.includes('.environment(\\.antwortUmbruch, true)'));
+  assert.ok(blase.includes('environment(\\.antwortUmbruch, true)'));
   assert.equal(chat.match(/@Environment\(\\\.antwortUmbruch\)/g)?.length, 2);
-  assert.match(nativ, /live: true\)\.antwortBlase\(stil, kugel: \.denkt\)/);
-  assert.match(nativ, /antwortKern\(text, n, i\)\.antwortBlase\(stil, kugel: letzte && !m\.laeuft \? \.ruhe : nil\)/);
+  assert.match(nativ, /live: true\)\.antwortBlase\(stil\)/);
+  assert.match(nativ, /antwortKern\(text, n, i\)\.antwortBlase\(stil\)/);
   assert.match(nativ, /TechnikEinklapper.*AntwortInhalt/);
   assert.match(code, /if umbruch \{\s*umbrochen\s*\} else \{[\s\S]*ScrollView\(\.horizontal/);
   assert.match(chat, /if umbruch \{\s*AntwortTabelle\(kopf: kopf, zeilen: zeilen, stil: stil\)\s*\} else \{\s*bisher/);
@@ -55,10 +55,10 @@ test('Spalten aus allen Zeilen, eindeutige Titel und formatierte Werte in beiden
 // auswerten, damit seitliches Scrollen im Ausgangsstand messbar fehlschlägt.
 for (const art of ['Code', 'Tabelle']) for (const live of [false, true]) {
   test(art + (live ? ' live' : ' im Verlauf') + ' bleibt in der Blase', () => {
-    const aktiv = blase.includes('.environment(\\.antwortUmbruch, true)') &&
-      nativ.includes((live ? 'live: true)' : 'antwortKern(text, n, i)') + '.antwortBlase(stil,');
+    const aktiv = blase.includes('environment(\\.antwortUmbruch, true)') &&
+      nativ.includes((live ? 'live: true)' : 'antwortKern(text, n, i)') + '.antwortBlase(stil)');
     for (const breite of [320,390,430]) for (const em of [8,25]) {
-      const platz = breite - 32 - 2*zahl(blase,/horizontal, (\d+)/) - zahl(blase,/trailing, (\d+)/);
+      const platz = breite - 32 - 2*zahl(blase,/horizontal, (\d+)/);
       const alt = art === 'Code' ? 120*em : breite - zahl(chat,/UIScreen.main.bounds.width - (\d+)/);
       const rand = art === 'Code' ? zahl(neu,/\.padding\((\d+)\)/) : zahl(liste,/\.padding\((\d+)\)/);
       const passt = aktiv && (art === 'Code' ? neu.includes('horizontal: false, vertical: true') :

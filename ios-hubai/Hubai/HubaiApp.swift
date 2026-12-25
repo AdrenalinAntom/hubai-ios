@@ -645,7 +645,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         leiste.isHidden = true
         leiste.alpha = 0
         leiste.tippen = { [weak self] ziel in self?.uebergabe("leiste", ziel) }
-        leiste.liveStart = { [weak self] in self?.kugelGespräch() }
+        leiste.liveStart = { [weak self] in _ = self?.kugelGespräch() }
         leiste.hubai = { [weak self] in self?.uebergabe("fab") }
         leiste.lang = { [weak self] in self?.uebergabe("lang") }
         leiste.fabMenue = { [weak self] art in self?.uebergabe("fab", art) }
@@ -1295,6 +1295,13 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
                 }
                 self.chatOeffnen(d, chat: chat, anfrage: anfrage)
             }
+        case "live-start":
+            // Blase auf der Seite gedrückt gehalten: gleich das Gespräch, ohne den neuen Chat davor (Antonius 25.12.)
+            var ort: CGRect?
+            if let x = d["x"] as? Double, let y = d["y"] as? Double, let b = d["b"] as? Double, let h = d["h"] as? Double, b > 0, h > 0 {
+                ort = web.convert(CGRect(x: x, y: y, width: b, height: h), to: nil)
+            }
+            if kugelGespräch(vonSeite: true, ort: ort) { antwort(id, [:]) } else { fehler(id, "Gerade nicht möglich") }
         case "faceid": faceID(grund: d["grund"] as? String ?? "Tresor öffnen", id: id)
         case "hp-merken":
             if let pw = d["passwort"] as? String, !pw.isEmpty, Schluessel.speichern(pw) { antwort(id, [:]) } else { fehler(id, "Merken ging nicht") }
@@ -1444,20 +1451,22 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         oben.present(vc, animated: true)
     }
 
-    private func kugelGespräch() {
-        guard leiste.neu, leisteAn, geladen, nimmtWeitereZieleAn, !chatWechsel,
-              presentedViewController == nil, linkLaeuft == nil else { return }
+    /// ort (im Fenster): Kugel auf der Seite, von dort wächst das Gespräch auf. Sonst aus der Leiste.
+    @discardableResult
+    private func kugelGespräch(vonSeite: Bool = false, ort: CGRect? = nil) -> Bool {
+        guard leiste.neu, leisteAn || vonSeite, geladen, nimmtWeitereZieleAn, !chatWechsel,
+              presentedViewController == nil, linkLaeuft == nil else { return false }
         chatWechsel = true
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         uebergabe("chat", "live") { [weak self] ok in
             guard let self else { return }
             self.chatWechsel = false
-            guard ok, self.leiste.neu, self.leisteAn, self.nimmtWeitereZieleAn,
+            guard ok, self.leiste.neu, self.leisteAn || vonSeite, self.nimmtWeitereZieleAn,
                   self.presentedViewController == nil else { self.weitergeben(); return }
             self.view.endEditing(true)
             let stil = ChatStil.aus(["neu": true, "chat_ruhig": self.leiste.ruhig], akzent: AKZENT, hintergrund: HINTERGRUND, hell: false)
             let bewegt = !UIAccessibility.isReduceMotionEnabled && !stil.wenigBewegung
-            let vc = KugelGespräch(leiste: self.leiste, stil: stil) { [weak self] chat in
+            let vc = KugelGespräch(leiste: self.leiste, ort: ort, stil: stil) { [weak self] chat in
                 guard let self, let live = self.presentedViewController as? KugelGespräch else { return }
                 live.dismiss(animated: bewegt) {
                     // Wie nach dem Gespräch oben: Die Mitschrift steht als Chat da. Über einem Entwurf bleibt die Seite stehen.
@@ -1467,6 +1476,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             }
             self.present(vc, animated: bewegt)
         }
+        return true
     }
 
     // MARK: Nativer Chat (Hülle 8, Entwürfe C1–C5, H1–H5)

@@ -46,7 +46,7 @@ test('Live aus der Leiste nutzt die geschützte Übergabe und lässt Entwürfe s
   assert.deepEqual(ziele,[]);
   fertig('A');
   assert.deepEqual(ziele,[{b:'hubai',id:'A'}]);
-  assert.match(lesen('HubaiApp'),/func kugelGespräch\(\)[\s\S]*?uebergabe\("chat", "live"\)/);
+  assert.match(lesen('HubaiApp'),/func kugelGespräch\([\s\S]*?uebergabe\("chat", "live"\)/);
 });
 
 test('Unten gedrückt halten öffnet dasselbe Gespräch wie oben, es wächst aus der Kugel', () => {
@@ -59,10 +59,26 @@ test('Unten gedrückt halten öffnet dasselbe Gespräch wie oben, es wächst aus
   assert.match(uebergang, /leiste\?\.kugelOrt\(in: buehne\)/);
   assert.equal(uebergang.match(/kontext\.completeTransition\(!kontext\.transitionWasCancelled\)/g).length, 2, 'endet auf jedem Weg');
   assert.match(uebergang, /setCompletionBlock \{\s+bild\.layer\.mask = nil/);
-  const app = lesen('HubaiApp'), start = app.slice(app.indexOf('private func kugelGespräch()'));
+  const app = lesen('HubaiApp'), start = app.slice(app.indexOf('private func kugelGespräch('));
   assert.match(start, /let bewegt = !UIAccessibility\.isReduceMotionEnabled && !stil\.wenigBewegung/);
   assert.match(start, /self\.present\(vc, animated: bewegt\)/);
   assert.match(start, /live\.dismiss\(animated: bewegt\) \{[\s\S]{0,300}?if let chat \{ self\.uebergabe\("chat", "fertig:" \+ chat\) \}/);
+});
+
+test('Blase auf der Seite gedrückt halten: das Gespräch kommt direkt, ohne den neuen Chat davor', () => {
+  const app = lesen('HubaiApp'), fall = app.slice(app.indexOf('case "live-start":'), app.indexOf('case "faceid":'));
+  assert.match(fall, /if kugelGespräch\(vonSeite: true, ort: ort\) \{ antwort\(id, \[:\]\) \} else \{ fehler\(id, /, 'geht es nicht, nimmt die Seite den alten Weg');
+  assert.doesNotMatch(fall, /chatOeffnen|ChatController/);
+  const web = readFileSync(new URL('../../homeserver/hausmeister/zentrale-lib/hubai-app.js', import.meta.url), 'utf8');
+  const f = web.slice(web.indexOf('function gespraechStarten('), web.indexOf("const d=document.createElement('dialog');", web.indexOf('function gespraechStarten(')));
+  const gerufen = [], fab = [];
+  const starten = (geht) => new Function('NATIV_CHAT8', 'nativ', 'window', f + '}; return gespraechStarten;')(() => true,
+    (art, daten) => { gerufen.push([art, daten]); return geht ? Promise.resolve() : Promise.reject(new Error('unbekannt: ' + art)); }, { hubaiFab: (a) => fab.push(a) });
+  starten(true)({ ort: { left: 1, top: 2, width: 3, height: 4 } });
+  starten(true)(new Event('click'));
+  assert.deepEqual(gerufen, [['live-start', { x: 1, y: 2, b: 3, h: 4 }], ['live-start', {}]]);
+  return new Promise((ok) => setTimeout(ok, 5)).then(() => { assert.deepEqual(fab, []); starten(false)(); return new Promise((ok) => setTimeout(ok, 5)); })
+    .then(() => assert.deepEqual(fab, ['sprache'], 'ältere App: bisheriger Weg'));
 });
 
 const sprache = extras.split('final class SprachSteuerung:')[1].split('\n}')[0];

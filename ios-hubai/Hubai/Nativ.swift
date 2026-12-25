@@ -5275,9 +5275,11 @@ final class KugelGespräch: UIHostingController<SprachModus>, UIViewControllerTr
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .portrait }   // wie die Seite darunter
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
     private weak var leiste: HubaiLeiste?
+    private let ort: CGRect?   // Kugel auf der Seite statt in der Leiste
 
-    init(leiste: HubaiLeiste, stil: ChatStil, schliessen: @escaping (String?) -> Void) {
+    init(leiste: HubaiLeiste, ort: CGRect? = nil, stil: ChatStil, schliessen: @escaping (String?) -> Void) {
         self.leiste = leiste
+        self.ort = ort
         let chat = ChatModell(id: "neu", titel: "Live-Gespräch")
         chat.neuesAussehen = true
         super.init(rootView: SprachModus(m: chat, stil: stil, schliessen: { schliessen(chat.istNeu ? nil : chat.id) }))
@@ -5292,10 +5294,10 @@ final class KugelGespräch: UIHostingController<SprachModus>, UIViewControllerTr
     @MainActor required dynamic init?(coder: NSCoder) { fatalError() }
 
     func animationController(forPresented presented: UIViewController, presenting: UIViewController, source: UIViewController) -> UIViewControllerAnimatedTransitioning? {
-        KugelUebergang(auf: true, leiste: leiste)
+        KugelUebergang(auf: true, leiste: leiste, ort: ort)
     }
     func animationController(forDismissed dismissed: UIViewController) -> UIViewControllerAnimatedTransitioning? {
-        KugelUebergang(auf: false, leiste: leiste)
+        KugelUebergang(auf: false, leiste: leiste, ort: ort)
     }
 }
 
@@ -5303,7 +5305,8 @@ final class KugelGespräch: UIHostingController<SprachModus>, UIViewControllerTr
 private final class KugelUebergang: NSObject, UIViewControllerAnimatedTransitioning {
     private let auf: Bool
     private weak var leiste: HubaiLeiste?
-    init(auf: Bool, leiste: HubaiLeiste?) { self.auf = auf; self.leiste = leiste }
+    private let von: CGRect?
+    init(auf: Bool, leiste: HubaiLeiste?, ort: CGRect? = nil) { self.auf = auf; self.leiste = leiste; von = ort }
 
     func transitionDuration(using kontext: UIViewControllerContextTransitioning?) -> TimeInterval { auf ? 0.42 : 0.34 }
 
@@ -5317,7 +5320,7 @@ private final class KugelUebergang: NSObject, UIViewControllerAnimatedTransition
             bild.frame = kontext.finalFrame(for: vc)
             buehne.addSubview(bild)
         }
-        let ort = leiste?.kugelOrt(in: buehne) ?? CGRect(x: buehne.bounds.midX - 22, y: buehne.bounds.maxY - 80, width: 44, height: 44)
+        let ort = von.map { buehne.convert($0, from: nil) } ?? leiste?.kugelOrt(in: buehne) ?? CGRect(x: buehne.bounds.midX - 22, y: buehne.bounds.maxY - 80, width: 44, height: 44)
         let weit = hypot(max(ort.midX, buehne.bounds.width - ort.midX), max(ort.midY, buehne.bounds.height - ort.midY))
         let klein = UIBezierPath(ovalIn: ort).cgPath
         let gross = UIBezierPath(ovalIn: CGRect(x: ort.midX - weit, y: ort.midY - weit, width: 2 * weit, height: 2 * weit)).cgPath

@@ -1,14 +1,13 @@
 // Hubai – iPhone-App für Antonius' Hubai-Zentrale (nur im Tailnet erreichbar, Tailscale muss an sein).
 // Die Oberfläche kommt von hubai (homeserver/hausmeister/zentrale-lib/hubai-app.js). Diese Hülle gibt ihr,
 // was eine Webseite nicht kann: Spracherkennung am iPhone, Face ID + Schlüsselbund fürs Hauptpasswort,
-// Teilen-Menü, Datei-Vorschau (QuickLook) und Push-Mitteilungen (APNs). Brücke: window.webkit.messageHandlers.hubai ⇄ window.hubaiNativ().
+// Teilen-Menü, Dateien ansehen (DateiFenster.swift) und Push-Mitteilungen (APNs). Brücke: window.webkit.messageHandlers.hubai ⇄ window.hubaiNativ().
 import UIKit
 import WebKit
 import Speech
 import AVFoundation
 import LocalAuthentication
 import Security
-import QuickLook
 import SafariServices
 import UserNotifications
 import CoreLocation
@@ -83,6 +82,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         return true
     }
     private var hauptController: HubaiController? { (window?.rootViewController as? UINavigationController)?.viewControllers.first as? HubaiController }
+    /// Der Sichtschutz liegt gerade über allem.
+    var abgedeckt: Bool { schutz.superview != nil }
     // Sichtschutz: im App-Umschalter keine Passwörter oder Kontostände zeigen
     private let schutz: UIView = {
         let v = UIView(); v.backgroundColor = HINTERGRUND
@@ -250,6 +251,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         while let vc = oben {
             (vc as? ChatController)?.modell.sperren()
             (vc as? ChatController)?.mikro.abbrechen(auchAbgabe: true)
+            (vc as? DateiFenster)?.beenden()
             vc.viewIfLoaded?.isUserInteractionEnabled = false
             vc.viewIfLoaded?.isHidden = true
             oben = vc.presentedViewController
@@ -301,6 +303,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
     func pausieren() {
         dateiAbbrechen()
         Push.sprachstart.verwerfen()
+        dateiFenster?.pausieren()
         zugangErneut?.removeFromSuperview()
         rueckkehrPruefen = nil
         chatSchutz.pausieren()
@@ -357,6 +360,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
                 },
                 schliessen: self.ansichtenSperren, verdecken: self.verdecken,
                 aufdecken: { schutz.removeFromSuperview() })
+            self.dateiFenster?.weiter()
             self.weitergeben()
         }
         // Ein neues Dokument und jede neue Zugangsmeldung entwerten die
@@ -1075,7 +1079,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         }
         decisionHandler(.allow)
     }
-    // target=_blank: Dateien aus der Ablage in QuickLook, alles andere in Safari
+    // target=_blank: Dateien aus der Ablage im Datei-Fenster, alles andere in Safari
     func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures f: WKWindowFeatures) -> WKWebView? {
         if let url = a.request.url {
             if istZentrale(url) && url.path.hasPrefix("/z/datei/") { vorschau(url) } else { UIApplication.shared.open(url) }
@@ -1139,7 +1143,10 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
                 deckel.removeFromSuperview()
                 deckel.image = nil
                 if aktiv { ansichtenSperren() }
-                else if !erlaubt { (presentedViewController as? ChatController)?.modell.sperren() }
+                else if !erlaubt {
+                    (presentedViewController as? ChatController)?.modell.sperren()
+                    dateiFenster?.beenden()
+                }
             }
             rueckkehrPruefen?()
         case "bedienbar":
@@ -1352,15 +1359,6 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
     }
 
     // MARK: Teilen + Vorschau
-    // Quick Look hält die Datenquelle nur schwach. Jedes Blatt behält seine eigene Zuordnung.
-    private final class VorschauQuelle: NSObject, QLPreviewControllerDataSource {
-        let datei: NSURL
-        init(_ url: URL) { datei = url as NSURL; super.init() }
-        func numberOfPreviewItems(in c: QLPreviewController) -> Int { 1 }
-        func previewController(_ c: QLPreviewController, previewItemAt i: Int) -> QLPreviewItem { datei }
-    }
-    private let vorschauQuellen = NSMapTable<QLPreviewController, VorschauQuelle>.weakToStrongObjects()
-
     private struct DateiStand: Equatable {
         let seite, zugang, lauf, sperre: UUID
         let adresse: URL?
@@ -1376,7 +1374,6 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
     }
     private static let dateiLaedt = "Datei wird geladen …"
     private var dateiAuftrag: UUID?
-    private var vorschauLaedt: (auftrag: UUID?, adresse: URL)?
     private var dateiDownload: URLSessionDownloadTask?
     private func dateiAbbrechen() {
         dateiAuftrag = nil
@@ -1388,7 +1385,10 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         let oben = oberster
         guard let stand = dateiStand, url.scheme == "https", istZentrale(url),
               !oben.isBeingDismissed, oben.presentedViewController == nil,
-              id == nil || oben === self else { return fehler(id, "abgebrochen") }
+              id == nil || oben === self else {
+            if id == nil { (presentedViewController as? ChatController)?.modell.melden("Das geht gerade nicht. Bitte versuch es gleich noch einmal.", 4) }
+            return fehler(id, "abgebrochen")
+        }
         dateiAbbrechen()
         let nr = UUID()
         dateiAuftrag = nr
@@ -1541,17 +1541,36 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             self.antwort(nr, [:])
         }
     }
+    /// Das Fenster steht sofort da, geladen wird darin (DateiFenster.swift). Im offenen Chat zählt nur dessen eigene Sperre:
+    /// Was er dort sieht und antippt, darf er auch öffnen. Geht es trotzdem nicht, steht das da, statt dass nichts passiert.
     private func vorschau(_ url: URL) {
-        // Zweiter Tipp auf dieselbe Datei, die schon lädt: nicht von vorn anfangen
-        if let v = vorschauLaedt, v.adresse == url, v.auftrag != nil, v.auftrag == dateiAuftrag { return }
-        defer { vorschauLaedt = (dateiAuftrag, url) }
-        holen(url, name: nil, id: nil) { datei, oben in
-            let ql = QLPreviewController()
-            let quelle = VorschauQuelle(datei)
-            self.vorschauQuellen.setObject(quelle, forKey: ql)
-            ql.dataSource = quelle
-            oben.present(ql, animated: true)
+        guard url.scheme == "https", istZentrale(url) else { return }
+        let chat = presentedViewController as? ChatController
+        var oben = oberster
+        if let chat, oben.viewIfLoaded?.window == nil, chat.viewIfLoaded?.window != nil {
+            chat.dismiss(animated: false)   // ein Blatt, das schon weg ist, aber noch als offen gilt
+            oben = chat
         }
+        guard !(oben is DateiFenster) else { return }   // doppelt getippt
+        let darf = chat.map { !$0.modell.gesperrt } ?? (dateiStand != nil)
+        if darf, !oben.isBeingDismissed {
+            dateiAbbrechen()
+            let f = DateiFenster(url: url, hell: chat == nil ? hell : oben.traitCollection.userInterfaceStyle == .light,
+                                 grund: chat?.view.backgroundColor ?? view.backgroundColor ?? HINTERGRUND) { [weak chatModell = chat?.modell] in
+                chatModell?.gesperrt != true && (UIApplication.shared.delegate as? AppDelegate)?.abgedeckt != true
+            }
+            oben.present(f, animated: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { if !f.erschienen { self.dateiGehtNicht() } }
+        } else { dateiGehtNicht() }
+    }
+    private func dateiGehtNicht() {
+        let text = "Die Datei lässt sich gerade nicht öffnen. Bitte versuch es gleich noch einmal."
+        if let chat = presentedViewController as? ChatController { chat.modell.melden(text, 4) } else { senden(["art": "meldung", "text": text]) }
+    }
+    private var dateiFenster: DateiFenster? {
+        var v = presentedViewController
+        while let vc = v { if let f = vc as? DateiFenster { return f }; v = vc.presentedViewController }
+        return nil
     }
 }
 

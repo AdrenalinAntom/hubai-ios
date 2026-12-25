@@ -323,18 +323,72 @@ test('Zwei Auswahlen, Kamera, Einfügen und Datei behalten ihre Plätze in jeder
 
 const app = readFileSync(new URL('../Hubai/HubaiApp.swift', import.meta.url), 'utf8');
 const datei = app.slice(app.indexOf('// MARK: Teilen + Vorschau'), app.indexOf('private func kugelGespräch'));
+const fenster = readFileSync(new URL('../Hubai/DateiFenster.swift', import.meta.url), 'utf8');
 const vorschau = app.slice(app.indexOf('private func vorschau(_ url: URL)'), app.indexOf('/// Ohne die Browser-Leiste'));
 
 test('Jede QuickLook-Ansicht liest ausschließlich ihre eigene Datei', () => {
-  assert.doesNotMatch(app, /var vorschauDatei:/);
-  assert.match(datei, /final class VorschauQuelle: NSObject, QLPreviewControllerDataSource/);
-  assert.match(datei, /let datei: NSURL/);
-  assert.match(datei, /NSMapTable<QLPreviewController, VorschauQuelle>\.weakToStrongObjects/);
-  assert.match(vorschau, /setObject\(quelle, forKey: ql\)\s*ql\.dataSource = quelle/);
+  assert.doesNotMatch(app, /QLPreviewController/);
+  assert.match(fenster, /func makeCoordinator\(\) -> Quelle \{ Quelle\(datei\) \}/);
+  assert.match(fenster, /c\.dataSource = context\.coordinator/);
+  assert.match(fenster, /final class Quelle: NSObject, QLPreviewControllerDataSource \{\s*let datei: NSURL/);
 });
 
-test('Vorschau und Teilen verwenden dieselbe Sperre gegen verspätete Rückmeldungen', () => {
-  assert.match(vorschau, /holen\(url, name: nil, id: nil\)/);
+test('Antippen öffnet das Datei-Fenster sofort, geladen wird erst darin', () => {
+  assert.doesNotMatch(vorschau, /holen\(|completionHandler/);
+  assert.match(vorschau, /url\.scheme == "https", istZentrale\(url\)/);
+  assert.match(vorschau, /chat\.map \{ !\$0\.modell\.gesperrt \} \?\? \(dateiStand != nil\)/, 'im Chat zählt dessen eigene Sperre');
+  assert.match(vorschau, /oben\.present\(f, animated: true\)\s*DispatchQueue\.main\.asyncAfter\(deadline: \.now\(\) \+ 1\) \{ if !f\.erschienen \{ self\.dateiGehtNicht\(\) \} \}\s*\} else \{ dateiGehtNicht\(\) \}/);
+  // Kein stiller Abbruch: Geht das Fenster nicht auf, steht das im Chat oder auf der Seite.
+  assert.match(vorschau, /let text = "Die Datei lässt sich gerade nicht öffnen[^]*chat\.modell\.melden\(text, 4\)[^]*"meldung"/);
+  assert.match(fenster, /override func viewDidLoad\(\) \{[^}]*modell\.laden\(\)/);
+  assert.match(fenster, /if isBeingDismissed \|\| presentingViewController == nil \{ modell\.ende\(\) \}/);
+});
+
+test('Video und Ton spielen beim Laden, mit dem Geräte-Schlüssel nur für die eigene Adresse', () => {
+  assert.match(fenster, /if art\.spielt && !ganz \{ return abspielen\(url\) \}/);
+  assert.match(fenster, /if quelle\.host == Verbindung\.oeffentlich\.host, let c = Verbindung\.cookie \{ wahl\[AVURLAssetHTTPCookiesKey\] = \[c\] \}/);
+  assert.match(fenster, /allowsPictureInPicturePlayback = false/);
+  assert.equal(fenster.match(/Weckwort\.shared\.pause\(\)/g).length, 1);
+  assert.equal(fenster.match(/Weckwort\.shared\.weiter\(\)/g).length, 1);
+});
+
+test('Unter dem Sichtschutz spielt nichts und geht kein Teilen-Blatt auf, bei einer Sperre ist sofort Ruhe', () => {
+  assert.match(app, /var abgedeckt: Bool \{ schutz\.superview != nil \}/);
+  assert.match(vorschau, /chatModell\?\.gesperrt != true && \(UIApplication\.shared\.delegate as\? AppDelegate\)\?\.abgedeckt != true/);
+  assert.deepEqual([...fenster.matchAll(/.*\.play\(\).*/g)].map(m => m[0].trim()), [
+    'if unterbrochen { laden() } else if spieltGleich { spieltGleich = false; spieler?.play() }',
+    'if darf() { spieler?.play() } else { spieltGleich = true }',
+  ]);
+  assert.match(fenster, /private func teilen\(_ datei: URL\) \{\s*guard darf\(\) else \{ teilenWartet = datei; return \}/);
+  assert.match(app, /func ansichtenSperren\(\) \{[^]*?\(vc as\? DateiFenster\)\?\.beenden\(\)[^]*?dismiss\(animated: false\)/);
+  assert.match(app, /aufdecken: \{ schutz\.removeFromSuperview\(\) \}\)\s*self\.dateiFenster\?\.weiter\(\)/, 'erst nach der Freigabe geht es weiter');
+  assert.match(fenster, /func ende\(\) \{\s*unterbrochen = false/);
+  assert.match(app, /func pausieren\(\) \{\s*dateiAbbrechen\(\)[^}]*dateiFenster\?\.pausieren\(\)/);
+  assert.match(fenster, /timeControlStatus != \.paused else \{ return \}\s*s\.pause\(\)\s*spieltGleich = true/);
+  assert.match(app, /else if !erlaubt \{\s*\(presentedViewController as\? ChatController\)\?\.modell\.sperren\(\)\s*dateiFenster\?\.beenden\(\)/);
+  assert.match(fenster, /if self\.darf\(\) \{ self\.hinweis = e\.text \} else \{ self\.hinweisWartet = e\.text \}/);
+  // Teilen löst nie den Abruf ab, auf den das Fenster gerade wartet, sonst lüde es für immer.
+  assert.match(fenster, /var teilbar: Bool \{ !\(zustand == \.laedt && \(ganz \|\| !art\.spielt\)\) \}/);
+  assert.match(fenster, /guard !holtZumTeilen, teilbar else \{ return \}/);
+  assert.match(fenster, /private func medienWeg\(\) \{\s*spieltGleich = false/);
+  assert.match(fenster, /updatesNowPlayingInfoCenter = false/);
+});
+
+test('Jeder Fehler im Datei-Fenster steht als Satz da und lässt sich wiederholen', () => {
+  const texte = [...fenster.matchAll(/DateiFehler\(text: "([^"]+)"/g)].map(m => m[1]);
+  assert.ok(texte.length >= 9);
+  for (const t of texte) {
+    assert.match(t, /\.$/);
+    assert.doesNotMatch(t, /HTTP|Status|Error|Server|URL|\d{3}/, t);
+  }
+  assert.match(fenster, /case \.fehler\(let t\):[^]*Text\(verbatim: t\)[^]*Button\("Nochmal versuchen"\) \{ m\.laden\(\) \}/);
+  assert.match(fenster, /case \.failure\(let e\): self\.scheitern\(e\)/);
+  // Eine späte Antwort gehört nie zu einem neueren Versuch, und ihre Datei bleibt nicht liegen.
+  assert.match(fenster, /guard let self, self\.lauf == nr else \{\s*if case \.success\(let f\) = ergebnis \{ Self\.weg\(f\) \}\s*return/);
+  assert.match(fenster, /func ende\(\) \{[^]*aufgabe\?\.cancel\(\)[^]*Self\.weg\(datei\)/);
+});
+
+test('Teilen verwirft verspätete Rückmeldungen', () => {
   assert.match(datei, /holen\(url, name: name, id: id\)/);
   assert.match(datei, /dateiDownload\?\.cancel\(\)/);
   assert.match(app, /func pausieren\(\) \{\s*dateiAbbrechen\(\)/);

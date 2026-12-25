@@ -70,7 +70,7 @@ struct ChatStil {
 // MARK: - Was der Chat-Bildschirm für die Karten tun kann
 
 struct ChatAktionen {
-    var oeffnen: (URL) -> Void = { _ in }                 // Datei groß ansehen (QuickLook)
+    var oeffnen: (URL) -> Void = { _ in }                 // Datei groß ansehen (DateiFenster)
     var teilen: (URL, String?) -> Void = { _, _ in }      // Datei laden und Teilen-Menü
     var gehe: ([String: Any]) -> Void = { _ in }          // Seite der App öffnen (Dateien, Vorgänge …)
     var web: (URL) -> Void = { _ in }                     // Webseite in der App öffnen

@@ -117,7 +117,7 @@ enum ChatBlock: Identifiable {
     case link(URL, String?)
     case bilder([String])
     case datei(String)
-    case karte(String, String)                  // ordner, vorgang, passwort, angebot, kauf, balken, quellen
+    case karte(String, String)                  // ordner, vorgang, passwort, angebot, kauf, app, balken, quellen
     case frage(String, String, Int)             // art (frage|zahlung), wert, Nummer
 
     var id: String {
@@ -421,6 +421,7 @@ final class BildLader {
     static let shared = BildLader()
     private let cache = NSCache<NSURL, UIImage>()
     private var laufend: [URL: [(UIImage?) -> Void]] = [:]
+    private var fehlt = Set<URL>()     // hubai hat geantwortet, aber ohne Bild (gelöscht, kein Bild): Warten hilft nicht
     init() { cache.totalCostLimit = 120 * 1024 * 1024 }
 
     func sofort(_ u: URL) -> UIImage? { cache.object(forKey: u as NSURL) }
@@ -432,8 +433,9 @@ final class BildLader {
             self.laufend[u] = [fertig]
             var r = URLRequest(url: u, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 60)
             r.setValue("1", forHTTPHeaderField: "x-zentrale")
-            URLSession.shared.dataTask(with: r) { d, _, _ in
+            URLSession.shared.dataTask(with: r) { d, antwort, netzfehler in
                 var bild: UIImage? = nil
+                let code = d == nil || netzfehler != nil ? 0 : (antwort as? HTTPURLResponse)?.statusCode ?? 0
                 if let d = d, let b = UIImage(data: d) {
                     // groß genug fürs Vollbild, aber nicht riesig im Speicher
                     bild = b.preparingThumbnail(of: BildLader.zielGroesse(b.size)) ?? b
@@ -441,10 +443,29 @@ final class BildLader {
                 }
                 DispatchQueue.main.async {
                     let l = self.laufend.removeValue(forKey: u) ?? []
+                    if bild == nil, BildLader.endgueltig(code) { self.fehlt.insert(u) } else { self.fehlt.remove(u) }
                     for f in l { f(bild) }
                 }
             }.resume()
         }
+    }
+    /// Diese Antwort ändert sich nicht durch Warten. Anmeldung, Zeitüberschreitung, zu viele Anfragen und Serverfehler dagegen schon.
+    static func endgueltig(_ code: Int) -> Bool { (200..<500).contains(code) && ![401, 408, 429].contains(code) }
+
+    /// Im schwachen Netz von selbst weiter versuchen, solange das Bild zu sehen ist. `hakt` kommt nach jedem Fehlschlag.
+    @MainActor
+    func geduldig(_ u: URL, hakt: (_ gibtAuf: Bool) -> Void) async -> UIImage? {
+        let pausen: [Double] = [3, 8, 20, 45]
+        for versuch in 0...pausen.count {
+            if let b = await withCheckedContinuation({ k in laden(u) { k.resume(returning: $0) } }) { return b }
+            guard !Task.isCancelled else { return nil }
+            let gibtAuf = versuch == pausen.count || fehlt.contains(u)
+            hakt(gibtAuf)
+            guard !gibtAuf else { return nil }
+            try? await Task.sleep(nanoseconds: UInt64(pausen[versuch] * 1_000_000_000))
+            guard !Task.isCancelled else { return nil }
+        }
+        return nil
     }
     static func zielGroesse(_ s: CGSize) -> CGSize {
         let maxSeite: CGFloat = 2200
@@ -508,13 +529,10 @@ private struct ChatBildInhalt: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Bild")
         .accessibilityValue(Text(sichtbar != nil ? "" : (fehler ? "Bild konnte nicht geladen werden" : "Wird geladen")))
-        .onAppear {
+        .task {
             guard bild == nil else { return }
             fehler = false
-            BildLader.shared.laden(u) { b in
-                if let b { withAnimation(.easeOut(duration: 0.2)) { bild = b } }
-                else { fehler = true }
-            }
+            if let b = await BildLader.shared.geduldig(u, hakt: { gibtAuf in fehler = gibtAuf }) { withAnimation(.easeOut(duration: 0.2)) { bild = b } }
         }
     }
 }
@@ -1104,7 +1122,7 @@ struct BildMenue: View {
         Button { aktionen.teilen(u, (pfad as NSString).lastPathComponent) } label: { Label("Teilen …", systemImage: "square.and.arrow.up") }
         Button { Task { await DateiHelfer.inFotos(u, melden: aktionen.melden) } } label: { Label("In Fotos sichern", systemImage: "square.and.arrow.down") }
         Button {
-            BildLader.shared.laden(u) { b in if let b = b { UIPasteboard.general.image = b; aktionen.melden("Bild kopiert") } }
+            BildLader.shared.laden(u) { b in if let b = b { UIPasteboard.general.image = b; aktionen.melden("Bild kopiert") } else { aktionen.melden("Laden ging nicht") } }
         } label: { Label("Bild kopieren", systemImage: "doc.on.doc") }
         Button { UIPasteboard.general.url = u; aktionen.melden("Link kopiert") } label: { Label("Link kopieren", systemImage: "link") }
         Divider()
@@ -1423,6 +1441,12 @@ struct KartenAnsicht: View {
             zeile(symbol: "key.fill", farbe: Color(red: 0.72, green: 0.58, blue: 1), titel: wert, unter: "Im Tresor ansehen (Face ID)") { aktionen.gehe(["b": "tresor"]) }
         case "angebot", "kauf":
             zeile(symbol: art == "kauf" ? "cart.fill" : "tag.fill", farbe: Color(red: 0.24, green: 0.84, blue: 0.55), titel: art == "kauf" ? "Kauf ansehen" : "Angebot ansehen", unter: "Mit Bild, Preis und Kaufen-Knopf") { aktionen.gehe(["b": "hubai", "web": true]) }
+        case "app" where EigeneApp.gueltig(wert):
+            AppKarte(id: wert) { app in
+                zeile(symbol: app?.symbol ?? "star.fill", farbe: BalkenAnsicht.farben[app?.farbe ?? 0], titel: app?.name ?? "Eigene App", unter: app?.unter ?? "Zum Öffnen antippen") {
+                    aktionen.gehe(["link": "app:" + wert])
+                }
+            }
         default: EmptyView()
         }
     }
@@ -2096,6 +2120,8 @@ struct BildVollbild: View {
             }
         }
         .statusBarHidden(true)
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(.escape, schliessen)
     }
 
     private func zuruecksetzen() {
@@ -2201,17 +2227,11 @@ struct ZoomBild: UIViewRepresentable {
         let c = context.coordinator
         if let lokal { iv.image = lokal }
         else if let url {
-            let einblenden = weich && BildLader.shared.sofort(url) == nil
-            BildLader.shared.laden(url) { [weak s] b in
-                iv.image = b
-                if let s { s.zoomScale = 1; c.anpassen(s) }
-                guard einblenden else { return }
-                iv.alpha = 0
-                UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { iv.alpha = 1 }
-            }
+            if let b = BildLader.shared.sofort(url) { iv.image = b } else { c.laden(url, in: s, weich: weich) }
         }
         return s
     }
+    static func dismantleUIView(_ s: UIScrollView, coordinator: Helfer) { coordinator.abruf?.cancel() }
     func updateUIView(_ s: UIScrollView, context: Context) {
         let c = context.coordinator
         c.zoom = zoom
@@ -2230,6 +2250,46 @@ struct ZoomBild: UIViewRepresentable {
         var zoom: (Bool) -> Void = { _ in }
         var aktiv = true
         private var gemeldet = false
+        var abruf: Task<Void, Never>?
+
+        /// Bis das Bild da ist, dreht sich ein Kreis. Hakt das Netz, steht es darunter, statt dass alles schwarz bleibt.
+        @MainActor
+        func laden(_ url: URL, in s: UIScrollView, weich: Bool) {
+            let kreis = UIActivityIndicatorView(style: .large)
+            kreis.color = .white
+            kreis.startAnimating()
+            let hinweis = UILabel()
+            hinweis.font = .preferredFont(forTextStyle: .subheadline)
+            hinweis.adjustsFontForContentSizeCategory = true
+            hinweis.textColor = .white
+            hinweis.textAlignment = .center
+            hinweis.numberOfLines = 0
+            let warten = UIStackView(arrangedSubviews: [kreis, hinweis])
+            warten.axis = .vertical
+            warten.spacing = 14
+            warten.isUserInteractionEnabled = false
+            warten.translatesAutoresizingMaskIntoConstraints = false
+            s.addSubview(warten)
+            NSLayoutConstraint.activate([
+                warten.centerXAnchor.constraint(equalTo: s.frameLayoutGuide.centerXAnchor),
+                warten.centerYAnchor.constraint(equalTo: s.frameLayoutGuide.centerYAnchor),
+                warten.widthAnchor.constraint(equalTo: s.frameLayoutGuide.widthAnchor, constant: -64),
+            ])
+            abruf = Task { [weak self, weak s] in
+                let b = await BildLader.shared.geduldig(url) { gibtAuf in
+                    hinweis.text = gibtAuf ? "Das Bild lädt nicht. Öffne es später noch einmal." : "Schwache Verbindung. Das Bild lädt noch."
+                    if gibtAuf { kreis.stopAnimating() }
+                }
+                guard let b, let self, let s, let iv = self.bild else { return }
+                warten.removeFromSuperview()
+                iv.image = b
+                s.zoomScale = 1
+                self.anpassen(s)
+                guard weich else { return }
+                iv.alpha = 0
+                UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { iv.alpha = 1 }
+            }
+        }
         func viewForZooming(in s: UIScrollView) -> UIView? { bild }
         func scrollViewWillBeginZooming(_ s: UIScrollView, with view: UIView?) { melden(true) }
         func scrollViewDidZoom(_ s: UIScrollView) { mittig(s); melden(s.isZooming || s.zoomScale > 1.01) }

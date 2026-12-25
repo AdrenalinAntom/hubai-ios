@@ -99,9 +99,9 @@ final class TeilenModell: ObservableObject {
     @Published var sucheOffen = false
     @Published var sendet = false
     @Published private(set) var offen = 0
-    @Published private(set) var lesefehler: String?
+    @Published private(set) var lesefehler: String? { didSet { if let f = lesefehler, f != oldValue { Ansage.sagen(f) } } }
     private var hochgeladen: [String: String] = [:]
-    @Published var fehler: String?
+    @Published var fehler: String? { didSet { if let f = fehler, f != oldValue { Ansage.sagen(f) } } }
     /// Warum die Chats und Projekte noch fehlen
     @Published private(set) var zielHinweis: String?
     @Published var fertig: (titel: String, link: String)?
@@ -441,6 +441,8 @@ struct TeilenAnsicht: View {
     private let fl = Color(red: 0.086, green: 0.10, blue: 0.14)
     private let rand = Color(red: 0.15, green: 0.17, blue: 0.24)
     private let leise = Color(red: 0.54, green: 0.58, blue: 0.66)
+    @Environment(\.dynamicTypeSize) private var schrift
+    @ScaledMetric(relativeTo: .headline) private var knopfPlatz: CGFloat = 86   // so viel braucht „An Hubai schicken“ unten
 
     var body: some View {
         ZStack {
@@ -487,7 +489,7 @@ struct TeilenAnsicht: View {
                                     .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.06))).padding(.horizontal, 14).padding(.bottom, 8)
                                 ForEach(m.gefiltert.prefix(30)) { z in
                                     Button { m.waehlen(z) } label: {
-                                        HStack { Text(z.titel).foregroundColor(.white).lineLimit(1); Spacer(); Text(z.unter).font(.caption).foregroundColor(leise) }
+                                        HStack { Text(z.titel).foregroundColor(.white).lineLimit(schrift.isAccessibilitySize ? 3 : 1); Spacer(); Text(z.unter).font(.caption).foregroundColor(leise) }
                                             .padding(.horizontal, 14).padding(.vertical, 9)
                                             .frame(minHeight: 44).contentShape(Rectangle())
                                     }
@@ -498,7 +500,7 @@ struct TeilenAnsicht: View {
                         .background(RoundedRectangle(cornerRadius: 14).fill(fl))
                         .overlay(RoundedRectangle(cornerRadius: 14).stroke(rand))
                     }
-                    .padding(.horizontal, 16).padding(.bottom, 100)
+                    .padding(.horizontal, 16).padding(.bottom, knopfPlatz + 14)
                 }
             }
             .disabled(m.sendet)
@@ -507,7 +509,7 @@ struct TeilenAnsicht: View {
                     let ruhig = m.lesefehler == nil && m.fehler == nil
                     Label(f, systemImage: ruhig ? "wifi.slash" : "exclamationmark.triangle")
                         .font(.footnote).foregroundColor(ruhig ? leise : .orange)
-                        .padding(.horizontal, 16).padding(.bottom, 86)
+                        .padding(.horizontal, 16).padding(.bottom, knopfPlatz)
                 }
             }
             VStack {
@@ -561,8 +563,8 @@ struct TeilenAnsicht: View {
                 Image(systemName: z.symbol).font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
                     .frame(width: 30, height: 30).background(Circle().fill(z.id.hasPrefix("projekt:") ? Color(red: 0.23, green: 0.16, blue: 0.42) : Color.white.opacity(0.08)))
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(z.titel).foregroundColor(.white).lineLimit(1)
-                    Text(z.unter).font(.caption).foregroundColor(leise).lineLimit(1)
+                    Text(z.titel).foregroundColor(.white).lineLimit(schrift.isAccessibilitySize ? 3 : 1)
+                    Text(z.unter).font(.caption).foregroundColor(leise).lineLimit(schrift.isAccessibilitySize ? 2 : 1)
                 }
                 Spacer()
                 ZStack {
@@ -574,6 +576,7 @@ struct TeilenAnsicht: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(m.ziel == z.id ? .isSelected : [])
     }
 
     private func geschickt(_ f: (titel: String, link: String)) -> some View {
@@ -590,12 +593,15 @@ struct TeilenAnsicht: View {
                         if let u = URL(string: "hubai://link/\(enc)") { m.oeffnen(u) } else { m.schliessen() }
                     } label: { Text("Öffnen").font(.headline).foregroundColor(.white).frame(maxWidth: .infinity).padding(.vertical, 11).background(RoundedRectangle(cornerRadius: 12).fill(akzent)) }
                 }
+                .lineLimit(1).minimumScaleFactor(0.5)
                 .padding(.top, 6)
             }
             .padding(24)
             .frame(width: 290)
             .background(RoundedRectangle(cornerRadius: 22).fill(Color(red: 0.11, green: 0.12, blue: 0.16)))
         }
+        .accessibilityAddTraits(.isModal)
+        .onAppear { UIAccessibility.post(notification: .screenChanged, argument: nil) }
         .transition(.opacity)
     }
 }
@@ -606,8 +612,10 @@ struct FlussZeile: View {
     let an: String?
     let akzent: Color, fl: Color, rand: Color
     let tippen: (String) -> Void
+    @Environment(\.dynamicTypeSize) private var schrift
     var body: some View {
-        let zeilen = stride(from: 0, to: eintraege.count, by: 3).map { Array(eintraege[$0..<min($0 + 3, eintraege.count)]) }
+        let je = schrift.isAccessibilitySize ? 1 : 3
+        let zeilen = stride(from: 0, to: eintraege.count, by: je).map { Array(eintraege[$0..<min($0 + je, eintraege.count)]) }
         VStack(alignment: .leading, spacing: 8) {
             ForEach(zeilen, id: \.self) { z in
                 HStack(spacing: 8) {
@@ -617,6 +625,7 @@ struct FlussZeile: View {
                                 .background(Capsule().fill(an == e ? akzent : fl)).overlay(Capsule().stroke(an == e ? akzent : rand))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(an == e ? .isSelected : [])
                     }
                 }
             }

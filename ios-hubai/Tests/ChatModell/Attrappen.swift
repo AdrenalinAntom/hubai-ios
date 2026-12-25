@@ -16,14 +16,15 @@ final class UISelectionFeedbackGenerator { func selectionChanged() {} }
 final class Vorleser { static let shared = Vorleser(); func stopp() {} }
 struct LiveSchirm: Equatable { init?(_ r: Any?) { return nil } }
 struct ProjektInfo: Equatable { init?(_ r: Any?) { return nil } }
-struct ChatFreigabe: Identifiable, Equatable { let id: String, status: String, satz: String, aufgabe: String, gut: Bool; var offen: Bool { status == "wartet" }
+struct ChatFreigabe: Identifiable, Equatable { let id: String, status: String, satz: String, aufgabe: String, gut: Bool; var wartet: Bool { status == "wartet" }; var offen: Bool { wartet || status == "ja" }
   init(_ j: [String: Any]) { id = j["id"] as? String ?? ""; status = j["status"] as? String ?? ""; satz = ""; aufgabe = j["aufgabe"] as? String ?? ""; gut = j["gut"] as? Bool ?? true } }
 enum ChatParser { static func klartext(_ t: String) -> String { t } }
 extension Notification { }
 enum HubaiAPI {
   nonisolated(unsafe) static var antwort: (String, [String: Any]) async throws -> [String: Any] = { _, _ in [:] }
-  static func post(_ t: String, _ d: [String: Any]) async throws -> [String: Any] { try await antwort(t, d) }
+  static func post(_ t: String, _ d: [String: Any], frist: TimeInterval = 30) async throws -> [String: Any] { try await antwort(t, d) }
   static func entsperren(grund: String) async -> Bool { false }
 }
+@MainActor enum Ansage { static var gesagt: [String] = []; static func sagen(_ t: String) { gesagt.append(t) } }   // `neues` kommt aus dem Original
 func CFGetTypeID(_ n: NSNumber) -> Int { CFBooleanGetTypeID() }
 func CFBooleanGetTypeID() -> Int { 1 }

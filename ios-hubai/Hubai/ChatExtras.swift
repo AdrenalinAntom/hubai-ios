@@ -280,7 +280,7 @@ struct ChatSeitenleiste: View {
     @State private var neuerName = ""
     @State private var loeschen: ChatEintrag?
     @FocusState private var suchFokus: Bool
-    @Environment(\.dynamicTypeSize) private var schriftgrad
+    @Environment(\.dynamicTypeSize) fileprivate var schriftgrad
     @State private var titelDetails: TitelDetails?
     // Nur beim Öffnen gleiten die ersten Zeilen herein
     @State private var aufgetreten = false
@@ -599,7 +599,7 @@ struct ChatSeitenleiste: View {
                     if let info { ProjektLabel(info: info) }
                     listenTitel(c.titel)
                     if let t = c.treffer, !t.isEmpty { Text(t).font(.caption).foregroundColor(leise).lineLimit(2) }
-                    else { Text(laeuft ? "Hubai arbeitet" : unterzeile(c)).font(.caption).foregroundColor(leise).lineLimit(1) }
+                    else { Text(laeuft ? "Hubai arbeitet" : unterzeile(c)).font(.caption).foregroundColor(leise).lineLimit(schriftgrad.isAccessibilitySize ? nil : 1) }
                 }
                 Spacer(minLength: 0)
                 if c.angeheftet { Image(systemName: "pin.fill").font(.caption2).foregroundColor(leise) }
@@ -610,6 +610,7 @@ struct ChatSeitenleiste: View {
             .contentShape(Rectangle())
         }
         .nachgeben(neu, ruhig: stil.wenigBewegung, zeile: true)
+        .accessibilityAddTraits(hier ? .isSelected : [])
         .contextMenu {
             if neu { titelAnzeigen(c.titel, projekt: info?.name) }
             Button { neuerName = c.titel; umbenennen = c } label: { Label("Umbenennen", systemImage: "pencil") }
@@ -649,7 +650,7 @@ extension ChatSeitenleiste {
                 VStack(alignment: .leading, spacing: 2) {
                     if let info { ProjektLabel(info: info) }
                     listenTitel(l.titel)
-                    if !unten.isEmpty { Text(unten).font(.caption).foregroundColor(stil.leise).lineLimit(1) }
+                    if !unten.isEmpty { Text(unten).font(.caption).foregroundColor(stil.leise).lineLimit(schriftgrad.isAccessibilitySize ? 3 : 1) }
                     switch l.stand {
                     case .checkliste(let fertig, let alle):
                         Text("Checkliste · \(fertig) von \(alle)")
@@ -819,7 +820,7 @@ final class SprachSteuerung: ObservableObject {
                 if m.laeuft, m.entwurf != letzter { letzter = m.entwurf; mitlesen(letzter, id: id, ende: false, runde: r) }
             }
             guard aktiv, runde == r else { return }
-            guard let a = m.nachrichten.last, a.wer != "du" else {
+            guard let a = m.nachrichten.last(where: { !$0.geteilt }), a.wer != "du" else {
                 if zustand == .spricht { mitlesen("", id: id, ende: true, runde: r) } else { zustand = .stumm }
                 return
             }

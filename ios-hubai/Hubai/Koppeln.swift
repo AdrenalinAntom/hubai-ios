@@ -77,7 +77,7 @@ struct KoppelAnsicht: View {
             } catch {
                 laeuft = false
                 fehler = error.localizedDescription
-                UIAccessibility.post(notification: .announcement, argument: error.localizedDescription)
+                Ansage.sagen(error.localizedDescription)
             }
         }
     }

@@ -52,5 +52,5 @@ test('Ein Schritt, der auf sein Ja wartet, trägt keinen Haken und wird nicht ab
   assert.match(nativ, /var zeichen: String \{ fehler \? "xmark" : wartet \? "clock" : "checkmark" \}/);
   assert.match(nativ, /wartet: s\["wartet"\] as\? Bool \?\? false/);
   assert.match(nativ, /Image\(systemName: s\.zeichen\)/); assert.match(nativ, /Image\(systemName: f\.offen \? "circle\.fill" : f\.zeichen\)/);
-  assert.match(nativ, /\.lineLimit\(f\.wartet \? nil : 1\)/);
+  assert.match(nativ, /\.lineLimit\(f\.wartet \|\| schrift\.isAccessibilitySize \? nil : 1\)/);
 });

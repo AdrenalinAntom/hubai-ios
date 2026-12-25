@@ -85,7 +85,7 @@ test('Das Fenster lässt sich bedienen: Eingabetaste, „Später“, Fehler sich
   assert.match(fenster, /Button\("Später", action: spaeter\)\.disabled\(laeuft\)/);
   assert.match(fenster, /var bereit: Bool \{ !laeuft && KoppelCode\.sauber\(code\)\.count == KoppelCode\.laenge \}/);
   assert.match(fenster, /private func koppeln\(\) \{\s+guard bereit else \{ return \}\s+laeuft = true/, 'nie doppelt senden');
-  assert.match(fenster, /laeuft = false\s+fehler = error\.localizedDescription\s+UIAccessibility\.post/);
+  assert.match(fenster, /laeuft = false\s+fehler = error\.localizedDescription\s+Ansage\.sagen\(error\.localizedDescription\)/);
   assert.match(fenster, /spaeter: \{ \[weak self\] in spaeter\(\); self\?\.dismiss\(animated: true\) \}/);
   assert.match(fenster, /isModalInPresentation = true/);
 });

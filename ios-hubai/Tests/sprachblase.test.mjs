@@ -18,7 +18,7 @@ const pfeil = block(nativ, 'private func aufnahmeSenden()');
 
 test('Pfeil: erst hält die Blase den Inhalt, dann wird das Feld frei und die Aufnahme abgegeben', () => {
   assert.match(pfeil, /guard aufnahmeSendbar else \{ return \}/);
-  assert.match(pfeil, /if umgebung\.neu, mic\.abgebbar, diktatStand != nil, anhaenge\.count <= 10,\s+let k = m\.diktatBeginnen\([^\n]+\{\s+eingabe = ""\s+ausSprache = false\s+anhangEntwuerfe = \[\]\s+entwurfFehler = nil\s+UIAccessibility\.post\([^\n]+\s+mic\.abgeben\(/);
+  assert.match(pfeil, /if umgebung\.neu, mic\.abgebbar, diktatStand != nil, anhaenge\.count <= 10,\s+let k = m\.diktatBeginnen\([^\n]+\{\s+eingabe = ""\s+ausSprache = false\s+anhangEntwuerfe = \[\]\s+entwurfFehler = nil\s+Ansage\.sagen\([^\n]+\s+mic\.abgeben\(/);
   // Sonst bleibt der bisherige Weg: Das Diktat wartet in der Eingabe.
   assert.match(pfeil, /return\s+\}\s+diktatVergleich = diktatStand\s+mic\.sendenNachStopp = true\s+mic\.stop\(\)/);
 });
@@ -27,7 +27,7 @@ test('Ein Text aus Aufnahme und Entwurf, eine Kennung, ein Versand', () => {
   assert.match(block(modell, 'func diktatBeginnen('), /guard !gesperrt, !sendet, !laeuft, !offeneSendung, kiSperrhinweis == nil[\s\S]*zustand: \.mitschrift, laeuft: true/);
   assert.match(block(modell, 'func diktatSenden('), /guard !gesperrt, let i = mitschrift\(kennung\)[\s\S]*mitText\(text\)\s+vorgaenge\[i\]\.zustand = \.sendet; vorgaenge\[i\]\.laeuft = false\s+_ = await ausfuehren\(kennung\)/);
   assert.match(block(lib, 'func mitText('), /SendeAuftrag\(kennung: kennung, ziel: ziel, text: neu, anhaenge: anhaenge/);
-  assert.match(block(nativ, 'private func abschicken(sprache:'), /^[^\n]+\n\s+guard !m\.schreibtMit else \{\s+m\.melden\(ChatModell\.mitschriftHinweis\)\s+UIAccessibility\.post\([^\n]+\s+return\s+\}\s+let t = eingabe/);
+  assert.match(block(nativ, 'private func abschicken(sprache:'), /^[^\n]+\n\s+guard !m\.schreibtMit else \{\s+m\.melden\(ChatModell\.mitschriftHinweis\)\s+return\s+\}\s+let t = eingabe/);
   assert.match(block(modell, 'func beginnen('), /if schreibtMit \{ melden\(Self\.mitschriftHinweis\); return nil \}/);
 });
 

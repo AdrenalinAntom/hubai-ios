@@ -54,7 +54,7 @@ test('Swift-Vertrag für Chatwechsel während Versand, Abo-Auswahl und Face ID',
   for (const name of ['erneut']) {
     const code = methode(name);
     assert.match(code, /guard !gesperrt/);
-    assert.match(code, /defer \{ if gen == generation \{ erneutLaeuft = false; sendetAktualisieren\(\)/);
+    assert.match(code, /defer \{ if gen == generation, !frei \{ erneutLaeuft = false; sendetAktualisieren\(\)/);
     assert.match(code, /await HubaiAPI.post[^\n]+\s+guard gen == generation/);
     assert.match(code, /catch \{\s+guard gen == generation/);
     assert.match(code, /generation \+= 1[^\n]*\s*gen = generation/);
@@ -404,7 +404,7 @@ test('Neue Aktionszeile: alle Aktionen erhalten, Bewertung mit Auswahlzustand, N
   const menu = z.slice(z.indexOf('let mehr = Menu'), z.indexOf('.accessibilityLabel("Mehr")'));
   for (const s of ['Teilen', 'Nochmal', 'Gut', 'Nicht gut', 'Text auswählen', 'Darauf antworten']) assert.ok(menu.includes('Label("' + s + '"'), s);
   assert.match(menu, /umgebung\.teilenText\(ChatParser\.klartext\(n\.text\)\)/);
-  assert.match(menu, /if letzte && !m\.laeuft \{ Button \{ antwortWiederholen\(chat, stand: stand, antwort: n\) \}/);
+  assert.match(menu, /if letzte && !m\.laeuft && !n\.geteilt \{ Button \{ antwortWiederholen\(chat, stand: stand, antwort: n\) \}/);
   assert.match(menu, /bewerten\(chat, stand, n, 1\)[\s\S]*accessibilityValue\(b == 1 \? "ausgewählt"[\s\S]*bewerten\(chat, stand, n, -1\)[\s\S]*accessibilityValue\(b == -1 \? "ausgewählt"/);
   assert.match(z, /UIPasteboard\.general\.string = ChatParser\.kopiertext\(n\.text\)/);
   assert.match(z, /accessibilityLabel\("Kopieren"\)/);
@@ -414,7 +414,7 @@ test('Neue Aktionszeile: alle Aktionen erhalten, Bewertung mit Auswahlzustand, N
 test('Nochmal bindet beide Aktionszeilen vor dem Tippen an den angezeigten Verlauf', () => {
   const alt=swift.slice(swift.indexOf('private func aktionsZeile('),swift.indexOf('private func menueFrei('));
   for (const zeile of [alt,neueZeile()]) {
-    assert.match(zeile,/let chat = m\.id\s+let stand = m\.antwortStand[\s\S]*if letzte && !m\.laeuft \{[^\n]*antwortWiederholen\(chat, stand: stand, antwort: n\)/);
+    assert.match(zeile,/let chat = m\.id\s+let stand = m\.antwortStand[\s\S]*if letzte && !m\.laeuft && !n\.geteilt \{[^\n]*antwortWiederholen\(chat, stand: stand, antwort: n\)/);
   }
   const aktion=swift.split('private func antwortWiederholen(')[1].split('\n    }')[0];
   assert.match(aktion,/Task \{[\s\S]*guard !wechselt, wechselZiel == nil, !verlassen, !seitenleiste else \{ return \}\s+await m\.nochmal\(chat: chat, stand: stand, antwort: antwort\)/);

@@ -190,7 +190,7 @@ test('Dateien begrenzt lesen, Medien vor dem Speichern der Upload-Daten prüfen'
   const foto = swift.slice(swift.indexOf('private func fotoLaden'),swift.indexOf('private func fotoHochladen'));
   assert.match(foto, /jpegData[\s\S]*?try AnhangImport.pruefe\(daten.count\)[\s\S]*?anhangEntwuerfe\[i\].daten = daten[\s\S]*?HubaiAPI.hochladen/);
   assert.match(swift, /\?\? \(error as\? AnhangImport\)\?\.errorDescription/);
-  assert.match(swift, /if let grund = error as\? AnhangImport [\s\S]*?zuGross = grund == .zuGross\s*UIAccessibility.post\(notification: .announcement, argument: "Anhang \\\(i \+ 1\)\. " \+ grund.localizedDescription\)/);
+  assert.match(swift, /if let grund = error as\? AnhangImport [\s\S]*?zuGross = grund == .zuGross\s*Ansage\.sagen\("Anhang \\\(i \+ 1\)\. " \+ grund.localizedDescription\)/);
   assert.match(swift, /teil.zuGross \? " Bitte entfernen oder verkleinern."/);
 });
 
@@ -240,7 +240,7 @@ test('Neue Auswahl vor dem Laden als Ganzes gegen die freien Plätze prüfen', (
   const platz = block('private var freieAnhangplaetze:', 'private func bildAnhaengen');
   assert.match(platz, /umgebung\.neu \? max\(0, 10 - anhangEntwuerfe\.count\) : 10/);
   assert.match(platz, /guard umgebung\.neu, anzahl > frei else \{ return true \}/);
-  assert.match(platz, /m\.melden\(text\)[\s\S]*?\.announcement, argument: text\)[\s\S]*?return false/);
+  assert.match(platz, /m\.melden\(text\)[\s\S]*?return false/);
   assert.doesNotMatch(platz, /entwurfFehler =|eingabe =|removeAll|\.prefix\(/);
   const neu = block('private func auswahlAnhaengen', 'private func anhaengeLaden');
   assert.match(neu, /guard !neu\.isEmpty, hatAnhangplatz\(neu\.count\) else \{ return \}\s*anhangEntwuerfe\.append\(contentsOf: neu\)\s*anhaengeLaden\(neu\)/);

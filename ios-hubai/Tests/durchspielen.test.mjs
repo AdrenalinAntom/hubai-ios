@@ -25,7 +25,7 @@ test('Mitteilung antippen bei offenem Chat: derselbe lädt neu, ein anderer mach
 test('Nach dem Senden zählt sofort der kurze Takt', () => {
   const f = teil(nativ, '    func start() {\n        guard !gesperrt, abfrage == nil', '    // Eine Fotoauswahl');
   assert.match(f, /await s\.laden\(\)\s+await s\.neuenChatFinden\(\)/);
-  assert.match(f, /while !Task\.isCancelled, \(0\.\.<s\.takt\)\.contains\(Date\(\)\.timeIntervalSince\(seit\)\)/);
+  assert.match(f, /while !Task\.isCancelled, s\.siehtNach > 0 \|\| \(0\.\.<s\.takt\)\.contains\(Date\(\)\.timeIntervalSince\(seit\)\)/);
   assert.match(f, /laeuft \? 0\.7 : freigaben\.contains\(where: \\\.offen\) \? 1\.2 : 6/);
 });
 

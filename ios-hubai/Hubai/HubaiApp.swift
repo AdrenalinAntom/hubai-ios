@@ -122,9 +122,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
             fertig(.newData)
         }
     }
-    // Auch bei offener App oben als Banner zeigen
+    // Auch bei offener App oben als Banner zeigen. Sieht er den Chat gerade, schickt hubai normale Antworten gar nicht erst.
     func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification, withCompletionHandler fertig: @escaping (UNNotificationPresentationOptions) -> Void) {
-        fertig([.banner, .list, .sound, .badge])
+        // Nur die Zahl am App-Symbol, ohne Text: nie ein leeres Banner
+        let leer = n.request.content.title.isEmpty && n.request.content.body.isEmpty
+        fertig(leer ? [.badge] : [.banner, .list, .sound, .badge])
     }
     // Widgets und Kurzbefehle (hubai://sprechen, hubai://kalender, hubai://link/<link>): passende Stelle öffnen
     func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
@@ -1441,6 +1443,11 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             self.oberster.present(s, animated: true)
         }
         u.gehe = { [weak self] z in
+            // Wie eine angetippte Mitteilung: Die Seite sieht selbst nach, was dort gerade wartet.
+            if let link = z["link"] as? String {
+                self?.dismiss(animated: true) { (UIApplication.shared.delegate as? AppDelegate)?.oeffne(link) }
+                return
+            }
             guard let self = self, let j = try? JSONSerialization.data(withJSONObject: z), let t = String(data: j, encoding: .utf8) else { return }
             self.dismiss(animated: true) { self.uebergabe("leiste", t) }
         }

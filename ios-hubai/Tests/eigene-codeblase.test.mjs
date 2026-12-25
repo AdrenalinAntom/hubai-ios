@@ -33,7 +33,7 @@ test('Platz für lange Zeilen bei normaler und großer Schrift, ohne Querbewegun
   assert.doesNotMatch(du, /ScrollView|minimumScaleFactor|\.clipped\(/);
   const verlauf = swift.slice(swift.indexOf('nachricht(n, i).id(n.id)'));
   const rand = Number(verlauf.match(/\.padding\(\.horizontal, (\d+)\)/)?.[1]);
-  const links = Number(du.match(/\.padding\(\.leading, (\d+)\)/)?.[1]);
+  const links = Number(du.match(/\.padding\(\.leading, schriftstufe\.isAccessibilitySize \? 12 : (\d+)\)/)?.[1]);
   const innen = Number(du.match(/\.padding\(\.horizontal, (\d+)\)/)?.[1]);
   // Synthetisches Raster mit 0,65 em pro Zeichen, keine SwiftUI-Messung.
   for (const breite of [320, 375, 390, 430]) {

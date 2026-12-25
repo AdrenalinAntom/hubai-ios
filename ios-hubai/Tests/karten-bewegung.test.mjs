@@ -54,7 +54,7 @@ test('Frische Bilder blenden ein, Bilder aus dem Zwischenspeicher stehen sofort 
   assert.match(link, /Einblenden\(aktiv: stil\.neu && geladen != nil, ruhig: stil\.wenigBewegung\)/);
   assert.equal(zaehle(link, /\.modifier\(einblenden\)/g), 2);
   const zoom = bereich('struct ZoomBild:', '// MARK: - Vorlesen');
-  assert.match(zoom, /let einblenden = weich && BildLader\.shared\.sofort\(url\) == nil[^]*guard einblenden else \{ return \}\s*iv\.alpha = 0\s*UIView\.animate\([^\n]*\.allowUserInteraction\]\) \{ iv\.alpha = 1 \}/);
+  assert.match(zoom, /if let b = BildLader\.shared\.sofort\(url\) \{ iv\.image = b \} else \{ c\.laden\(url, in: s, weich: weich\) \}[^]*guard weich else \{ return \}\s*iv\.alpha = 0\s*UIView\.animate\([^\n]*\.allowUserInteraction\]\) \{ iv\.alpha = 1 \}/);
   assert.match(bereich('private struct ChatBildInhalt', '// MARK: - Bewegung'), /let sichtbar = bild \?\? BildLader\.shared\.sofort\(u\)/);
 });
 

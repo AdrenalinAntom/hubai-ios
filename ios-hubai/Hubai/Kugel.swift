@@ -315,8 +315,8 @@ final class KugelView: UIView {
         stimme += ((zustand == .spricht ? 1 : 0) - stimme) * (1 - exp(-dt * 5))
         winkel = (winkel + tempo * dt).truncatingRemainder(dividingBy: 2 * Double.pi)
         KugelView.letzterWinkel = winkel
-        // In Ruhe genügen 30 Bilder je Sekunde, das schont den Akku.
-        takten(uhr, tempo > 3 ? 60 : 30)
+        // In Ruhe genügen 30 Bilder je Sekunde, im Stromsparmodus immer 15: Sie bleibt lebendig, braucht aber weniger Akku.
+        takten(uhr, ProcessInfo.processInfo.isLowPowerModeEnabled ? 15 : tempo > 3 ? 60 : 30)
         let vorher = CACurrentMediaTime()
         if malen(zeit: jetzt - KugelView.beginn) {
             fehlschlaege = 0

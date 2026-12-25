@@ -7,13 +7,15 @@ import { join } from 'node:path';
 
 // Führt das echte ChatModell aus, ohne iPhone und ohne Netz. Braucht swiftc oder das schon geladene Docker-Bild swift:6.0.
 const lies = (p) => readFileSync(new URL(p, import.meta.url), 'utf8');
+const ansage = lies('../Gemeinsam/Ansage.swift'), apps = lies('../Hubai/AppKarte.swift'), inhalt = lies('../Hubai/ChatInhalt.swift');
 const nativ = lies('../Hubai/Nativ.swift'), extras = lies('../Hubai/ChatExtras.swift') + nativ;
 const teil = (s, kopf) => { const a = s.indexOf('\n' + kopf) + 1, b = s.indexOf('\n}\n', a) + 3; assert.ok(a > 0 && b > a, kopf); return s.slice(a, b); };
 const modell = () => {
   const von = nativ.indexOf('    /// Kein Netz, oder Hubai startet gerade neu'), bis = nativ.indexOf('    /// Schutz je Sache', von); assert.ok(von > 0 && bis > von);
   return ['import Foundation', ...['enum FrischeAntworten', 'enum ChatZeit', 'struct ChatNachricht:', 'struct SendeRueckgabe', 'struct SendeVorgang', 'struct HubaiTransport', 'struct ChatAbo', 'struct ChatSchritt',
     'extension Array where Element == ChatSchritt', 'struct ChatStand', 'enum ChatAktion', 'final class ChatModell'].map((k) => (/ChatModell/.test(k) ? '@MainActor\n' : '') + teil(nativ, k)),
-  'extension HubaiAPI {\n' + nativ.slice(von, bis) + '}\n'].join('\n');
+  'extension HubaiAPI {\n' + nativ.slice(von, bis) + '}\n', '@MainActor extension Ansage {\n' + ansage.slice(ansage.indexOf('    static func neues('), ansage.lastIndexOf('}')) + '}\n',
+  teil(apps, 'struct EigeneApp:'), '@MainActor\n' + teil(apps, 'final class EigeneApps:'), 'enum BildLader {\n' + inhalt.match(/ {4}static func endgueltig[^\n]+\n/)[0] + '}\n'].join('\n');
 };
 const geht = (b, a) => spawnSync(b, a, { stdio: 'ignore' }).status === 0;
 

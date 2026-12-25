@@ -45,7 +45,7 @@ test('Antwort und Aufräumen sprechen dieselben Felder wie hubai', () => {
   const m = readFileSync(new URL('../../homeserver/hausmeister/mitteilungen.mjs', import.meta.url), 'utf8');
   assert.match(versand, /threadIdentifier == "fragen" \|\| \$0\.userInfo\["frage"\] != nil/); assert.match(m, /'thread-id': n \? 'fragen' : m\.art/);
   assert.match(versand, /post\("mitteilungen", \[:\]\)[\s\S]*\["erledigt"\] != nil/); assert.match(m, /m\.erledigt = Date\.now\(\)/);
-  assert.match(m, /stillWeg = \(s, g, ids, zahl\) => apnsEins\(s, g, \{ aps: \{ 'content-available': 1 \}, erledigt: ids, zahl \}/); assert.match(m, /stillWeg\(s, g, ids, ungelesen\(\)\)/); assert.match(m, /wortlaut: \{ titel: m\.titel, text:/);
+  assert.match(m, /stillWeg = \(s, g, ids, zahl\) => apnsEins\(s, g, \{ aps: \{ 'content-available': 1 \}, erledigt: ids, zahl \}/); assert.match(m, /stillWeg\(s, g, ids, zahlDraussen\(\)\)/); assert.match(m, /wortlaut: \{ titel: m\.titel, text:/);
   assert.match(dienst, /userInfo\["wortlaut"\] as\? \[String: Any\]/);
   assert.match(projekt, /UIBackgroundModes: \[[^\]]*remote-notification/); assert.match(projekt, /sources: \[HubaiPush, Gemeinsam\/Frage\.swift\]/);
 });

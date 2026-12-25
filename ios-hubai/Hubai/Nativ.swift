@@ -24,8 +24,8 @@ extension UIColor {
 enum HubaiAPI {
     static var basis: URL { Verbindung.basis }
 
-    static func post(_ teil: String, _ daten: [String: Any]) async throws -> [String: Any] {
-        var r = URLRequest(url: basis.appendingPathComponent("z/" + teil), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+    static func post(_ teil: String, _ daten: [String: Any], frist: TimeInterval = 30) async throws -> [String: Any] {
+        var r = URLRequest(url: basis.appendingPathComponent("z/" + teil), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: frist)
         r.httpMethod = "POST"
         r.setValue("1", forHTTPHeaderField: "x-zentrale")
         r.setValue("application/json", forHTTPHeaderField: "content-type")
@@ -734,7 +734,9 @@ struct ChatNachricht: Identifiable, Equatable {
     var laufId: String? = nil
     var teil: String? = nil             // was von der Antwort schon dastand, bevor sie abbrach
     var startFehler = false             // gespeichert, aber die KI konnte gar nicht erst starten
-    var imGespraech = false             // mitgeschrieben im Live-Gespräch: Darauf antwortet der Chat nicht
+    var imGespraech = false             // stammt aus einem Live-Gespräch: Darunter steht nie „Nochmal senden“
+    var liveAuftrag = false             // dort erteilter Auftrag. Alles andere daraus ist nur mitgeschrieben, weder Frage noch Antwort
+    var geteilt = false                 // Ergebnis zu einem geteilten Link: steht nur dazwischen, ist nie Hubais Antwort auf ihn
 
     var spracheTitel: String {
         guard let s = laenge else { return "Sprachnachricht" }
@@ -978,8 +980,10 @@ final class ChatModell: ObservableObject {
         didSet { antwortStand = UUID() }
     }
     @Published var freigaben: [ChatFreigabe] = []
-    @Published private(set) var freigabeFehler: [String: String] = [:]     // je Karte, warum das Ja oder Nein nicht ankam
-    @Published private(set) var erneutGrund: [String: String] = [:]        // je Nachricht, warum es noch nicht weiterging
+    /// Je Karte, warum das Ja oder Nein nicht ankam
+    @Published private(set) var freigabeFehler: [String: String] = [:] { didSet { Ansage.neues(freigabeFehler, zuvor: oldValue) } }
+    /// Je Nachricht, warum es noch nicht weiterging
+    @Published private(set) var erneutGrund: [String: String] = [:] { didSet { Ansage.neues(erneutGrund, zuvor: oldValue) } }
     @Published private(set) var freigabeUnterwegs: Set<String> = []
     private var kartenSeit = Date.distantPast     // seit wann die Ja-Karten so dastehen
     @Published var laeuft = false
@@ -1007,6 +1011,7 @@ final class ChatModell: ObservableObject {
     private(set) var gesperrt = false
     private var generation = 0
     private var geladenUm = Date.distantPast      // wann hubai zuletzt den Stand geschickt hat
+    private var siehtNach = 0                     // so lange ruht der normale Takt, sonst verwerfen sich beide im langsamen Netz gegenseitig
     private var unklar: Set<String> = []          // Nachrichten und Ja-Karten, zu denen noch keine klare Antwort kam
     var menueStand: ChatStand { ChatStand(id: id, generation: generation) }
     private var menueAktiv = false
@@ -1037,7 +1042,7 @@ final class ChatModell: ObservableObject {
                 await s.neuenChatFinden()
                 // Die Pause richtet sich nach dem Stand von jetzt: Nach dem Senden zählt sofort der kurze Takt, nicht der Rest der langen Ruhe.
                 let seit = Date()
-                while !Task.isCancelled, (0..<s.takt).contains(Date().timeIntervalSince(seit)) {
+                while !Task.isCancelled, s.siehtNach > 0 || (0..<s.takt).contains(Date().timeIntervalSince(seit)) {
                     try? await Task.sleep(nanoseconds: 100_000_000)
                 }
             }
@@ -1115,7 +1120,8 @@ final class ChatModell: ObservableObject {
                 let live = n["live"] as? [String] ?? []
                 return ChatNachricht(id: "\(i)-\(zeit)", wer: n["wer"] as? String ?? "", text: n["text"] as? String ?? "", ki: n["ki"] as? String, schritte: ChatSchritt.liste(n["schritte"]), dauer: ChatNachricht.ganz(n["dauer"]), anhaenge: n["anhaenge"] as? [String] ?? [], sprache: n["sprache"] as? Bool ?? false, gestoppt: n["gestoppt"] as? Bool ?? false, abo: ChatAbo(n["abo"]), zeit: ChatZeit.gueltig(n["zeit"]), kennung: n["kennung"] as? String, live: live, schirm: LiveSchirm(n["schirm"]), laufId: n["laufId"] as? String,
                     teil: (n["teil"] as? String).flatMap { $0.isEmpty ? nil : $0 }, startFehler: n["startFehler"] as? Bool ?? false,
-                    imGespraech: n["live"] as? Bool ?? false)
+                    imGespraech: n["live"] as? Bool ?? false, liveAuftrag: n["liveAuftrag"] as? Bool ?? false,
+                    geteilt: n["geteilt"] as? Bool ?? false)
             }
             angekommenErkennen(in: neu)
             if neuesAussehen {
@@ -1144,11 +1150,17 @@ final class ChatModell: ObservableObject {
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                     melden("Erledigt")
                 }
+                let bekannt = Set(freigaben.filter(\.wartet).map(\.id))
+                if geladen, f.contains(where: { $0.wartet && !bekannt.contains($0.id) }) { Ansage.sagen("Hubai braucht dein Ja.") }
                 freigaben = f
             }
             let l = j["laeuft"] as? Bool ?? false
             if l != laeuft {
-                if laeuft && !l { UINotificationFeedbackGenerator().notificationOccurred(.success); entwurf = "" }
+                if laeuft && !l {
+                    UINotificationFeedbackGenerator().notificationOccurred(.success); entwurf = ""
+                    // „Stopp“ kann auch von einem anderen Gerät oder nach zu langer Arbeit von hubai selbst kommen.
+                    if geladen, let n = letzteNachricht, n.wer != "du" { Ansage.sagen(n.gestoppt ? "Hubai wurde gestoppt." : n.wer == "fehler" ? "Hubai konnte nicht antworten." : "Hubai hat geantwortet.") }
+                }
                 laeuft = l
             }
             if let t = j["titel"] as? String, !t.isEmpty, t != titel { titel = t }
@@ -1308,6 +1320,7 @@ final class ChatModell: ObservableObject {
         } else {
             vorgaenge[i].auftrag = a
             vorgaenge[i].zustand = .wiederholbar; vorgaenge[i].laeuft = false; vorgaenge[i].meldung = grund
+            if let grund { Ansage.sagen(grund) }
         }
         if nachlaufFuer == kennung { nachlaufEnden() }
         sendetAktualisieren(); blasenMischen()
@@ -1372,6 +1385,7 @@ final class ChatModell: ObservableObject {
             vorgaenge[i].laeuft = false
             vorgaenge[i].zustand = e.zustand
             vorgaenge[i].meldung = e.meldung
+            if hier { Ansage.sagen(e.zustand.text) }
         }
         if e.zustand != .arbeit { UINotificationFeedbackGenerator().notificationOccurred(.error) }
         sendetAktualisieren(); blasenMischen()
@@ -1485,7 +1499,7 @@ final class ChatModell: ObservableObject {
     func nochmal(chat: String, stand: UUID, antwort: ChatNachricht) async {
         guard !gesperrt, !sendet, !laeuft else { return }
         guard geladen, !istNeu, chat == id, stand == antwortStand,
-              nachrichten.last == antwort, antwort.wer != "fehler",
+              nachrichten.last == antwort, antwort.wer != "fehler", !antwort.geteilt,
               let du = nachrichten.last(where: { $0.wer == "du" }) else {
             melden("Bitte öffne die letzte Antwort erneut.")
             return
@@ -1509,10 +1523,10 @@ final class ChatModell: ObservableObject {
         sendet = true; erneutLaeuft = true
         erneutGrund[n.id] = nil
         unklar.remove(n.id)
-        var gen = generation
-        defer { if gen == generation { erneutLaeuft = false; sendetAktualisieren() } }
+        var gen = generation, frei = false
+        defer { if gen == generation, !frei { erneutLaeuft = false; sendetAktualisieren() } }
         do {
-            _ = try await HubaiAPI.post("chat-nochmal", daten)
+            _ = try await HubaiAPI.post("chat-nochmal", daten, frist: 15) // Danach nachsehen: hubai kennt den Lauf dann schon
             guard gen == generation else { return }
             generation += 1 // Ältere Abfragen dürfen die verwendete Karte nicht zurückbringen.
             gen = generation
@@ -1524,6 +1538,7 @@ final class ChatModell: ObservableObject {
                 UINotificationFeedbackGenerator().notificationOccurred(.warning)
                 erneutGrund[n.id] = error.localizedDescription
                 erneutLaeuft = false; sendetAktualisieren()
+                frei = true // Ab hier gehört die Sperre schon dem nächsten Tipp
                 await laden()
                 if gen == generation, laeuft || letzteNachricht?.id != n.id { erneutGrund[n.id] = nil } // Es ging doch schon weiter
                 return
@@ -1541,6 +1556,8 @@ final class ChatModell: ObservableObject {
     /// true: Ein neuer Stand ist da, er sagt, was wirklich ankam. Nach 15 Sekunden ist Schluss, auch wenn ein Abruf noch hängt.
     private func nachsehen() async -> Bool {
         let gen = generation, beginn = Date()
+        siehtNach += 1
+        defer { siehtNach -= 1 }
         abruf += 1 // Eine Abfrage von vorher kennt seinen Tipp noch nicht
         func offen() -> Bool { gen == generation && geladenUm < beginn && Date().timeIntervalSince(beginn) < 15 }
         Task {
@@ -1563,12 +1580,13 @@ final class ChatModell: ObservableObject {
         unklar = []
     }
     static let nichtAngekommen = "Das kam nicht an. Bitte tipp noch einmal."
-    private var letzteNachricht: ChatNachricht? { nachrichten.last(where: { $0.wer != "system" }) }
+    /// Um die es gerade geht. Das Ergebnis zu einem geteilten Link steht nur dazwischen. Mitgeschriebenes aus einem Live-Gespräch zählt nicht: Nach einem „Danke, tschüss“ bleibt die Karte zum Auftrag dran.
+    var letzteNachricht: ChatNachricht? { nachrichten.last(where: { $0.wer != "system" && !$0.geteilt && (!$0.imGespraech || $0.liveAuftrag) }) }
 
     /// Seine letzte Nachricht liegt auf hubai, aber niemand arbeitet daran, etwa nach einem Neustart.
     /// Nie für Mitgeschriebenes aus einem Live-Gespräch: Dahinter kann ein älterer Auftrag stehen, der sonst zweimal liefe.
     var ohneReaktion: ChatNachricht? {
-        guard geladen, !istNeu, !laeuft, let n = nachrichten.last, n.wer == "du", n.sende == nil, !n.imGespraech,
+        guard geladen, !istNeu, !laeuft, let n = nachrichten.last(where: { !$0.geteilt }), n.wer == "du", n.sende == nil, !n.imGespraech,
               let zeit = n.zeit, Date().timeIntervalSince1970 * 1000 - zeit > 15_000 else { return nil }
         return n
     }
@@ -1737,6 +1755,7 @@ final class ChatModell: ObservableObject {
     func melden(_ t: String, _ mindestens: Double = 1.8) {
         let sekunden = max(mindestens, min(8, Double(t.count) * 0.06))
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { hinweis = t }
+        Ansage.sagen(t)
         let jetzt = t
         DispatchQueue.main.asyncAfter(deadline: .now() + sekunden) { [weak self] in if self?.hinweis == jetzt { withAnimation(.easeOut(duration: 0.25)) { self?.hinweis = nil } } }
     }
@@ -2152,13 +2171,15 @@ struct ChatAnsicht: View {
             }
             .background { grund }
             .safeAreaInset(edge: .bottom, spacing: 0) { eingabeBereich }
-            .accessibilityHidden(umgebung.neu && (vollbild != nil || !lokaleBilder.isEmpty))
+            .accessibilityHidden(seitenleiste || (umgebung.neu && (vollbild != nil || !lokaleBilder.isEmpty)))
             // vom linken Rand wischen öffnet die Chats (wie ChatGPT)
             Color.clear.frame(width: 12).frame(maxHeight: .infinity).contentShape(Rectangle()).padding(.top, 64)
                 .gesture(DragGesture(minimumDistance: 12).onEnded { v in if v.translation.width > 50 && !wechselGesperrt { withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = true } } })
             if seitenleiste {
                 Color.black.opacity(0.45).ignoresSafeArea()
                     .onTapGesture { withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = false } }
+                    .accessibilityElement().accessibilityLabel("Chatliste schließen").accessibilityAddTraits(.isButton)
+                    .accessibilityAction { seitenleiste = false }
                     .transition(.opacity)
                 let stand = m.menueStand
                 ChatSeitenleiste(stil: stil, neu: umgebung.neu, aktuell: m.id, laeuftHier: m.laeuft, aendern: { aktion, chat in
@@ -2172,6 +2193,8 @@ struct ChatAnsicht: View {
                 }, gehe: { z in seitenleiste = false; seiteOeffnen(z) }, schliessen: {
                     withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = false }
                 })
+                .accessibilityElement(children: .contain)
+                .accessibilityAction(.escape) { seitenleiste = false }
                 .transition(.move(edge: .leading))
                 .gesture(DragGesture(minimumDistance: 16).onEnded { v in if v.translation.width < -60 { withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = false } } })
             }
@@ -2718,7 +2741,7 @@ struct ChatAnsicht: View {
             HubaiKugel(groesse: umgebung.neu ? 90 : 72, zustand: .ruhe, ruhig: umgebung.neu, wenigBewegung: stil.wenigBewegung)
                 .accessibilityHidden(umgebung.neu)
                 .padding(.bottom, 18)
-            Text("\(gruss), Antonius").font(.system(size: 28, weight: .bold)).foregroundColor(stil.text).multilineTextAlignment(.center)
+            Text("\(gruss), Antonius").font(umgebung.neu ? .title.weight(.bold) : .system(size: 28, weight: .bold)).foregroundColor(stil.text).multilineTextAlignment(.center)
                 .auftritt(0, aktiv: umgebung.neu, ruhig: stil.wenigBewegung)
             Text("Was soll ich für dich tun?").font(.body).foregroundColor(stil.leise).padding(.top, 4)
                 .auftritt(1, aktiv: umgebung.neu, ruhig: stil.wenigBewegung)
@@ -2945,7 +2968,7 @@ struct ChatAnsicht: View {
         else if n.wer == "system" {
             Text(ChatParser.inline(n.text)).font(.footnote).foregroundColor(stil.leise).multilineTextAlignment(.center).frame(maxWidth: .infinity)
         } else if n.wer == "fehler" {
-            fehlerKarte(n, dran: i == m.nachrichten.lastIndex(where: { $0.wer != "system" }) && !m.laeuft)
+            fehlerKarte(n, dran: n.id == m.letzteNachricht?.id && !m.laeuft)
         } else {
             hubaiAntwort(n, i).auftritt(aktiv: istFrisch(n), ruhig: stil.wenigBewegung, anker: .bottomLeading) { m.gesehen(n.id) }
         }
@@ -3045,7 +3068,8 @@ struct ChatAnsicht: View {
             if let z = n.sende, let k = n.kennung { sendeLeiste(z, k) }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.leading, 48)
+        .padding(.leading, schriftstufe.isAccessibilitySize ? 12 : 48)
+        .accessibilityElement(children: .contain).accessibilityLabel("Deine Nachricht")
     }
 
     /// Uhrzeit in der Blase, bei reinen Medien daneben. Keine Schätzung.
@@ -3118,6 +3142,7 @@ struct ChatAnsicht: View {
             if umgebung.neu { aktionsZeileNeu(n, letzte: letzte) } else { aktionsZeile(n, letzte: letzte) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain).accessibilityLabel("Antwort von Hubai")
     }
 
     /// Alle Teile (auch „Technisch“) in EINEM Container, damit die Blase genau eine Fläche ist.
@@ -3154,7 +3179,7 @@ struct ChatAnsicht: View {
                 if vorleser.aktiv == n.id { vorleser.stopp() } else { vorleser.lesen(n.text, id: n.id) }
             }
             klein("square.and.arrow.up", "Teilen") { umgebung.teilenText(ChatParser.klartext(n.text)) }
-            if letzte && !m.laeuft { klein("arrow.clockwise", "Nochmal") { antwortWiederholen(chat, stand: stand, antwort: n) } }
+            if letzte && !m.laeuft && !n.geteilt { klein("arrow.clockwise", "Nochmal") { antwortWiederholen(chat, stand: stand, antwort: n) } }
             klein(b == 1 ? "hand.thumbsup.fill" : "hand.thumbsup", "Gut", an: b == 1) { bewerten(chat, stand, n, 1) }
             klein(b == -1 ? "hand.thumbsdown.fill" : "hand.thumbsdown", "Nicht gut", an: b == -1) { bewerten(chat, stand, n, -1) }
             Menu {
@@ -3279,7 +3304,7 @@ struct ChatAnsicht: View {
                 }
             }
             Button { umgebung.teilenText(ChatParser.klartext(n.text)) } label: { Label("Teilen", systemImage: "square.and.arrow.up") }
-            if letzte && !m.laeuft { Button { antwortWiederholen(chat, stand: stand, antwort: n) } label: { Label("Nochmal", systemImage: "arrow.clockwise") } }
+            if letzte && !m.laeuft && !n.geteilt { Button { antwortWiederholen(chat, stand: stand, antwort: n) } label: { Label("Nochmal", systemImage: "arrow.clockwise") } }
             Button { bewerten(chat, stand, n, 1) } label: { Label("Gut", systemImage: b == 1 ? "hand.thumbsup.fill" : "hand.thumbsup") }
                 .accessibilityValue(b == 1 ? "ausgewählt" : "")
             Button { bewerten(chat, stand, n, -1) } label: { Label("Nicht gut", systemImage: b == -1 ? "hand.thumbsdown.fill" : "hand.thumbsdown") }
@@ -3538,6 +3563,7 @@ struct ChatAnsicht: View {
         .onGeometryChange(for: Bool.self) { $0.size.width >= 350 } action: { platzFuerKamera = $0 }
         .onChange(of: angebot) { _ in vorschlagsBlatt = nil }
         .onChange(of: entwurfAktiv) { m.entwurfOffen = $0 }
+        .onChange(of: entwurfFehler) { if let f = $0 { Ansage.sagen(f) } }
     }
 
     private var eingabeRand: some View {
@@ -3724,7 +3750,7 @@ struct ChatAnsicht: View {
             ausSprache = false
             anhangEntwuerfe = []
             entwurfFehler = nil
-            UIAccessibility.post(notification: .announcement, argument: "Sprachnachricht wird mitgeschrieben")
+            Ansage.sagen("Sprachnachricht wird mitgeschrieben")
             mic.abgeben(text: { m.diktatText(k, mitDiktat($0, nach: davor)) },
                         fertig: { text, fehler in diktatFertig(k, mitDiktat(text, nach: davor), leer: text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, fehler: fehler) })
             return
@@ -3737,10 +3763,7 @@ struct ChatAnsicht: View {
     private func diktatFertig(_ kennung: String, _ text: String, leer: Bool, fehler: String?) {
         let grund = fehler ?? (leer ? "Ich habe nichts verstanden. Dein Entwurf bleibt erhalten." :
             text.utf16.count > 20000 ? "Bitte höchstens 20.000 Zeichen pro Nachricht senden." : nil)
-        if let grund {
-            UIAccessibility.post(notification: .announcement, argument: grund)
-            return m.diktatZurueck(kennung, text: text, grund: grund)
-        }
+        if let grund { return m.diktatZurueck(kennung, text: text, grund: grund) }
         Task { await m.diktatSenden(kennung, text) }
     }
 
@@ -3922,7 +3945,6 @@ struct ChatAnsicht: View {
     private func abschicken(sprache: Bool) {
         guard !m.schreibtMit else {
             m.melden(ChatModell.mitschriftHinweis)
-            UIAccessibility.post(notification: .announcement, argument: ChatModell.mitschriftHinweis)
             return
         }
         let t = eingabe
@@ -4133,7 +4155,6 @@ struct ChatAnsicht: View {
         let text = frei == 0 ? "Schon 10 Anhänge. Entferne zuerst einen." :
             "Nichts hinzugefügt. Noch \(frei) \(frei == 1 ? "Platz" : "Plätze") frei."
         m.melden(text)
-        UIAccessibility.post(notification: .announcement, argument: text)
         return false
     }
 
@@ -4189,7 +4210,7 @@ struct ChatAnsicht: View {
                         ?? "Anhang konnte nicht geladen werden."
                     if let grund = error as? AnhangImport {
                         anhangEntwuerfe[i].zuGross = grund == .zuGross
-                        UIAccessibility.post(notification: .announcement, argument: "Anhang \(i + 1). " + grund.localizedDescription)
+                        Ansage.sagen("Anhang \(i + 1). " + grund.localizedDescription)
                     }
                 }
             }
@@ -4686,6 +4707,7 @@ struct LiveSchritte: View {
     @State private var haken = false
     @Environment(\.accessibilityReduceMotion) private var systemRuhe
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var schrift
     private var schimmert: Bool { ruhig && !wenigBewegung && !systemRuhe && phase == .active }
     private var aktuell: ChatSchritt { schritte.aktuell ?? ChatSchritt(id: "start", zeit: 0, text: "", jetzt: sendet ? "Wird gesendet" : "Hubai überlegt", fehler: false) }
     /// Alles außer dem, was oben steht: Fertiges und was nebenher noch läuft
@@ -4752,7 +4774,7 @@ struct LiveSchritte: View {
                             Image(systemName: f.offen ? "circle.fill" : f.zeichen).font(.system(size: f.offen ? 6 : 9, weight: .bold)).foregroundColor(f.offen ? akzent : f.farbe)
                                 .frame(width: 26)
                                 .accessibilityLabel(f.offen ? "Läuft noch" : f.fehler ? "Ging nicht" : f.wartet ? "Wartet auf dein Ja" : "Fertig")
-                            Text(f.text.isEmpty || (f.offen && !f.jetzt.isEmpty) ? f.jetzt : f.text).font(.footnote).foregroundColor(.secondary).lineLimit(f.wartet ? nil : 1)
+                            Text(f.text.isEmpty || (f.offen && !f.jetzt.isEmpty) ? f.jetzt : f.text).font(.footnote).foregroundColor(.secondary).lineLimit(f.wartet || schrift.isAccessibilitySize ? nil : 1)
                         }
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                     }

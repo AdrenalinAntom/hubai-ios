@@ -252,6 +252,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             (vc as? ChatController)?.modell.sperren()
             (vc as? ChatController)?.mikro.abbrechen(auchAbgabe: true)
             (vc as? DateiFenster)?.beenden()
+            ChatMedien.shared.schliessen()
             vc.viewIfLoaded?.isUserInteractionEnabled = false
             vc.viewIfLoaded?.isHidden = true
             oben = vc.presentedViewController
@@ -304,6 +305,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         dateiAbbrechen()
         Push.sprachstart.verwerfen()
         dateiFenster?.pausieren()
+        ChatMedien.shared.aktiv?.pausieren()
         zugangErneut?.removeFromSuperview()
         rueckkehrPruefen = nil
         chatSchutz.pausieren()
@@ -361,6 +363,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
                 schliessen: self.ansichtenSperren, verdecken: self.verdecken,
                 aufdecken: { schutz.removeFromSuperview() })
             self.dateiFenster?.weiter()
+            ChatMedien.shared.aktiv?.weiter()
             self.weitergeben()
         }
         // Ein neues Dokument und jede neue Zugangsmeldung entwerten die
@@ -712,8 +715,11 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         navigationController?.setNavigationBarHidden(true, animated: animated)
         // ChatController.zu meldet das Ende genau einmal, auch beim Zuziehen.
     }
+    /// So weit rückt die Leiste in den Rand am Home-Strich (Antonius 25.12.: „weiter runter, damit da nicht so viel Platz verschwendet wird“).
+    private static func tief(_ unten: CGFloat) -> CGFloat { min(18, max(0, unten - 8)) }
     private func leisteLegen() {
-        let h = leiste.neu ? 64 + max(8, view.safeAreaInsets.bottom) : HubaiLeiste.gesamt(view.safeAreaInsets.bottom)
+        let unten = view.safeAreaInsets.bottom
+        let h = leiste.neu ? 64 + max(8, unten - Self.tief(unten)) : HubaiLeiste.gesamt(unten)
         leiste.frame = CGRect(x: 0, y: view.bounds.height - h, width: view.bounds.width, height: h)
     }
     private func js(_ s: String) { web?.evaluateJavaScript(s, completionHandler: nil) }
@@ -729,7 +735,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         let i = view.safeAreaInsets
         guard erzwingen || i != rand else { return }
         rand = i
-        let js = "(function(){var s=document.documentElement.style;s.setProperty('--n-oben','\(Int(i.top.rounded()))px');s.setProperty('--n-unten','\(Int(i.bottom.rounded()))px');})();"
+        let js = "(function(){var s=document.documentElement.style;s.setProperty('--n-oben','\(Int(i.top.rounded()))px');s.setProperty('--n-unten','\(Int(i.bottom.rounded()))px');s.setProperty('--n-tief','\(Int(Self.tief(i.bottom).rounded()))px');})();"
         web.evaluateJavaScript(js, completionHandler: nil)
         // auch für jedes neue Laden schon vor dem ersten Bild
         let uc = web.configuration.userContentController
@@ -1146,6 +1152,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
                 else if !erlaubt {
                     (presentedViewController as? ChatController)?.modell.sperren()
                     dateiFenster?.beenden()
+                    ChatMedien.shared.schliessen()
                 }
             }
             rueckkehrPruefen?()
@@ -1522,6 +1529,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         vc.modell.kontext = d["kontext"] as? String
         vc.modell.entwurfWeg = { [weak self] in self?.js("window.hubaiEntwurfWeg && window.hubaiEntwurfWeg([])") } // Geteiltes meldet sich selbst
         vc.modell.geteiltWeg = { [weak self] ids in self?.geteiltMelden("hubaiGeteiltWeg", ids) }
+        ChatMedien.shared.darf = { (UIApplication.shared.delegate as? AppDelegate)?.abgedeckt != true }
         let chatSeite = seite
         vc.zu = { [weak self] gesperrt in
             guard self?.seite == chatSeite else { return }

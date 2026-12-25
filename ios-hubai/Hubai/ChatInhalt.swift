@@ -697,7 +697,7 @@ struct AntwortInhalt: View {
         case .linie: Rectangle().fill(stil.rand).frame(height: 1).padding(.vertical, 4)
         case .link(let u, let t): LinkKarte(url: u, titel: t, stil: stil, aktionen: aktionen, live: live)
         case .bilder(let l): BilderAnsicht(pfade: l, stil: stil, aktionen: aktionen)
-        case .datei(let p): DateiKarte(pfad: p, stil: stil, aktionen: aktionen)
+        case .datei(let p): DateiKarte(pfad: p, stil: stil, aktionen: aktionen, nachricht: nachrichtID)
         case .karte(let a, let w): KartenAnsicht(art: a, wert: w, stil: stil, aktionen: aktionen)
         case .frage(let a, let w, let n):
             let karte = FrageKarte(art: a, wert: w, nr: n, anzahl: fragen, antwort: antwort, stil: stil, aktionen: aktionen, gruppe: fragenGruppe)
@@ -1285,6 +1285,7 @@ struct DateiKarte: View {
     let pfad: String
     let stil: ChatStil
     let aktionen: ChatAktionen
+    var nachricht = ""
     @State private var info: (url: URL, groesse: String)?
     @State private var details: DateiDetails?
 
@@ -1296,42 +1297,36 @@ struct DateiKarte: View {
         let art = (pfad as NSString).pathExtension.uppercased()
         let groesse = info?.url == u ? info?.groesse : nil
         let zeile = [art, groesse ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
-        Button { aktionen.oeffnen(u) } label: {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous).fill(sf.1.opacity(0.16))
-                    Image(systemName: sf.0).font(.system(size: 20, weight: .semibold)).foregroundColor(sf.1)
-                }
-                .frame(width: 42, height: 48)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(name).font(.subheadline.weight(.semibold)).foregroundColor(stil.text).lineLimit(2).multilineTextAlignment(.leading)
-                        .truncationMode(stil.neu ? .middle : .tail)
-                    if stil.neu, !ordner.isEmpty {
-                        Text(verbatim: ordner).font(.caption).foregroundColor(stil.leise)
-                            .lineLimit(1).truncationMode(.middle)
+        Group {
+            if stil.neu, DateiArt.von(pfad).spielt {
+                MedienKarte(pfad: pfad, nachricht: nachricht, name: name, zeile: zeile, stil: stil) { menue(u, ordner) }
+            } else {
+                Button { aktionen.oeffnen(u) } label: {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous).fill(sf.1.opacity(0.16))
+                            Image(systemName: sf.0).font(.system(size: 20, weight: .semibold)).foregroundColor(sf.1)
+                        }
+                        .frame(width: 42, height: 48)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(name).font(.subheadline.weight(.semibold)).foregroundColor(stil.text).lineLimit(2).multilineTextAlignment(.leading)
+                                .truncationMode(stil.neu ? .middle : .tail)
+                            if stil.neu, !ordner.isEmpty {
+                                Text(verbatim: ordner).font(.caption).foregroundColor(stil.leise)
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
+                            Text(verbatim: zeile).font(.caption).foregroundColor(stil.leise)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundColor(stil.leise.opacity(0.7))
                     }
-                    Text(verbatim: zeile).font(.caption).foregroundColor(stil.leise)
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(stil.fl))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
                 }
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundColor(stil.leise.opacity(0.7))
+                .weicherDruck(stil)
+                .contextMenu { menue(u, ordner) }
             }
-            .padding(10)
-            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(stil.fl))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
-        }
-        .weicherDruck(stil)
-        .contextMenu {
-            if stil.neu {
-                Button {
-                    details = DateiDetails(name: (pfad as NSString).lastPathComponent, ordner: ordner)
-                } label: { Label("Dateidetails", systemImage: "info.circle") }
-            }
-            Button { aktionen.oeffnen(u) } label: { Label("Öffnen", systemImage: "eye") }
-            Button { aktionen.teilen(u, (pfad as NSString).lastPathComponent) } label: { Label("Teilen …", systemImage: "square.and.arrow.up") }
-            Button { UIPasteboard.general.url = u; aktionen.melden("Link kopiert") } label: { Label("Link kopieren", systemImage: "link") }
-            Divider()
-            Button { aktionen.gehe(["b": "dateien", "ordner": (pfad as NSString).deletingLastPathComponent]) } label: { Label("Im Ordner zeigen", systemImage: "folder") }
-            Button { aktionen.fragen(pfad) } label: { Label("Hubai dazu fragen", systemImage: "bubble.left") }
         }
         .sheet(item: $details) { DateiDetailsBlatt(details: $0) }
         .task(id: u) { @MainActor in
@@ -1341,6 +1336,20 @@ struct DateiKarte: View {
             guard !Task.isCancelled else { return }
             info = wert.map { (url: u, groesse: $0) }
         }
+    }
+
+    @ViewBuilder private func menue(_ u: URL, _ ordner: String) -> some View {
+        if stil.neu {
+            Button {
+                details = DateiDetails(name: (pfad as NSString).lastPathComponent, ordner: ordner)
+            } label: { Label("Dateidetails", systemImage: "info.circle") }
+        }
+        Button { aktionen.oeffnen(u) } label: { Label("Öffnen", systemImage: "eye") }
+        Button { aktionen.teilen(u, (pfad as NSString).lastPathComponent) } label: { Label("Teilen …", systemImage: "square.and.arrow.up") }
+        Button { UIPasteboard.general.url = u; aktionen.melden("Link kopiert") } label: { Label("Link kopieren", systemImage: "link") }
+        Divider()
+        Button { aktionen.gehe(["b": "dateien", "ordner": (pfad as NSString).deletingLastPathComponent]) } label: { Label("Im Ordner zeigen", systemImage: "folder") }
+        Button { aktionen.fragen(pfad) } label: { Label("Hubai dazu fragen", systemImage: "bubble.left") }
     }
 }
 
@@ -2500,6 +2509,7 @@ final class Vorleser: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, A
             if weckPause { Weckwort.shared.pause() } else { Weckwort.shared.weiter() }
         }
     }
+    var haeltTon: Bool { weckPause }
     private func sitzungAn() {
         guard !fremdeSitzung else { return }
         weckPause = true

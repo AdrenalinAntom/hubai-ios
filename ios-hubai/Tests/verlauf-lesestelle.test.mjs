@@ -68,7 +68,7 @@ test('Quelle: VerlaufFolgen und Aufrufer entsprechen dem Modell', () => {
   const anzahl = aenderung('m.nachrichten.count');
   assert.match(anzahl, /let vorher = letzteAnzahl\s*letzteAnzahl = n/);
   assert.match(anzahl, /vorher: vorher, jetzt: n, letzteId: m\.nachrichten\.last\?\.id, letzteWer: m\.nachrichten\.last\?\.wer, sendet: m\.sendet/);
-  assert.match(verlauf, /\.onAppear \{\s*letzteAnzahl = m\.nachrichten\.count/);
+  assert.match(verlauf, /\.onAppear \{\s*guard !ChatMedien\.shared\.vollbild else \{ return \}[^\n]*\s*letzteAnzahl = m\.nachrichten\.count/);
   assert.match(aenderung('m.id'), /letzteAnzahl = m\.nachrichten\.count/);
 });
 
@@ -161,7 +161,7 @@ test('Manuelles Scrollen stoppt bereits geplante Sprünge, auch wenn der Fokus b
 });
 
 test('Chatwechsel und verspätete Aktionen: nur im selben Chat', () => {
-  assert.match(verlauf, /\.onAppear \{\s*letzteAnzahl = m\.nachrichten\.count\s*let id = m\.id\s*let stand = sprungFolge\s*DispatchQueue\.main\.asyncAfter\(deadline: \.now\(\) \+ 0\.35\) \{\s*if m\.id == id && sprungFolge == stand \{ leser\.scrollTo\("ende"/);
+  assert.match(verlauf, /\.onAppear \{\s*guard !ChatMedien\.shared\.vollbild else \{ return \}[^\n]*\s*letzteAnzahl = m\.nachrichten\.count\s*let id = m\.id\s*let stand = sprungFolge\s*DispatchQueue\.main\.asyncAfter\(deadline: \.now\(\) \+ 0\.35\) \{\s*if m\.id == id && sprungFolge == stand \{ leser\.scrollTo\("ende"/);
   assert.match(aenderung('fokus'), /let id = m\.id[\s\S]*if m\.id == id \{/);
   const wechsel = aenderung('m.id');
   assert.match(wechsel, /sprungFolge &\+= 1\s*let stand = sprungFolge[^]*0\.4\) \{\s*if m\.id == neueId && sprungFolge == stand \{ leser\.scrollTo\("ende"/);

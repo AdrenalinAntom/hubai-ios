@@ -2118,6 +2118,10 @@ enum ChatText {
         let rest = ende.map { ab.substring(from: $0) } ?? ""
         return (ns.substring(to: m.location), technik, rest.trimmingCharacters(in: .whitespacesAndNewlines))
     }
+    /// Videos spielen in ihrer eigenen Karte, im Bilderraster blieben sie leer.
+    static func getrennt(_ l: [String]) -> (bilder: [String], videos: [String]) {
+        (l.filter { !ChatParser.istVideo($0) }, l.filter(ChatParser.istVideo))
+    }
     static func istMedium(_ p: String) -> Bool { ["png", "jpg", "jpeg", "gif", "webp", "heic", "mp4", "mov", "m4v"].contains((p as NSString).pathExtension.lowercased()) }
 }
 
@@ -3083,7 +3087,9 @@ struct ChatAnsicht: View {
     // MARK: Verlauf
     private var verlauf: some View {
         ScrollViewReader { leser in
-            verlaufListe(leser).safeAreaInset(edge: .top, spacing: 0) { VStack(spacing: 0) { fragenLeiste(leser) } }
+            verlaufListe(leser).modifier(MedienVerlauf(stil: stil) { zumMedium(leser) })
+                .onReceive(ChatMedien.shared.gewachsen) { _ in if amEnde { DispatchQueue.main.async { leser.scrollTo("ende", anchor: .bottom) } } }
+                .safeAreaInset(edge: .top, spacing: 0) { VStack(spacing: 0) { fragenLeiste(leser) } }
         }
     }
 
@@ -3100,6 +3106,18 @@ struct ChatAnsicht: View {
         sprungFolge &+= 1
         let stand = sprungFolge
         DispatchQueue.main.async { if sprungFolge == stand { leser.scrollTo(id, anchor: anker) } }
+    }
+
+    /// Vom kleinen Player zurück zur Karte: erst die Zeile laden, dann genau hin
+    private func zumMedium(_ leser: ScrollViewProxy) {
+        let ort = ChatMedien.shared.ort
+        guard let n = m.nachrichten.last(where: { $0.id == ort.nachricht })
+                ?? m.nachrichten.last(where: { $0.text.contains(ort.pfad) || $0.anhaenge.contains(ort.pfad) }) else { return }
+        fokusFolge &+= 1
+        sprungFolge &+= 1
+        let stand = sprungFolge
+        leser.scrollTo(n.id, anchor: .top)
+        DispatchQueue.main.async { if sprungFolge == stand { leser.scrollTo(MedienOrt(nachricht: n.id, pfad: ort.pfad), anchor: .center) } }
     }
 
     private var mitschriftText: String? { m.schreibtMit ? m.nachrichten.last?.text : nil }
@@ -3176,6 +3194,7 @@ struct ChatAnsicht: View {
                 .modifier(WeicherWechsel(neu: umgebung.neu, animation: stil.wenigBewegung || systemRuhe ? nil : Bewegung.blende, wert: amEnde))
             }
             .onAppear {
+                guard !ChatMedien.shared.vollbild else { return }   // zurück aus dem Video: Die Lesestelle bleibt
                 letzteAnzahl = m.nachrichten.count
                 let id = m.id
                 let stand = sprungFolge
@@ -3224,6 +3243,7 @@ struct ChatAnsicht: View {
             }
             .onChange(of: m.id) { neueId in
                 schrittAuswahl = nil
+                ChatMedien.shared.schliessen()
                 angetippt = nil
                 fokusFolge &+= 1
                 sprungFolge &+= 1
@@ -3330,8 +3350,9 @@ struct ChatAnsicht: View {
         let chat = m.id
         let inhalt = n.anhaenge.isEmpty ? ChatText.eigeneNachricht(n.text) : (n.text, [String]())
         let text = inhalt.0
-        let bilder = n.anhaenge.filter(ChatText.istMedium) + inhalt.1.filter { !n.anhaenge.contains($0) }
-        let andere = n.anhaenge.filter { !ChatText.istMedium($0) }
+        let alle = n.anhaenge.filter(ChatText.istMedium) + inhalt.1.filter { !n.anhaenge.contains($0) }
+        let (bilder, videos) = umgebung.neu ? ChatText.getrennt(alle) : (alle, [])
+        let andere = n.anhaenge.filter { !ChatText.istMedium($0) } + videos
         return VStack(alignment: .trailing, spacing: 6) {
             if let von = n.von { Text(von).font(.caption.weight(.medium)).foregroundColor(stil.leise) }
             if umgebung.neu && !bilder.isEmpty {
@@ -3347,7 +3368,7 @@ struct ChatAnsicht: View {
                     }
                 }
             }
-            ForEach(andere, id: \.self) { p in DateiKarte(pfad: p, stil: stil, aktionen: aktionen).frame(maxWidth: 260) }
+            ForEach(andere, id: \.self) { p in DateiKarte(pfad: p, stil: stil, aktionen: aktionen, nachricht: n.id).frame(maxWidth: 260) }
             if !text.isEmpty || n.sprache {
                 VStack(alignment: .leading, spacing: 3) {
                     if n.sprache {
@@ -3455,7 +3476,9 @@ struct ChatAnsicht: View {
             } else {
                 antwortKern(text, n, i)
             }
-            if !extra.isEmpty { BilderAnsicht(pfade: extra, stil: stil, aktionen: aktionen) }
+            let (bilder, videos) = umgebung.neu ? ChatText.getrennt(extra) : (extra, [])
+            if !bilder.isEmpty { BilderAnsicht(pfade: bilder, stil: stil, aktionen: aktionen) }
+            ForEach(videos, id: \.self) { p in DateiKarte(pfad: p, stil: stil, aktionen: aktionen, nachricht: n.id) }
             if n.gestoppt { Text("Gestoppt").font(.caption).foregroundColor(stil.leise) }
             if vorleser.aktiv == n.id { VorleseLeiste(stil: stil).transition(.opacity) }
             if !umgebung.neu { aktionsZeile(n, letzte: letzte) }
@@ -4894,6 +4917,7 @@ final class ChatController: UIHostingController<ChatAnsicht> {
         if isBeingDismissed || presentingViewController == nil {
             let gesperrt = modell.gesperrt   // dann hat er nichts verworfen
             modell.sperren(); mikro.abbrechen(auchAbgabe: true); zu?(gesperrt); zu = nil
+            ChatMedien.shared.schliessen()
         }
     }
     override var preferredStatusBarStyle: UIStatusBarStyle { hell ? .darkContent : .lightContent }

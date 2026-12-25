@@ -116,6 +116,7 @@ struct DateiFehler: Error, Equatable {
 /// Holt die Datei oder spielt sie gleich vom Server ab. Alles läuft auf dem Hauptfaden, nur das Ablegen nicht.
 final class DateiModell: ObservableObject {
     enum Zustand: Equatable {
+        case ruht            // nur im Chat: noch nicht angetippt oder wieder still
         case laedt
         case spielt          // Video oder Ton, lädt beim Abspielen weiter
         case da(URL)
@@ -125,13 +126,22 @@ final class DateiModell: ObservableObject {
     let url: URL
     let name: String
     let art: DateiArt
-    @Published private(set) var zustand = Zustand.laedt
+    @Published private(set) var zustand = Zustand.ruht
     @Published private(set) var geladen: Int64 = 0
     @Published private(set) var gesamt: Int64 = 0
     @Published private(set) var zaeh = false
     @Published private(set) var holtZumTeilen = false
     @Published var hinweis: String?
+    // Für Regler und Tasten im Chat (MedienKarte.swift)
+    @Published private(set) var laeuft = false
+    @Published private(set) var zeit = 0.0
+    @Published private(set) var dauer = 0.0
+    @Published var anteil: Double?                   // dorthin gezogen, bevor die Länge bekannt war
     private(set) var spieler: AVPlayer?
+    private(set) var fertig = false                  // bis zum Ende gespielt
+    @Published private(set) var mikroVor = false     // wollte spielen, aber das Mikrofon ist an
+    static let mikroText = "Das Mikrofon ist gerade an. Danach kannst du das abspielen."
+    var zuEnde: () -> Void = {}
 
     private var versuch = UUID()                     // zählt für alles, was dieses Fenster gerade zeigt
     private var lauf = UUID()                        // zählt für den einen Abruf der ganzen Datei
@@ -145,7 +155,11 @@ final class DateiModell: ObservableObject {
     private var wiederDa = Date.distantPast
     private var vorne: Bool { UIApplication.shared.applicationState == .active }
     private var beobachtung: NSKeyValueObservation?
+    private var laufBeobachtung: NSKeyValueObservation?
     private var abbruch: NSObjectProtocol?
+    private var schluss: NSObjectProtocol?
+    private var uhr: Any?
+    private var suche: UUID?                         // springt gerade, die alte Zeit gilt nicht mehr
     private var tonAn = false
     private let darf: () -> Bool
     private var spieltGleich = false                 // spielt nach dem Sichtschutz (weiter)
@@ -190,7 +204,7 @@ final class DateiModell: ObservableObject {
     func weiter() {
         wiederDa = Date()
         if let h = hinweisWartet { hinweisWartet = nil; hinweis = h }
-        if unterbrochen { laden() } else if spieltGleich { spieltGleich = false; spieler?.play() }
+        if unterbrochen { laden() } else if spieltGleich { spieltGleich = false; fortsetzen() }
     }
 
     func pausieren() {
@@ -222,11 +236,7 @@ final class DateiModell: ObservableObject {
         takt?.invalidate()
         takt = nil
         medienWeg()
-        if tonAn {
-            tonAn = false
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            Weckwort.shared.weiter()
-        }
+        tonGeben()
         if let datei { Self.weg(datei) }
         datei = nil
     }
@@ -238,6 +248,7 @@ final class DateiModell: ObservableObject {
             return laden()
         }
         unterbrochen = e.netz && !(vorne && darf())
+        tonGeben()
         zustand = .fehler(e.text)
     }
 
@@ -302,26 +313,126 @@ final class DateiModell: ObservableObject {
 
     // MARK: Video und Ton
 
-    private func abspielen(_ quelle: URL) {
-        medienWeg()
+    static func medium(_ quelle: URL) -> AVURLAsset {
         var wahl: [String: Any] = [:]
         if quelle.host == Verbindung.oeffentlich.host, let c = Verbindung.cookie { wahl[AVURLAssetHTTPCookiesKey] = [c] }
-        let stueck = AVPlayerItem(asset: AVURLAsset(url: quelle, options: wahl))
+        return AVURLAsset(url: quelle, options: wahl)
+    }
+
+    private func abspielen(_ quelle: URL) {
+        medienWeg()
+        guard tonHolen() else { return scheitern(DateiFehler(text: Self.mikroText)) }
+        let stueck = AVPlayerItem(asset: Self.medium(quelle))
         beobachtung = stueck.observe(\.status, options: [.initial, .new]) { [weak self] s, _ in
             DispatchQueue.main.async { self?.stand(s) }
         }
         abbruch = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: stueck, queue: .main) { [weak self] _ in
             self?.medienFehler()
         }
-        if !tonAn {
-            tonAn = true
-            Weckwort.shared.pause()
-            if Vorleser.shared.aktiv != nil { Vorleser.shared.stopp() }
+        schluss = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: stueck, queue: .main) { [weak self] _ in
+            self?.fertig = true
+            self?.zuEnde()
         }
+        let s = AVPlayer(playerItem: stueck)
+        spieler = s
+        laufBeobachtung = s.observe(\.timeControlStatus, options: [.new]) { [weak self] s, _ in
+            DispatchQueue.main.async { self?.laufStand(s) }
+        }
+        guard art == .ton else { return }
+        uhr = s.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] t in
+            guard let self, self.zustand == .spielt, self.suche == nil, t.isNumeric else { return }
+            self.zeit = t.seconds
+        }
+    }
+
+    /// Nur solange es spielt, gehört der Ton dem Player. Das Mikrofon geht vor: In ein Diktat spielt nichts hinein.
+    private func tonHolen() -> Bool {
+        if tonAn { return true }
+        ChatMedien.shared.anhalten(ausser: self)
+        let belegt = Weckwort.shared.belegt
+        if mikroVor != belegt { mikroVor = belegt }
+        guard !belegt else { return false }
+        if Vorleser.shared.aktiv != nil { Vorleser.shared.stopp() }
+        tonAn = true
+        Weckwort.shared.pause(medien: true)
         // Auch mit stumm geschaltetem iPhone hörbar, wie in jeder Video-App
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
-        spieler = AVPlayer(playerItem: stueck)
+        return true
+    }
+    /// uebernommen: Jemand anderes nutzt den Ton schon, dann bleibt die Leitung an.
+    private func tonGeben(uebernommen: Bool = false) {
+        guard tonAn else { return }
+        tonAn = false
+        if !uebernommen { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+        Weckwort.shared.weiter()
+    }
+
+    private func laufStand(_ s: AVPlayer) {
+        guard s === spieler else { return }
+        let an = s.timeControlStatus != .paused
+        if laeuft != an {
+            laeuft = an
+            wach(an)
+        }
+        if an {
+            fertig = false
+            if !tonHolen() { s.pause() }
+        } else {
+            // Beim Ziehen am Regler hält der Player nur kurz an. In einer echten Pause darf das Weckwort wieder zuhören.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                if let self, !self.laeuft, self.zustand == .spielt { self.tonGeben() }
+            }
+        }
+    }
+    /// Beim Video sorgt iOS selbst dafür. Bei Ton ginge sonst der Bildschirm aus, und mit der Sperre wäre es still.
+    private func wach(_ an: Bool) {
+        if art == .ton { Task { @MainActor in Wach.halten("ton", an) } }
+    }
+
+    // MARK: Bedienung im Chat
+
+    func umschalten() {
+        guard zustand == .spielt, let s = spieler else { return }
+        if s.timeControlStatus != .paused { return s.pause() }
+        if fertig { springen(zu: 0) } else if let d = s.currentItem?.duration, d.isNumeric, s.currentTime() >= d { springen(zu: 0) }
+        fortsetzen()
+    }
+    func fortsetzen() { if darf(), tonHolen() { spieler?.play() } }
+
+    func springen(zu sekunden: Double) {
+        guard let s = spieler else { return }
+        let nr = UUID(), spiel = CMTime(value: 1, timescale: 10)
+        suche = nr
+        fertig = false
+        zeit = sekunden
+        s.seek(to: CMTime(seconds: sekunden, preferredTimescale: 600), toleranceBefore: spiel, toleranceAfter: spiel) { [weak self] _ in
+            DispatchQueue.main.async { if let self, self.suche == nr { self.suche = nil } }
+        }
+    }
+
+    /// Mikrofon, Vorlesen oder eine andere Datei übernimmt den Ton
+    func anhalten() {
+        spieltGleich = false
+        spieler?.pause()
+        tonGeben(uebernommen: true)
+        if zustand == .laedt { ruhen() }   // sonst spielte es los, sobald es geladen ist
+    }
+
+    /// Still, aber die Stelle bleibt gemerkt
+    func ruhen() {
+        if zustand == .spielt, let t = spieler?.currentTime(), t.isNumeric {
+            zeit = fertig || (dauer > 0 && t.seconds > dauer - 1) ? 0 : t.seconds
+            stelle = zeit > 0 ? CMTime(seconds: zeit, preferredTimescale: 600) : nil
+        }
+        ende()
+        zustand = .ruht
+    }
+
+    /// Die Länge steht schon vor dem Abspielen da.
+    @MainActor func laengeHolen() async {
+        guard art == .ton, dauer == 0, let d = try? await Self.medium(url).load(.duration), d.isNumeric, dauer == 0 else { return }
+        dauer = d.seconds
     }
 
     private func stand(_ s: AVPlayerItem) {
@@ -329,9 +440,11 @@ final class DateiModell: ObservableObject {
         if s.status == .failed { return medienFehler() }
         guard s.status == .readyToPlay, zustand == .laedt else { return }
         zustand = .spielt
-        if let stelle { spieler?.seek(to: stelle) }
+        if s.duration.isNumeric { dauer = s.duration.seconds }
+        if let anteil, dauer > 0 { springen(zu: anteil * dauer) } else if let stelle { springen(zu: stelle.seconds) }
+        anteil = nil
         stelle = nil
-        if darf() { spieler?.play() } else { spieltGleich = true }
+        if darf() { fortsetzen() } else { spieltGleich = true }
     }
 
     /// Der Player nennt den Grund nur ungenau. Darum kurz bei hubai nachfragen, ob die Datei da ist.
@@ -359,10 +472,21 @@ final class DateiModell: ObservableObject {
 
     private func medienWeg() {
         spieltGleich = false
+        fertig = false
+        suche = nil
         beobachtung?.invalidate()
         beobachtung = nil
-        if let abbruch { NotificationCenter.default.removeObserver(abbruch) }
+        laufBeobachtung?.invalidate()
+        laufBeobachtung = nil
+        for b in [abbruch, schluss] { if let b { NotificationCenter.default.removeObserver(b) } }
         abbruch = nil
+        schluss = nil
+        if let uhr { spieler?.removeTimeObserver(uhr) }
+        uhr = nil
+        if laeuft {
+            laeuft = false
+            wach(false)
+        }
         spieler?.pause()
         spieler?.replaceCurrentItem(with: nil)
         spieler = nil
@@ -410,7 +534,7 @@ struct DateiAnsicht: View {
 
     @ViewBuilder private var inhalt: some View {
         switch m.zustand {
-        case .laedt: laden
+        case .ruht, .laedt: laden
         case .spielt: if let s = m.spieler { medium(s) }
         case .da(let datei): DateiBild(datei: datei).ignoresSafeArea(edges: .bottom)
         case .text(let t): TextBild(text: t).ignoresSafeArea(edges: .bottom)
@@ -451,11 +575,11 @@ struct DateiAnsicht: View {
         if m.art == .ton {
             VStack(spacing: 24) {
                 kopf
-                Spieler(spieler: s).frame(height: 220).clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                Spieler(m: m, spieler: s).frame(height: 220).clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
             .padding(20)
         } else {
-            Spieler(spieler: s).ignoresSafeArea(edges: .bottom)
+            Spieler(m: m, spieler: s).ignoresSafeArea(edges: .bottom)
         }
     }
 
@@ -463,11 +587,15 @@ struct DateiAnsicht: View {
 }
 
 /// Der Player von iOS mit Vor, Zurück, Lautstärke und Vollbild
-private struct Spieler: UIViewControllerRepresentable {
+struct Spieler: UIViewControllerRepresentable {
+    let m: DateiModell
     let spieler: AVPlayer
+    var vollbild: (Bool) -> Void = { _ in }
+    func makeCoordinator() -> Vollbild { Vollbild(m, vollbild) }
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let c = AVPlayerViewController()
         c.player = spieler
+        c.delegate = context.coordinator
         c.allowsPictureInPicturePlayback = false   // sonst liefe Privates neben einer gesperrten App weiter
         c.updatesNowPlayingInfoCenter = false      // und der Name stünde auf dem Sperrbildschirm
         return c
@@ -475,7 +603,26 @@ private struct Spieler: UIViewControllerRepresentable {
     func updateUIViewController(_ c: AVPlayerViewController, context: Context) {
         if c.player !== spieler { c.player = spieler }
     }
-    static func dismantleUIViewController(_ c: AVPlayerViewController, coordinator: ()) { c.player = nil }
+    static func dismantleUIViewController(_ c: AVPlayerViewController, coordinator: Vollbild) { c.player = nil }
+
+    /// iOS hält das Video beim Verlassen des Vollbilds an. Lief es, läuft es weiter.
+    final class Vollbild: NSObject, AVPlayerViewControllerDelegate {
+        private let m: DateiModell
+        private let melden: (Bool) -> Void
+        init(_ m: DateiModell, _ melden: @escaping (Bool) -> Void) { self.m = m; self.melden = melden; super.init() }
+        func playerViewController(_ c: AVPlayerViewController, willBeginFullScreenPresentationWithAnimationCoordinator k: UIViewControllerTransitionCoordinator) {
+            melden(true)
+            k.animate(alongsideTransition: nil) { if $0.isCancelled { self.melden(false) } }
+        }
+        func playerViewController(_ c: AVPlayerViewController, willEndFullScreenPresentationWithAnimationCoordinator k: UIViewControllerTransitionCoordinator) {
+            let lief = m.laeuft
+            k.animate(alongsideTransition: nil) {
+                guard !$0.isCancelled else { return }
+                self.melden(false)
+                if lief { self.m.fortsetzen() }
+            }
+        }
+    }
 }
 
 /// Text zum Lesen und Markieren, auch eine lange Mitschrift rollt flüssig

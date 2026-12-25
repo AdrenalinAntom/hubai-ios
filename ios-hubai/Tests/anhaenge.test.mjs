@@ -322,6 +322,7 @@ test('Zwei Auswahlen, Kamera, Einfügen und Datei behalten ihre Plätze in jeder
 });
 
 const app = readFileSync(new URL('../Hubai/HubaiApp.swift', import.meta.url), 'utf8');
+const nativ = readFileSync(new URL('../Hubai/Nativ.swift', import.meta.url), 'utf8');
 const datei = app.slice(app.indexOf('// MARK: Teilen + Vorschau'), app.indexOf('private func kugelGespräch'));
 const fenster = readFileSync(new URL('../Hubai/DateiFenster.swift', import.meta.url), 'utf8');
 const vorschau = app.slice(app.indexOf('private func vorschau(_ url: URL)'), app.indexOf('/// Ohne die Browser-Leiste'));
@@ -348,7 +349,7 @@ test('Video und Ton spielen beim Laden, mit dem Geräte-Schlüssel nur für die 
   assert.match(fenster, /if art\.spielt && !ganz \{ return abspielen\(url\) \}/);
   assert.match(fenster, /if quelle\.host == Verbindung\.oeffentlich\.host, let c = Verbindung\.cookie \{ wahl\[AVURLAssetHTTPCookiesKey\] = \[c\] \}/);
   assert.match(fenster, /allowsPictureInPicturePlayback = false/);
-  assert.equal(fenster.match(/Weckwort\.shared\.pause\(\)/g).length, 1);
+  assert.equal(fenster.match(/Weckwort\.shared\.pause\(medien: true\)/g).length, 1);
   assert.equal(fenster.match(/Weckwort\.shared\.weiter\(\)/g).length, 1);
 });
 
@@ -356,9 +357,10 @@ test('Unter dem Sichtschutz spielt nichts und geht kein Teilen-Blatt auf, bei ei
   assert.match(app, /var abgedeckt: Bool \{ schutz\.superview != nil \}/);
   assert.match(vorschau, /chatModell\?\.gesperrt != true && \(UIApplication\.shared\.delegate as\? AppDelegate\)\?\.abgedeckt != true/);
   assert.deepEqual([...fenster.matchAll(/.*\.play\(\).*/g)].map(m => m[0].trim()), [
-    'if unterbrochen { laden() } else if spieltGleich { spieltGleich = false; spieler?.play() }',
-    'if darf() { spieler?.play() } else { spieltGleich = true }',
-  ]);
+    'func fortsetzen() { if darf(), tonHolen() { spieler?.play() } }',
+  ], 'nur an einer Stelle, und die fragt Sichtschutz und Mikrofon');
+  assert.match(fenster, /if darf\(\) \{ fortsetzen\(\) \} else \{ spieltGleich = true \}/);
+  assert.match(fenster, /if unterbrochen \{ laden\(\) \} else if spieltGleich \{ spieltGleich = false; fortsetzen\(\) \}/);
   assert.match(fenster, /private func teilen\(_ datei: URL\) \{\s*guard darf\(\) else \{ teilenWartet = datei; return \}/);
   assert.match(app, /func ansichtenSperren\(\) \{[^]*?\(vc as\? DateiFenster\)\?\.beenden\(\)[^]*?dismiss\(animated: false\)/);
   assert.match(app, /aufdecken: \{ schutz\.removeFromSuperview\(\) \}\)\s*self\.dateiFenster\?\.weiter\(\)/, 'erst nach der Freigabe geht es weiter');
@@ -442,4 +444,39 @@ test('Dateinamen mit wörtlichem Prozentzeichen bleiben erhalten', () => {
     const url = new URL('https://example.invalid/z/datei/Eingang/' + encodeURIComponent(name));
     assert.equal(decodeURIComponent(url.pathname.split('/').at(-1)), name);
   }
+});
+
+const medien = readFileSync(new URL('../Hubai/MedienKarte.swift', import.meta.url), 'utf8');
+const weck = readFileSync(new URL('../Hubai/Weckwort.swift', import.meta.url), 'utf8');
+
+test('Ton und Video spielen in der Karte, die alte Ansicht und andere Dateien bleiben beim Antippen', () => {
+  assert.match(karte, /if stil\.neu, DateiArt\.von\(pfad\)\.spielt \{\s*MedienKarte\([^\n]*\{ menue\(u, ordner\) \}\s*\} else \{\s*Button \{ aktionen\.oeffnen\(u\) \}/);
+  assert.match(nativ, /umgebung\.neu \? ChatText\.getrennt\(alle\) : \(alle, \[\]\)/, 'eigene Videos liegen nicht im Bilderraster');
+  assert.match(nativ, /umgebung\.neu \? ChatText\.getrennt\(extra\) : \(extra, \[\]\)/);
+  assert.match(medien, /Slider\(value:[^\n]*in: 0\.\.\.1\)/);
+  assert.match(medien, /\.contextMenu \{ menue\(\) \}/);
+});
+
+test('Es läuft immer nur eins, und es läuft weiter, wenn die Karte neu gezeichnet wird oder aus dem Bild ist', () => {
+  assert.match(medien, /if aktiv !== m \{ aktiv\?\.ruhen\(\) \}/);
+  assert.match(medien, /ObservedObject\(wrappedValue: ChatMedien\.shared\.modell\(pfad\)\)/, 'der Player gehört nicht der Karte');
+  assert.match(medien, /if let m = medien\.aktiv, !medien\.imBild \{/);
+  assert.match(medien, /if !da, aktiv\?\.fertig == true \{ return schliessen\(\) \}/, 'zu Ende Gespieltes taucht beim Scrollen nicht wieder auf');
+  assert.match(medien, /aktiv == nil \|\| vollbild \|\| sichtbar\.values\.contains\(ort\.pfad\)/, 'im Vollbild behält der große Player das Bild');
+  assert.match(fenster, /let lief = m\.laeuft[^]*if lief \{ self\.m\.fortsetzen\(\) \}/, 'nach dem Vollbild läuft es weiter');
+});
+
+test('Mikrofon, Vorlesen und Live halten Ton und Video an, ohne dass deren Leitung abbricht', () => {
+  assert.match(weck, /func pause\(medien: Bool = false\) \{ pausen \+= 1; stopIntern\(\); if !medien \{ ChatMedien\.shared\.anhalten\(\) \} \}/);
+  assert.match(fenster, /func anhalten\(\) \{\s*spieltGleich = false\s*spieler\?\.pause\(\)\s*tonGeben\(uebernommen: true\)\s*if zustand == \.laedt \{ ruhen\(\) \}/, 'auch was gerade erst lädt');
+  assert.match(fenster, /guard !belegt else \{ return false \}\s*if Vorleser\.shared\.aktiv != nil \{ Vorleser\.shared\.stopp\(\) \}/, 'erst prüfen, dann ablösen');
+  assert.match(fenster, /tonGeben\(\)\s*zustand = \.fehler\(e\.text\)/, 'nach einem Fehler hört das Weckwort wieder zu');
+  assert.match(fenster, /if !uebernommen \{ try\? AVAudioSession\.sharedInstance\(\)\.setActive\(false/);
+});
+
+test('Sichtschutz, Sperre, Chatwechsel und Schließen gelten auch für Ton und Video im Chat', () => {
+  assert.match(app, /func pausieren\(\) \{[^}]*ChatMedien\.shared\.aktiv\?\.pausieren\(\)/);
+  assert.match(app, /self\.dateiFenster\?\.weiter\(\)\s*ChatMedien\.shared\.aktiv\?\.weiter\(\)/);
+  assert.equal(app.match(/ChatMedien\.shared\.schliessen\(\)/g).length, 2, 'bei jeder Sperre');
+  assert.equal(nativ.match(/ChatMedien\.shared\.schliessen\(\)/g).length, 2, 'beim Wechsel und beim Schließen');
 });

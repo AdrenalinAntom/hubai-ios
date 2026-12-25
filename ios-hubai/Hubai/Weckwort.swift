@@ -61,7 +61,10 @@ final class Weckwort {
     private var aktiv: Bool { UIApplication.shared.applicationState == .active }
 
     /// Mikrofon gehört jemand anderem (Spracheingabe, Sprachmodus)
-    func pause() { pausen += 1; stopIntern() }
+    /// Wer hier anklopft, übernimmt den Ton. Was im Chat spielt, hält dafür an (medien: Es ist selbst der Grund).
+    func pause(medien: Bool = false) { pausen += 1; stopIntern(); if !medien { ChatMedien.shared.anhalten() } }
+    /// Nutzt gerade jemand das Mikrofon? Das Vorlesen zählt nicht, das darf eine Datei ablösen.
+    var belegt: Bool { pausen > (Vorleser.shared.haeltTon ? 1 : 0) }
     func weiter() { pausen = max(0, pausen - 1); if pausen == 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { self.starten() } } }
 
     func starten() {

@@ -213,7 +213,7 @@ struct SchickenAnListe: View {
         .frame(maxHeight: .infinity)
         .background(stil.bg.ignoresSafeArea())
         .overlay(Rectangle().fill(stil.rand).frame(width: 0.5).ignoresSafeArea(), alignment: .trailing)
-        .onAppear { offen = ChatOrt(aktuell).pid }
+        .onAppear { let o = ChatOrt(aktuell); offen = o.koordinator ? nil : o.pid } // steht er in einem Thread, ist der gleich zu sehen
         .task {
             while !Task.isCancelled {
                 await liste.laden()
@@ -264,10 +264,12 @@ struct SchickenAnListe: View {
         if liste.projekteFehler { satz("Gerade keine Verbindung. Die Liste lädt von selbst weiter.") }
         ForEach(Array(alle.prefix(anzahl))) { p in
             VStack(spacing: 0) {
-                ZielZeile(titel: p.name, stil: stil, zeichen: liste.projektZeichen[p.id], symbol: "folder", farbe: Self.farbe(p), offen: offen == p.id) {
-                    withAnimation(stil.wenigBewegung ? nil : Bewegung.blende) { offen = offen == p.id ? nil : p.id }
+                // Antonius 25.12.: Das Projekt selbst ist sein Projekt-Chat, nur der Pfeil zeigt die Threads darunter.
+                ZielZeile(titel: p.name, stil: stil, zeichen: liste.projektZeichen[p.id], symbol: "folder", farbe: Self.farbe(p), hier: aktuell == "projekt:" + p.id,
+                          offen: offen == p.id, klappen: { withAnimation(stil.wenigBewegung ? nil : Bewegung.blende) { offen = offen == p.id ? nil : p.id } }) {
+                    waehlen("projekt:" + p.id, p.name)
                 }
-                if offen == p.id { ProjektZiele(pid: p.id, name: p.name, stil: stil, aktuell: aktuell, waehlen: waehlen) }
+                if offen == p.id { ProjektZiele(pid: p.id, stil: stil, aktuell: aktuell, waehlen: waehlen) }
             }
             .padding(.leading, sucht || (p.bereichVon ?? "").isEmpty ? 0 : 20)
         }
@@ -284,10 +286,9 @@ struct SchickenAnListe: View {
     }
 }
 
-/// Unter einem aufgeklappten Projekt: der Koordinator und die Threads. Je Projekt eine eigene Liste, nie die eines anderen.
+/// Unter einem aufgeklappten Projekt: seine Threads. Je Projekt eine eigene Liste, nie die eines anderen.
 private struct ProjektZiele: View {
     let pid: String
-    let name: String
     let stil: ChatStil
     let aktuell: String
     let waehlen: (String, String) -> Void
@@ -297,14 +298,14 @@ private struct ProjektZiele: View {
     var body: some View {
         let hier = ChatOrt(aktuell)
         VStack(alignment: .leading, spacing: 0) {
-            ZielZeile(titel: "Koordinator", stil: stil, hier: hier.pid == pid && hier.koordinator) { waehlen("projekt:" + pid, name) }
             if let threads = liste.threads {
+                if threads.isEmpty { hinweis("Noch keine Threads") }
                 ForEach(Array(threads.prefix(anzahl))) { t in
                     ZielZeile(titel: t.titel, stil: stil, hier: hier.pid == pid && hier.tid == t.id) { waehlen("projekt:" + pid + "/" + t.id, t.titel) }
                 }
                 if threads.count > anzahl { MehrKnopf(stil: stil) { anzahl += 50 } }
             } else if liste.ladeFehler {
-                Text("Threads laden gerade nicht.").font(.subheadline).foregroundColor(stil.leise).padding(.leading, 48).padding(.vertical, 10)
+                hinweis("Threads laden gerade nicht.")
             } else {
                 ProgressView().tint(stil.leise).frame(minHeight: 44).padding(.leading, 48).accessibilityLabel("Threads werden geladen")
             }
@@ -316,6 +317,9 @@ private struct ProjektZiele: View {
             }
         }
     }
+    private func hinweis(_ t: String) -> some View {
+        Text(t).font(.subheadline).foregroundColor(stil.leise).padding(.leading, 48).padding(.vertical, 10)
+    }
 }
 
 private struct ZielZeile: View {
@@ -325,37 +329,45 @@ private struct ZielZeile: View {
     var symbol: String? = nil
     var farbe: Color? = nil
     var hier = false
-    var offen: Bool? = nil        // nur bei Projekten: auf- oder zugeklappt
+    var offen = false                    // nur mit klappen: Die Threads stehen darunter
+    var klappen: (() -> Void)? = nil     // Projekte haben rechts einen eigenen Pfeil
     let tippen: () -> Void
     @Environment(\.dynamicTypeSize) private var schrift
     @ScaledMetric(relativeTo: .body) private var platz: CGFloat = 22
 
     var body: some View {
-        Button(action: tippen) {
-            HStack(spacing: 12) {
-                ZStack {
-                    if let zeichen { ZeichenBild(zeichen: zeichen, hell: stil.hell, groesse: platz) }
-                    else if let symbol { Image(systemName: symbol).font(.system(size: platz * 0.8)).foregroundColor(farbe ?? stil.text) }
+        HStack(spacing: 0) {
+            Button(action: tippen) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        if let zeichen { ZeichenBild(zeichen: zeichen, hell: stil.hell, groesse: platz) }
+                        else if let symbol { Image(systemName: symbol).font(.system(size: platz * 0.8)).foregroundColor(farbe ?? stil.text) }
+                    }
+                    .frame(width: platz, height: platz)
+                    Text(verbatim: titel).font(.body).foregroundColor(stil.text)
+                        .lineLimit(schrift.isAccessibilitySize ? 2 : 1).multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if hier { Image(systemName: "checkmark").font(.subheadline.weight(.semibold)).foregroundColor(stil.text) }
                 }
-                .frame(width: platz, height: platz)
-                Text(verbatim: titel).font(.body).foregroundColor(stil.text)
-                    .lineLimit(schrift.isAccessibilitySize ? 2 : 1).multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if let offen {
-                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundColor(stil.leise).rotationEffect(.degrees(offen ? 90 : 0))
-                } else if hier {
-                    Image(systemName: "checkmark").font(.subheadline.weight(.semibold)).foregroundColor(stil.text)
-                }
+                .padding(.leading, 14).padding(.trailing, klappen == nil ? 14 : 4).padding(.vertical, 9)
+                .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 14).padding(.vertical, 9)
-            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: stil.eckig ? 8 : 16, style: .continuous).fill(hier ? stil.fl2 : Color.clear).padding(.vertical, 2))
-            .contentShape(Rectangle())
+            .buttonStyle(DruckStil(ruhig: stil.wenigBewegung, skala: 0.98))
+            .accessibilityLabel(Text(verbatim: titel))
+            .accessibilityAddTraits(hier ? .isSelected : [])
+            if let klappen {
+                Button(action: klappen) {
+                    Image(systemName: "chevron.right").font(.subheadline.weight(.semibold)).foregroundColor(stil.leise).rotationEffect(.degrees(offen ? 90 : 0))
+                        .frame(minWidth: 56, minHeight: 52, maxHeight: .infinity).contentShape(Rectangle())
+                }
+                .buttonStyle(DruckStil(ruhig: stil.wenigBewegung))
+                .accessibilityLabel(Text(verbatim: "Threads in " + titel))
+                .accessibilityValue(offen ? "aufgeklappt" : "zugeklappt")
+            }
         }
-        .buttonStyle(DruckStil(ruhig: stil.wenigBewegung, skala: 0.98))
-        .accessibilityLabel(Text(verbatim: titel))
-        .accessibilityValue(offen.map { $0 ? "aufgeklappt" : "zugeklappt" } ?? "")
-        .accessibilityAddTraits(hier ? .isSelected : [])
+        .fixedSize(horizontal: false, vertical: true)
+        .background(RoundedRectangle(cornerRadius: stil.eckig ? 8 : 16, style: .continuous).fill(hier ? stil.fl2 : Color.clear).padding(.vertical, 2))
     }
 }
 

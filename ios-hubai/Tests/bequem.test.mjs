@@ -37,7 +37,7 @@ test('VoiceOver sagt, wer spricht, und große Schrift bekommt den Platz', () => 
 test('„Schicken an“ und Teilen: Auswahl hörbar, Fehler angesagt, VoiceOver kommt wieder heraus', () => {
   const g = lies('../Hubai/Geteiltes.swift'), t = lies('../HubaiTeilen/TeilenController.swift');
   assert.match(g, /\.accessibilityAddTraits\(hier \? \.isSelected : \[\]\)/);
-  assert.match(g, /\.accessibilityValue\(offen\.map \{ \$0 \? "aufgeklappt" : "zugeklappt" \} \?\? ""\)/);
+  assert.match(g, /\.accessibilityLabel\(Text\(verbatim: "Threads in " \+ titel\)\)\s+\.accessibilityValue\(offen \? "aufgeklappt" : "zugeklappt"\)/, 'der Pfeil ist eine eigene Taste');
   assert.match(g, /\.accessibilityLabel\(Text\(verbatim: zeile\.titel \+ " entfernen"\)\)/, 'jedes ✕ sagt, was es entfernt');
   assert.match(g, /@ScaledMetric\(relativeTo: \.body\) private var platz/);
   const l = teil(nativ, 'private var schickenLeiste: some View', '/// Was wirklich gesendet wird');

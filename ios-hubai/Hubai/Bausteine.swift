@@ -23,10 +23,16 @@ struct Marken: Equatable {
         prozent = ChatNachricht.ganz(d["prozent"]).map { min(max($0, 0), 100) }
     }
 
-    enum Art { case fehler, frage, neu }
+    enum Art: CaseIterable { case fehler, frage, neu }
     /// Höchstens eine Zahl: rot vor gelb vor blau
     var eine: (art: Art, zahl: Int)? {
         fehler > 0 ? (.fehler, fehler) : frage > 0 ? (.frage, frage) : neu > 0 ? (.neu, neu) : nil
+    }
+    /// Der Reihe nach zu allem mit einer Zahl: Fehler, dann Fragen, dann Erledigtes, darin wie in der Liste. Nach dem Letzten wieder das Erste.
+    static func naechstes(_ liste: [(id: String, marken: Marken)], nach letztes: String?) -> String? {
+        let mit = Art.allCases.flatMap { art in liste.filter { $0.marken.eine?.art == art } }
+        guard !mit.isEmpty else { return nil }
+        return mit[((mit.firstIndex { $0.id == letztes } ?? -1) + 1) % mit.count].id
     }
     var gesprochen: String {
         let zahl: String? = eine.map { e in
@@ -36,7 +42,7 @@ struct Marken: Equatable {
             case .neu: return e.zahl == 1 ? "1 erledigt" : "\(e.zahl) erledigt"
             }
         }
-        return [laeuft ? "Hubai arbeitet" : nil, zahl, prozent.map { "\($0) Prozent" }].compactMap { $0 }.joined(separator: ", ")
+        return [laeuft ? "Hubai überlegt" : nil, zahl, prozent.map { "\($0) Prozent" }].compactMap { $0 }.joined(separator: ", ")
     }
 }
 
@@ -106,9 +112,11 @@ struct ListenZeile: View {
     var zeichen: Zeichen? = nil
     var mitZeichen = false           // In dieser Liste haben Einträge ein Symbol: Dann stehen alle Titel auf einer Linie.
     var trenner = false              // feine Linie zur nächsten Zeile, ab dem Titel
+    var gemeint = false              // gerade angesprungen, kurz eingefärbt
     let tippen: () -> Void
     @Environment(\.dynamicTypeSize) private var schrift
-    @ScaledMetric(relativeTo: .body) private var symbol: CGFloat = 32
+    @ScaledMetric(relativeTo: .body) private var symbolHoehe: CGFloat = 32
+    private var symbol: CGFloat { min(symbolHoehe, 44) }   // In sehr großer Schrift gehört der Platz dem Titel.
 
     var body: some View {
         Button(action: tippen) {
@@ -128,12 +136,13 @@ struct ListenZeile: View {
             }
             .padding(.horizontal, 14).padding(.vertical, 9)
             .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: stil.eckig ? 8 : 16, style: .continuous).fill(hier ? stil.fl2 : Color.clear).padding(.vertical, 2))
+            .background(RoundedRectangle(cornerRadius: stil.eckig ? 8 : 16, style: .continuous).fill(gemeint ? stil.akzent.opacity(0.16) : hier ? stil.fl2 : Color.clear).padding(.vertical, 2))
             .overlay(alignment: .bottom) { if trenner { Rectangle().fill(stil.rand.opacity(0.7)).frame(height: 0.5).padding(.leading, mitZeichen ? symbol + 26 : 14).padding(.trailing, 14) } }
             .contentShape(Rectangle())
         }
         .buttonStyle(DruckStil(ruhig: stil.wenigBewegung, skala: 0.98))
         .animation(stil.wenigBewegung ? nil : Bewegung.blende, value: marken)
+        .animation(stil.wenigBewegung ? nil : Bewegung.blende, value: gemeint)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: [titel, fund].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")))
         .accessibilityValue(marken.gesprochen)
@@ -150,6 +159,7 @@ struct ListenUmschalter: View {
     let chatsMarken: Marken
     let projekteMarken: Marken
     let stil: ChatStil
+    var nochmal: (() -> Void)? = nil     // Tipp auf den Reiter, der schon offen ist
     @Namespace private var raum
 
     var body: some View {
@@ -163,7 +173,7 @@ struct ListenUmschalter: View {
     }
     private func feld(_ name: String, _ m: Marken, an: Bool, _ tippen: @escaping () -> Void) -> some View {
         Button {
-            guard !an else { return }
+            guard !an else { nochmal?(); return }
             UISelectionFeedbackGenerator().selectionChanged()
             withAnimation(stil.wenigBewegung ? nil : Bewegung.feder) { tippen() }
         } label: {
@@ -178,6 +188,7 @@ struct ListenUmschalter: View {
         }
         .buttonStyle(DruckStil(ruhig: stil.wenigBewegung, skala: 0.97))
         .accessibilityLabel(name).accessibilityValue(m.gesprochen)
+        .accessibilityHint(an && nochmal != nil && m.eine != nil ? "Springt zum nächsten Eintrag mit einer Zahl" : "")
         .accessibilityAddTraits(an ? .isSelected : [])
     }
 }
@@ -301,6 +312,31 @@ extension View {
         }
         .padding(.top, l.isEmpty ? 0 : 12)
         .animation(stil.wenigBewegung ? nil : Bewegung.feder, value: l)
+    }
+}
+
+// MARK: - Threads, die auf ihn warten
+
+/// Ganz unten im Projekt-Chat: in welchem Thread die Zahl steckt. Ein Tipp führt hin (Antonius 25.12.: „steht eine 1, aber wenn ich rauf klicke, sehe ich nichts“).
+struct DranZeilen: View {
+    let threads: [ThreadZeile]
+    let stil: ChatStil
+    /// nil: alle Threads
+    let oeffnen: (ThreadZeile?) -> Void
+
+    var body: some View {
+        let alle = Marken.Art.allCases.flatMap { art in threads.filter { $0.wartet.eine?.art == art } }
+        let gezeigt = Array(alle.prefix(alle.count > 4 ? 3 : 4))
+        VStack(spacing: 0) {
+            ForEach(Array(gezeigt.enumerated()), id: \.element.id) { i, t in
+                ListenZeile(titel: t.titel, marken: t.wartet, stil: stil, trenner: i + 1 < gezeigt.count || alle.count > gezeigt.count) { oeffnen(t) }
+            }
+            if alle.count > gezeigt.count {
+                ListenZeile(titel: "\(alle.count - gezeigt.count) weitere", marken: Marken(), stil: stil) { oeffnen(nil) }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Wartet auf dich")
     }
 }
 

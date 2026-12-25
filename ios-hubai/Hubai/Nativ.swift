@@ -771,6 +771,8 @@ struct ThreadZeile: Equatable, Identifiable {
     }
 
     var arbeitet: Bool { stand == "arbeitet" }
+    /// Die Zahl, wenn hubai ihn als wartend nennt. Eine offene Frage geht vor, wie dort.
+    var wartet: Marken { frage ? Marken(frage: 1) : stand == "fehler" ? Marken(fehler: 1) : Marken(neu: 1) }
 }
 
 /// Was ein Projekt-Gespräch über die Nachrichten hinaus zeigt: Checkliste und Stand eines Threads, Offenes beim Koordinator.
@@ -1018,6 +1020,7 @@ final class ChatModell: ObservableObject {
     @Published private(set) var zeichen: Zeichen?   // kleines farbiges Symbol im Kopf, sobald hubai eins mitschickt
     // Koordinator und Threads zeigen dieselbe Ansicht (Antonius 25.12.), nur mit diesen Angaben dazu.
     @Published private(set) var team: ProjektStand?
+    @Published private(set) var dran: [ThreadZeile] = []   // Threads, in denen etwas auf ihn wartet
     @Published private(set) var aeltere = false     // davor gibt es noch mehr
     private var abNachricht: Int?                    // ab wo er schon nachgeladen hat
     private var ab = 0
@@ -1207,7 +1210,7 @@ final class ChatModell: ObservableObject {
         hinweis = nil
         if ziel.pid == nil || ziel.pid != projekt?.id { projekt = nil }
         if zeichen != nil { zeichen = nil }
-        team = nil; aeltere = false; abNachricht = nil; ab = 0; marke = nil; lauf = nil; kontext = nil
+        team = nil; dran = []; aeltere = false; abNachricht = nil; ab = 0; marke = nil; lauf = nil; kontext = nil
         rueckweg = []; sprungNach = nil
         rueckgabe = nil
         frischVergessen()
@@ -1241,10 +1244,14 @@ final class ChatModell: ObservableObject {
                 unklaresKlaeren()
                 return
             }
-            guard let roh = j["nachrichten"] as? [[String: Any]] else {
+            guard let alles = j["nachrichten"] as? [[String: Any]] else {
                 fehler = "Der Chat konnte nicht aktualisiert werden."
                 return
             }
+            // Wer im Projekt auf ihn wartet, steht immer ganz unten. Als Nachricht verdeckte es, dass davor eine Antwort dazukam.
+            let roh = alles.filter { $0["id"] as? String != "threads-dran" }
+            let wartet = (alles.first { $0["id"] as? String == "threads-dran" }?["threads"] as? [Any] ?? []).compactMap(ThreadZeile.init)
+            if wartet != dran { dran = wartet }
             let neu: [ChatNachricht] = roh.enumerated().map { i, n in
                 let zeit = ChatNachricht.ganz(n["zeit"]).map { String($0) } ?? String(i)
                 let live = n["live"] as? [String] ?? []
@@ -2783,7 +2790,7 @@ struct ChatAnsicht: View {
 
     private var kopfPille: some View {
         let archiv = m.ort.koordinator && m.team?.archiv == true
-        return HStack(spacing: 8) {
+        return HStack(spacing: m.zeichen == nil || m.istNeu ? 6 : 8) {
             if let z = m.zeichen, !m.istNeu { ZeichenBild.Feld(zeichen: z, hell: stil.hell) }
             Text(kopfName).font(.body.weight(.semibold)).foregroundColor(stil.text).lineLimit(schriftstufe.isAccessibilitySize ? 2 : 1)
             if archiv { Image(systemName: "archivebox").font(.footnote).foregroundColor(stil.leise) }
@@ -3132,6 +3139,7 @@ struct ChatAnsicht: View {
                         Label(f, systemImage: "wifi.exclamationmark").font(.footnote)
                             .foregroundColor(f == ChatModell.funklochText ? stil.leise : .red).padding(.top, 4)
                     }
+                    if !m.dran.isEmpty { DranZeilen(threads: m.dran, stil: stil) { t in threadsOeffnen(t.map { [$0] } ?? [], in: "ende") } }
                     Color.clear.frame(height: 6).id("ende")
                         .onAppear { amEnde = true }
                         .onDisappear { amEnde = false }
@@ -3190,6 +3198,7 @@ struct ChatAnsicht: View {
             .onChange(of: m.laeuft) { _ in
                 if VerlaufFolgen.folgt(neu: umgebung.neu, amEnde: amEnde) { withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) } }
             }
+            .onChange(of: m.dran) { _ in if amEnde { leser.scrollTo("ende", anchor: .bottom) } }
             .onChange(of: m.schirm) { _ in if amEnde { leser.scrollTo("ende", anchor: .bottom) } }
             .onChange(of: offeneKarte) { id in zurKarte(id, leser) }
             .onChange(of: m.freigabeFehler) { _ in if amEnde { leser.scrollTo("ende", anchor: .bottom) } }

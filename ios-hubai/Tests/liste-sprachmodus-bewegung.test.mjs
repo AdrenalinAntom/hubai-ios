@@ -1,7 +1,7 @@
 // Quellprüfungen und Rechenmodell für Seitenleiste und Sprachmodus. Kein Gerätetest.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 
 const swift = readFileSync(new URL('../Hubai/ChatExtras.swift', import.meta.url), 'utf8');
 const [oben, sprache] = swift.split('// MARK: - Sprachmodus (H4)');
@@ -25,8 +25,21 @@ test('Nur beim Öffnen gleiten höchstens acht Zeilen herein, nicht bei Suche, S
 test('Was läuft, trägt eine kleine pulsierende Kugel am Eintrag, keinen eigenen Bereich', () => {
   const bausteine = readFileSync(new URL('../Hubai/Bausteine.swift', import.meta.url), 'utf8');
   assert.match(bausteine, /if marken\.laeuft \{ PulsKugel\(wenigBewegung: stil\.wenigBewegung\)\.transition\(\.opacity\) \}/);
-  assert.match(seite, /marken\.laeuft = laeuft && marken\.frage == 0/, 'wartet sie auf ihn, steht dort die gelbe Zahl statt der Kugel');
+  assert.match(seite, /marken\.laeuft = laeuft\(c\) && marken\.frage == 0/, 'wartet sie auf ihn, steht dort die gelbe Zahl statt der Kugel');
   assert.match(seite, /if !neu \{ await liste\.laeufeBeobachten/, 'die Läufe holt nur noch die alte Ansicht einzeln');
+});
+
+test('Tipp auf den offenen Reiter springt weiter, auch hinter „Mehr anzeigen“ und aus der Suche heraus', () => {
+  const bausteine = readFileSync(new URL('../Hubai/Bausteine.swift', import.meta.url), 'utf8');
+  assert.match(bausteine, /guard !an else \{ nochmal\?\(\); return \}/);
+  assert.match(seite, /projekteMarken: liste\.projekteMarken, stil: stil\) \{ weiterSpringen\(\) \}/);
+  const sprung = seite.split('private func weiterSpringen() {')[1].split('\n    }')[0];
+  assert.match(sprung, /if !liste\.suchtext\.isEmpty \{ liste\.suchen\(""\) \}/);
+  assert.match(sprung, /let bis = \(i \/ 50 \+ 1\) \* 50\s*if projekte \{ projektAnzahl = max\(projektAnzahl, bis\) \} else \{ chatAnzahl = max\(chatAnzahl, bis\) \}/);
+  assert.match(sprung, /liste\.geordnet\.map \{ \(\$0\.id, \$0\.titel, marken\(\$0\)\) \}/, 'dieselbe Zahl wie in der Zeile, der offene Chat zählt nur mit Frage');
+  assert.match(seite, /leser\.scrollTo\(s\.ziel \?\? "listenanfang", anchor: s\.ziel == nil \? \.top : \.center\)/);
+  assert.match(seite, /\.task\(id: sprung\) \{[^}]*2_000_000_000\)\s*if !Task\.isCancelled, gemeint != nil \{ gemeint = nil \}/);
+  assert.doesNotMatch(readFileSync(new URL('../Hubai/Geteiltes.swift', import.meta.url), 'utf8'), /weiterSpringen|nochmal:/, 'beim Teilen stehen keine Zahlen');
 });
 
 test('Die bisherige Liste behält Farben, Großbuchstaben, Punkte und Knopfstil', () => {
@@ -78,4 +91,11 @@ test('Zustandstext blendet bei fester Höhe über, VoiceOver liest ihn weiter vo
   assert.match(text, /\.id\(text\)\s*\.transition\(\.opacity\)/);
   assert.match(text, /\.accessibilityElement\(children: \.ignore\)\s*\.accessibilityLabel\(text\)/);
   assert.equal(sprache.match(/Zustandstext\(text: zustandText, ruhig: ruhe\)/g).length, 1);
+});
+
+test('Solange Hubai nachdenkt, steht überall „Hubai überlegt“, nie „arbeitet“ oder „denkt nach“', () => {
+  const ordner = ['Hubai', 'Gemeinsam', 'HubaiWidgets', 'HubaiTeilen', 'HubaiPush'];
+  for (const o of ordner) for (const f of readdirSync(new URL(`../${o}/`, import.meta.url)).filter(f => f.endsWith('.swift')))
+    assert.doesNotMatch(readFileSync(new URL(`../${o}/${f}`, import.meta.url), 'utf8'), /"[^"\n]*Hubai (?:arbeitet|denkt nach)/, `${o}/${f}`);
+  assert.equal(sprache.match(/"Hubai überlegt …"/g).length, 2, 'Live und bisheriger Sprachmodus');
 });

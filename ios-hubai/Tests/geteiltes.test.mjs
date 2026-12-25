@@ -70,7 +70,19 @@ test('„Schicken an“: Chats und Projekte getrennt, je Projekt eine eigene Lis
   assert.match(g, /ListenUmschalter\(projekte:/);
   assert.match(teil(g, 'private struct ProjektZiele', '\n}\n'), /@StateObject private var liste = ChatListe\(\)/);
   assert.match(g, /ZielZeile\(titel: "Neuer Chat"[^\n]*hier: aktuell == "neu"\)/);
-  assert.match(g, /else if hier \{\s+Image\(systemName: "checkmark"\)/);
+  assert.match(g, /if hier \{ Image\(systemName: "checkmark"\)/);
   assert.match(g, /waehlen\("projekt:" \+ pid \+ "\/" \+ t\.id, t\.titel\)/);
   assert.doesNotMatch(g, /"chat-senden"|"projekt-senden"|HubaiAPI\.post/);
+});
+
+test('„Schicken an“: Ein Tipp auf das Projekt wählt seinen Projekt-Chat, nur der Pfeil zeigt die Threads', () => {
+  const zeilen = teil(g, 'private var projektZeilen: some View', '\n    }\n');
+  assert.match(zeilen, /hier: aktuell == "projekt:" \+ p\.id,\s+offen: offen == p\.id, klappen: \{ withAnimation[^\n]*\{ offen = offen == p\.id \? nil : p\.id \} \}\) \{\s+waehlen\("projekt:" \+ p\.id, p\.name\)\s+\}/);
+  assert.doesNotMatch(g, /"Koordinator"/, 'das ist die Zeile des Projekts selbst');
+  assert.match(g, /offen = o\.koordinator \? nil : o\.pid/, 'von selbst offen nur, wenn er in einem Thread steht');
+  const z = teil(g, 'private struct ZielZeile', '\n}\n');
+  assert.match(z, /Button\(action: tippen\)[^]*if let klappen \{\s+Button\(action: klappen\)/, 'zwei getrennte Tasten, nicht ineinander');
+  assert.match(z, /\.frame\(minWidth: 56, minHeight: 52, maxHeight: \.infinity\)\.contentShape\(Rectangle\(\)\)/, 'der Pfeil ist gut zu treffen');
+  assert.match(z, /"Threads in " \+ titel/);
+  assert.match(teil(g, 'private struct ProjektZiele', '\n}\n'), /if threads\.isEmpty \{ hinweis\("Noch keine Threads"\) \}/);
 });

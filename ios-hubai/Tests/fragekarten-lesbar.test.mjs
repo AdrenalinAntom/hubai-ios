@@ -25,15 +25,16 @@ test('Eigene Antworten bleiben beim Sammeln sichtbar, die Vorschau bleibt schrei
 });
 
 test('Beide Layouts behalten Erklärungen mit weiteren Gedankenstrichen bei', () => {
-  for (const ansicht of [liste, neu]) assert.equal(ansicht.match(/tt\.dropFirst\(\)\.joined\(separator: " – "\)/g)?.length, 1);
+  assert.equal(liste.match(/tt\.dropFirst\(\)\.joined\(separator: " – "\)/g)?.length, 1);
+  assert.match(swift, /static func zerlegt\([^]*?teile\.dropFirst\(\)\.joined\(separator: " – "\)/);
   assert.match(liste, /Button \{ waehlen\(tt\[0\]\) \}/);
-  assert.match(neu, /antwortZeile\(tt\[0\], dazu: /);
+  assert.match(neu, /antwortZeile\(z\.titel, dazu: z\.dazu, empfohlen: z\.empfohlen/);
   assert.match(taste, /Button \{ waehlen\(t\) \}/);
 });
 
 test('Beschriebene und gemischte Optionen im neuen Stil', () => {
   assert.match(liste, /let tt = o.components\(separatedBy: " – "\)\s+let an = gewaehlt == tt\[0\].lowercased\(\)/);
-  assert.match(neu, /ForEach\(wahl, id: \\\.self\) \{ o in\s+let tt = o.components\(separatedBy: " – "\)\s+trennlinie\s+antwortZeile\(tt\[0\]/);
+  assert.match(neu, /ForEach\(wahl, id: \\\.self\) \{ o in\s+let z = Self\.zerlegt\(o\)\s+trennlinie\s+antwortZeile\(z\.titel/);
   assert.match(zeile, /Text\(t\)[^]*if !dazu\.isEmpty \{\s*Text\(verbatim: dazu\)/);
   assert.match(zeile, /\.lineLimit\(nil\)\s*\.fixedSize\(horizontal: false, vertical: true\)\s*\.multilineTextAlignment\(\.leading\)/);
   assert.match(taste, /let an = gewaehlt == t\.lowercased\(\)/);

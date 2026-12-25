@@ -272,7 +272,7 @@ final class ChatListe: ObservableObject {
                 let schritte = x["schritte"] as? [[String: Any]] ?? []
                 let ziel = x["ziel"] as? [String: Any] ?? [:]
                 let chat: String? = (ziel["b"] as? String) == "hubai" ? (ziel["id"] as? String) : nil
-                l.append(LaufKurz(id: id, titel: x["titel"] as? String ?? "Hubai arbeitet", ki: x["ki"] as? String ?? "", schritt: (schritte.last(where: { $0["offen"] as? Bool == true }) ?? schritte.last)?["text"] as? String ?? "", stand: LaufStand(x, ziel: ziel), chat: chat))
+                l.append(LaufKurz(id: id, titel: x["titel"] as? String ?? "Hubai überlegt", ki: x["ki"] as? String ?? "", schritt: (schritte.last(where: { $0["offen"] as? Bool == true }) ?? schritte.last)?["text"] as? String ?? "", stand: LaufStand(x, ziel: ziel), chat: chat))
             }
             if laeufe != l { laeufe = l }
             let fehler = daten == nil
@@ -347,6 +347,10 @@ struct ChatSeitenleiste: View {
     @State private var neuesProjekt = false
     @State private var symbolFuer: SymbolZiel?
     @State private var projektFehler: String?
+    /// Zuletzt angesprungen. `nr` zählt, damit auch derselbe Eintrag noch einmal in die Mitte kommt.
+    private struct Sprung: Equatable { var nr = 0; var ziel: String? }
+    @State private var sprung = Sprung()
+    @State private var gemeint: String?         // so lange eingefärbt
     private var zeigtProjekte: Bool { projekteAuf ?? (ChatOrt(aktuell).pid != nil) }
 
     private var gruppen: [(String, [ChatEintrag])] {
@@ -379,18 +383,7 @@ struct ChatSeitenleiste: View {
         VStack(alignment: .leading, spacing: 0) {
             if neu { kopf }
             if !neu || (threads == nil && (!zeigtProjekte || liste.hauptprojekte.count >= 8)) { suchfeld }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if neu {
-                        neueListe
-                    } else if let t = liste.treffer {
-                        trefferListe(t)
-                    } else {
-                        alteListe(laufSichtbar)
-                    }
-                }
-                .padding(.bottom, 12)
-            }
+            zeilen(laufSichtbar)
             if !neu { fusszeile }
         }
         .frame(width: breite)
@@ -435,6 +428,56 @@ struct ChatSeitenleiste: View {
                 }
             }
         }
+    }
+
+    private func zeilen(_ laufSichtbar: Bool) -> some View {
+        ScrollViewReader { leser in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if neu {
+                        neueListe
+                    } else if let t = liste.treffer {
+                        trefferListe(t)
+                    } else {
+                        alteListe(laufSichtbar)
+                    }
+                }
+                .padding(.bottom, 12)
+                .id("listenanfang")
+            }
+            .onChange(of: sprung) { s in
+                // Erst stehen auch die Zeilen hinter „Mehr anzeigen“ da.
+                DispatchQueue.main.async {
+                    withAnimation(stil.wenigBewegung ? nil : Animation.easeInOut(duration: 0.35)) {
+                        leser.scrollTo(s.ziel ?? "listenanfang", anchor: s.ziel == nil ? .top : .center)
+                    }
+                }
+            }
+            .task(id: sprung) {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                if !Task.isCancelled, gemeint != nil { gemeint = nil }
+            }
+        }
+    }
+
+    /// Nochmal auf den offenen Reiter tippen: der Reihe nach zu allem mit einer Zahl, sonst nach oben (Antonius 25.12.).
+    private func weiterSpringen() {
+        let projekte = zeigtProjekte
+        aufgetreten = true
+        suchFokus = false
+        if !liste.suchtext.isEmpty { liste.suchen("") }   // die Suche zeigt nur ihre Treffer
+        let alle: [(id: String, titel: String, marken: Marken)] = projekte
+            ? liste.projektListe.map { ($0.id, $0.name, liste.projektMarken[$0.id] ?? Marken()) }
+            : liste.geordnet.map { ($0.id, $0.titel, marken($0)) }
+        let ziel = Marken.naechstes(alle.map { ($0.id, $0.marken) }, nach: sprung.ziel)
+        if let i = alle.firstIndex(where: { $0.id == ziel }) {
+            let bis = (i / 50 + 1) * 50
+            if projekte { projektAnzahl = max(projektAnzahl, bis) } else { chatAnzahl = max(chatAnzahl, bis) }
+            Ansage.sagen(alle[i].titel + ", " + alle[i].marken.gesprochen)
+        }
+        UISelectionFeedbackGenerator().selectionChanged()
+        gemeint = ziel
+        sprung = Sprung(nr: sprung.nr + 1, ziel: ziel)
     }
 
     private func projektAnlegen(_ name: String) {
@@ -514,7 +557,7 @@ extension ChatSeitenleiste {
                     .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 6).accessibilityAddTraits(.isHeader)
             } else {
                 ListenUmschalter(projekte: Binding(get: { zeigtProjekte }, set: { projekteAuf = $0; aufgetreten = true; suchFokus = false; liste.suchen("") }),
-                                 chatsMarken: liste.chatsMarken, projekteMarken: liste.projekteMarken, stil: stil)
+                                 chatsMarken: liste.chatsMarken, projekteMarken: liste.projekteMarken, stil: stil) { weiterSpringen() }
             }
             GlasKnopf(symbol: "plus", name: threads != nil ? "Neuer Thread" : zeigtProjekte ? "Neues Projekt" : "Neuer Chat", stil: stil) {
                 if let threads { waehlen("projekt:" + threads + "/neu", "") }
@@ -582,19 +625,24 @@ extension ChatSeitenleiste {
 
     private func projektZeile(_ p: ProjektInfo, _ symbole: Bool, trenner: Bool) -> some View {
         ListenZeile(titel: p.name, marken: liste.projektMarken[p.id] ?? Marken(), stil: stil, hier: ChatOrt(aktuell).pid == p.id,
-                    zeichen: liste.projektZeichen[p.id], mitZeichen: symbole, trenner: trenner) { waehlen("projekt:" + p.id, p.name) }
+                    zeichen: liste.projektZeichen[p.id], mitZeichen: symbole, trenner: trenner, gemeint: gemeint == p.id) { waehlen("projekt:" + p.id, p.name) }
             .modifier(SymbolMenue(titel: p.name, da: liste.zeichenAendern) { symbolFuer = SymbolZiel(art: .projekt, id: p.id, titel: p.name, zeichen: liste.projektZeichen[p.id]) })
     }
 
-    private func chatZeileNeu(_ c: ChatEintrag, _ symbole: Bool, trenner: Bool) -> some View {
-        let laeuft = liste.laeuft.contains(c.id) || (c.id == aktuell && laeuftHier)
+    private func laeuft(_ c: ChatEintrag) -> Bool { liste.laeuft.contains(c.id) || (c.id == aktuell && laeuftHier) }
+
+    private func marken(_ c: ChatEintrag) -> Marken {
         // Was er gerade ansieht, ist gesehen.
         var marken = c.id == aktuell ? Marken(frage: c.marken.frage) : c.marken
-        marken.laeuft = laeuft && marken.frage == 0
-        return ListenZeile(titel: c.titel, marken: marken, stil: stil, hier: c.id == aktuell, fund: c.treffer, zeichen: c.zeichen, mitZeichen: symbole, trenner: trenner) { waehlen(c.id, c.titel) }
+        marken.laeuft = laeuft(c) && marken.frage == 0
+        return marken
+    }
+
+    private func chatZeileNeu(_ c: ChatEintrag, _ symbole: Bool, trenner: Bool) -> some View {
+        ListenZeile(titel: c.titel, marken: marken(c), stil: stil, hier: c.id == aktuell, fund: c.treffer, zeichen: c.zeichen, mitZeichen: symbole, trenner: trenner, gemeint: gemeint == c.id) { waehlen(c.id, c.titel) }
             .contextMenu {
                 // Der ganze Titel, falls er in der Zeile abgeschnitten ist
-                Section { chatMenue(c, laeuft: laeuft, loesen: "Lösen") } header: { Text(verbatim: c.titel) }
+                Section { chatMenue(c, laeuft: laeuft(c), loesen: "Lösen") } header: { Text(verbatim: c.titel) }
             }
     }
 
@@ -688,7 +736,7 @@ extension ChatSeitenleiste {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(c.titel).font(.body).foregroundColor(stil.text).lineLimit(1)
                     if let t = c.treffer, !t.isEmpty { Text(t).font(.caption).foregroundColor(stil.leise).lineLimit(2) }
-                    else { Text(laeuft ? "Hubai arbeitet" : unterzeile(c)).font(.caption).foregroundColor(stil.leise).lineLimit(1) }
+                    else { Text(laeuft ? "Hubai überlegt" : unterzeile(c)).font(.caption).foregroundColor(stil.leise).lineLimit(1) }
                 }
                 Spacer(minLength: 0)
                 if c.angeheftet { Image(systemName: "pin.fill").font(.caption2).foregroundColor(stil.leise) }
@@ -1063,7 +1111,7 @@ private struct LiveMitschrift: View {
                             } else {
                                 ProgressView().tint(.white)
                             }
-                            Text("Hubai arbeitet im Hintergrund").font(.caption)
+                            Text("Hubai überlegt im Hintergrund").font(.caption)
                         }
                         if neuesAussehen {
                             // Der Zustandstext zeigt nur zwei Zeilen, hier steht der Auftrag ganz.
@@ -1221,7 +1269,7 @@ struct SprachModus: View {
             if !live.mikroLiefert && !live.stumm { return "Mikrofon wird geprüft …" }
             switch live.zustand {
             case .hoert: return "Ich höre zu … rede einfach"
-            case .denkt: return live.auftraege.values.first.map { "Hubai erledigt: \($0)" } ?? "Hubai denkt nach …"
+            case .denkt: return live.auftraege.values.first.map { "Hubai erledigt: \($0)" } ?? "Hubai überlegt …"
             case .spricht: return "Hubai spricht · einfach dazwischenreden"
             case .stumm: return "Mikro aus · tippe auf das Mikro"
             case .ruhe: return ""
@@ -1231,7 +1279,7 @@ struct SprachModus: View {
         case .hoert: return s.mikroBereit ? "Ich höre zu …" : "Mikrofon startet …"
         case .denkt:
             let jetzt = m.schritte.aktuell?.jetzt ?? ""
-            return jetzt.isEmpty ? "Hubai denkt nach …" : jetzt
+            return jetzt.isEmpty ? "Hubai überlegt …" : jetzt
         case .spricht: return "Hubai spricht · tippen zum Unterbrechen"
         case .stumm: return "Mikro aus · tippe auf die Kugel"
         case .ruhe: return ""

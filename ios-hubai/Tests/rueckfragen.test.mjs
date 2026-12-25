@@ -55,7 +55,7 @@ test('Im neuen Aussehen kein Kasten im Kasten, die Zahlung behält Kasten und ge
 test('Voller Wert, Auswahl, Vorlesen und ganze Zeile als Taste', () => {
   assert.match(taste, /let an = gewaehlt == t.lowercased\(\)[^]*return Button \{ waehlen\(t\) \} label:/);
   assert.match(zeile, /Text\(t\)[^]*\.lineLimit\(nil\)\s*\.fixedSize\(horizontal: false, vertical: true\)/);
-  assert.match(zeile, /HStack\(spacing: 8\) \{\s*VStack\([^\n]*\{\s*Text\(t\)[^]*\.frame\(maxWidth: \.infinity, alignment: \.leading\)\s*haken\(an\)/);
+  assert.match(zeile, /HStack\(spacing: 8\) \{\s*VStack\([^\n]*\{\s*mitSchild\(empfohlen\) \{ Text\(t\)[^]*\.frame\(maxWidth: \.infinity, alignment: \.leading\)\s*haken\(an\)/);
   assert.match(taste, /\.frame\(maxWidth: \.infinity, minHeight: 44\)[^]*\.contentShape\(Rectangle\(\)\)/);
   assert.match(taste, /\.disabled\(fertig\)[^]*\.accessibilityLabel\(Text\(dazu\.isEmpty \? t : [^\n]*\)\)\s*\.accessibilityAddTraits\(an \? \.isSelected : \[\]\)/);
   assert.doesNotMatch(taste + zeile + haelfte + neu, /minimumScaleFactor|lineLimit\(\d|ScrollView|FlussLayout|\.clipped|\.offset|\.frame\((width|height):/);

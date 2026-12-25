@@ -367,7 +367,7 @@ final class LiveSteuerung: ObservableObject {
             antwortTon = .beendet
             neuHubai = true; neuDu = true
         case "auftrag":
-            if let id = j["id"] as? String { auftraege[id] = j["text"] as? String ?? "Hubai arbeitet" }
+            if let id = j["id"] as? String { auftraege[id] = j["text"] as? String ?? "Dein Auftrag" }
             UISelectionFeedbackGenerator().selectionChanged()
         case "auftrag_fertig":
             if let id = j["id"] as? String { auftraege[id] = nil }

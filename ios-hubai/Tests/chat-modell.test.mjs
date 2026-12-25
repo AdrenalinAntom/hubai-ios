@@ -15,7 +15,7 @@ const modell = () => {
   return ['import Foundation', ...['enum FrischeAntworten', 'enum ChatZeit', 'struct ChatNachricht:', 'struct Reaktion:', 'struct ThreadZeile', 'struct ProjektStand', 'struct SendeRueckgabe', 'struct SendeVorgang', 'struct HubaiTransport', 'struct ChatAbo', 'struct ChatSchritt',
     'extension Array where Element == ChatSchritt', 'struct ChatStand', 'enum ChatAktion', 'final class ChatModell'].map((k) => (/ChatModell/.test(k) ? '@MainActor\n' : '') + teil(nativ, k)),
   'extension HubaiAPI {\n' + nativ.slice(von, bis) + '}\n', '@MainActor extension Ansage {\n' + ansage.slice(ansage.indexOf('    static func neues('), ansage.lastIndexOf('}')) + '}\n',
-  teil(geteiltes, 'struct AnhangInfo'), teil(geteiltes, 'struct GeteilterInhalt'), teil(bausteine, 'struct Marken:'), teil(apps, 'struct EigeneApp:'), '@MainActor\n' + teil(apps, 'final class EigeneApps:'), 'enum BildLader {\n' + inhalt.match(/ {4}static func endgueltig[^\n]+\n/)[0] + '}\n'].join('\n');
+  teil(geteiltes, 'struct AnhangInfo'), teil(geteiltes, 'struct GeteilterInhalt'), teil(bausteine, 'struct Marken:'), teil(apps, 'struct EigeneApp:'), '@MainActor\n' + teil(apps, 'final class EigeneApps:'), 'enum FrageTeile {\n' + inhalt.match(/ {4}static func zerlegt[^]*?\n {4}\}\n/)[0] + '}\n', 'enum BildLader {\n' + inhalt.match(/ {4}static func endgueltig[^\n]+\n/)[0] + '}\n'].join('\n');
 };
 const geht = (b, a) => spawnSync(b, a, { stdio: 'ignore' }).status === 0;
 

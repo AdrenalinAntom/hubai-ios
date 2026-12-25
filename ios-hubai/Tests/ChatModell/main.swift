@@ -158,6 +158,13 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
   m = ChatModell(id: "projekt:p1", titel: "Wohnung"); m.neuesAussehen = true; await m.laden()
   p(m.ort.koordinator && m.team?.threads.eine?.zahl == 1 && m.team?.threads.eine?.art == .frage && m.team?.threads.laeuft == true && m.zuletzt?.id == "n1", "Koordinator: eine Zahl, die Frage geht vor Erledigtem")
   p(m.nachrichten.last?.threads.map(\.id) == ["t1", "t2"] && m.nachrichten.last?.threads.map(\.arbeitet) == [true, false], "Gestartete Threads mit Stand, Kaputtes fehlt")
+  // hubai hängt unten an, welche Threads auf ihn warten. Das ist keine Nachricht: Eine Antwort davor gilt trotzdem als neu.
+  let ohneDran = s.chat, bisher = s.chat["nachrichten"] as! [[String: Any]], unten: [String: Any] = ["id": "threads-dran", "wer": "threads", "text": "", "threads": [["tid": "t3", "titel": "Flur", "stand": "fertig"], ["tid": "t2", "titel": "Bad", "stand": "fehler", "frage": true], ["tid": "t4", "titel": "Keller", "stand": "fehler"]]]
+  s.chat["nachrichten"] = bisher + [unten]; await m.laden()
+  p(m.nachrichten.map(\.id) == ["n1", "n2"] && m.dran.map(\.id) == ["t3", "t2", "t4"] && m.dran.map { $0.wartet.eine?.art } == [.neu, .frage, .fehler], "Wartende Threads mit ihrer Farbe, nicht als Nachricht")
+  s.chat["nachrichten"] = bisher + [["id": "n3", "wer": "claude", "text": "Fertig."], unten]; await m.laden()
+  p(m.istFrisch("n3") && m.nachrichten.last?.id == "n3" && m.dran.count == 3, "Neue Antwort über den wartenden Threads kommt weich herein")
+  s.chat = ohneDran; await m.laden(); p(m.dran.isEmpty, "Wartet nichts mehr, steht dort auch nichts")
   m.gegriffen = true; m.hinein("projekt:p1/t1", titel: "Küche", stelle: "n2"); p(m.id == "projekt:p1/t1" && m.rueckweg.map(\.id) == ["projekt:p1"], "In den Thread hinein")
   p(m.zurueck() && m.id == "projekt:p1" && m.rueckweg.isEmpty && m.sprungNach == "n2" && !m.gegriffen && !m.zurueck(), "Zurück zum Koordinator an dieselbe Stelle, ohne dass dort Älteres nachlädt, von dort hinaus")
   m.hinein("projekt:p1/neu"); p(m.id == "projekt:p1/neu" && m.sprungNach == nil && m.zurueck() && m.id == "projekt:p1", "Vom neuen Thread führt der Pfeil ins Projekt zurück")
@@ -167,6 +174,15 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
   m.wechseln("projekt:p1"); s.antwort = nil
   m = ChatModell(id: "projekt:p1/neu", titel: ""); m.neuesAussehen = true; let kNeu2 = m.beginnen("Lampen kaufen")!; s.antwort = ["ok": true, "id": "projekt:p1/t9", "kennung": kNeu2]; _ = await m.ausfuehren(kNeu2)
   p(m.id == "projekt:p1/t9" && !m.istNeu, "Neuer Thread bekommt seine Kennung"); s.antwort = nil
+  // Nochmal auf „Chats“: Fehler, Fragen, Erledigtes, darin wie in der Liste, dann von vorn
+  let reihe: [(id: String, marken: Marken)] = [("a", Marken(neu: 2)), ("b", Marken()), ("c", Marken(frage: 1, neu: 1)), ("d", Marken(fehler: 1)), ("e", Marken(laeuft: true)), ("f", Marken(frage: 1))]
+  var wo: String?; var weg2: [String] = []; for _ in 0..<5 { wo = Marken.naechstes(reihe, nach: wo); weg2.append(wo ?? "-") }
+  p(weg2 == ["d", "c", "f", "a", "d"], "Springt der Reihe nach und beginnt wieder vorn")
+  p(Marken.naechstes(reihe, nach: "weg") == "d" && Marken.naechstes([("b", Marken()), ("e", Marken(laeuft: true))], nach: nil) == nil && Marken.naechstes([("c", Marken(frage: 1))], nach: "c") == "c", "Erledigtes Ziel: von vorn. Ohne Zahl: keins")
+  // „Empfohlen“ neben dem Titel
+  func z(_ t: String) -> String { let x = FrageTeile.zerlegt(t); return "\(x.titel)|\(x.dazu)|\(x.empfohlen)" }
+  p(z("Selbst einsprechen – Empfohlen. Kostet nichts – dauert 5 Minuten") == "Selbst einsprechen|Kostet nichts – dauert 5 Minuten|true" && z("Ja – Empfohlen") == "Ja||true" && z("Ja – empfohlen: schnell") == "Ja|schnell|true", "Empfohlen steht am Titel")
+  p(z("Blau – Empfohlene Farbe") == "Blau|Empfohlene Farbe|false" && z("Rot – Nicht Empfohlen.") == "Rot|Nicht Empfohlen.|false" && z("Nur Titel") == "Nur Titel||false", "Sonst bleibt der Text, wie er ist")
   // Gelöscht: aus dem Thread zurück zum Koordinator
   await m.laden(); m.laeuft = false; s.chat["laeuft"] = false; await m.laden(); let weg = m.menueStand; _ = await m.chatAendern(.loeschen, chat: m.id, von: weg)
   p(s.post.last?["_"] as? String == "chat-loeschen" && s.post.last?["id"] as? String == "projekt:p1/t9" && m.id == "projekt:p1", "Thread gelöscht: weiter beim Koordinator")

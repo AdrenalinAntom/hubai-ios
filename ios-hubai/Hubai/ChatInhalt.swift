@@ -1869,6 +1869,7 @@ struct FrageKarte: View {
     private var jaNein: Bool {
         let wahl = self.wahl
         return wahl.count == 2 && wahl[0].lowercased().hasPrefix("ja") && wahl[1].lowercased().hasPrefix("nein")
+            && !(stil.neu && wahl.contains { $0.contains(" – ") })   // mit Erklärung stehen beide als Zeilen, wie im Web
     }
     /// Selbst geschriebene Antwort dieser Karte, also keine der angebotenen
     private var eigeneAntwort: String? {
@@ -1912,9 +1913,9 @@ struct FrageKarte: View {
                 jaNeinTasten(ja: wahl[0], nein: wahl[1])
             } else {
                 ForEach(wahl, id: \.self) { o in
-                    let tt = o.components(separatedBy: " – ")
+                    let z = Self.zerlegt(o)
                     trennlinie
-                    antwortZeile(tt[0], dazu: tt.dropFirst().joined(separator: " – "))
+                    antwortZeile(z.titel, dazu: z.dazu, empfohlen: z.empfohlen, ganz: o)
                 }
             }
         }
@@ -1961,11 +1962,32 @@ struct FrageKarte: View {
         }
     }
 
-    private func antwortZeile(_ t: String, dazu: String = "") -> some View {
-        antwortTaste(t, dazu: dazu, skala: 0.98) { an in
+    /// „Titel – Empfohlen. Erklärung“: „Empfohlen“ steht klein neben dem Titel, nicht im Text (Antonius 25.12.). Geschickt wird nur der Titel.
+    static func zerlegt(_ antwort: String) -> (titel: String, dazu: String, empfohlen: Bool) {
+        let teile = antwort.components(separatedBy: " – "), voll = teile.dropFirst().joined(separator: " – ")
+        guard let r = voll.range(of: "^Empfohlen(?:[.:,]\\s*|\\s*$)", options: [.regularExpression, .caseInsensitive]) else { return (teile[0], voll, false) }
+        return (teile[0], String(voll[r.upperBound...]), true)
+    }
+
+    /// Das Schildchen steht neben dem Titel, in sehr großer Schrift darunter.
+    @ViewBuilder private func mitSchild<Titel: View>(_ empfohlen: Bool, @ViewBuilder titel: () -> Titel) -> some View {
+        if empfohlen {
+            let reihe = umgebung.dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+            reihe {
+                titel()
+                Text("Empfohlen").font(.caption2.weight(.semibold)).foregroundColor(stil.akzent)
+                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .background(Capsule().fill(stil.akzent.opacity(0.13)))
+                    .fixedSize()
+            }
+        } else { titel() }
+    }
+
+    private func antwortZeile(_ t: String, dazu: String = "", empfohlen: Bool = false, ganz: String = "") -> some View {
+        antwortTaste(t, dazu: [empfohlen ? "Empfohlen" : "", dazu].filter { !$0.isEmpty }.joined(separator: ". "), ganz: ganz, skala: 0.98) { an in
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(t).font(antwortSchrift).foregroundColor(stil.akzent)
+                    mitSchild(empfohlen) { Text(t).font(antwortSchrift).foregroundColor(stil.akzent) }
                     if !dazu.isEmpty {
                         Text(verbatim: dazu).font(.footnote).foregroundColor(stil.leise)
                     }
@@ -1980,8 +2002,9 @@ struct FrageKarte: View {
     }
 
     /// Nach der Wahl treten die übrigen Antworten zurück. Nur Deckkraft und Größe ändern sich, nie die Höhe.
-    private func antwortTaste<Inhalt: View>(_ t: String, dazu: String = "", skala: CGFloat, @ViewBuilder inhalt: (Bool) -> Inhalt) -> some View {
-        let an = gewaehlt == t.lowercased()
+    /// `ganz`: So stand eine Antwort mit Erklärung früher im Verlauf.
+    private func antwortTaste<Inhalt: View>(_ t: String, dazu: String = "", ganz: String = "", skala: CGFloat, @ViewBuilder inhalt: (Bool) -> Inhalt) -> some View {
+        let an = gewaehlt == t.lowercased() || (!ganz.isEmpty && gewaehlt == ganz.lowercased())
         let ansicht = inhalt(an)
         return Button { waehlen(t) } label: {
             ansicht

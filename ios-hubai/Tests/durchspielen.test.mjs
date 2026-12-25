@@ -11,11 +11,12 @@ const live = lesen('Hubai/Live.swift');
 
 test('Mitteilung antippen bei offenem Chat: derselbe lädt neu, ein anderer macht Platz, nichts geht verloren', () => {
   const f = teil(app, 'private func chatMachtPlatz(', '\n    // Hülle 6');
-  assert.match(f, /t\.id == link\.id, abs\(t\.um\.timeIntervalSinceNow\) < 120 else \{ return false \}/, 'nur für einen frischen Wunsch');
+  assert.match(f, /Push\.frisch\(link\.id\) else \{ return false \}/, 'nur für einen frischen Wunsch');
+  assert.match(app, /static func frisch\(_ id: String\) -> Bool \{ angetippt\.map \{ \$0\.id == id && abs\(\$0\.um\.timeIntervalSinceNow\) < 120 \} \?\? false \}/);
   assert.match(f, /if link\.ziel == \(m\.imProjekt \? m\.id : "chat:" \+ m\.id\) \{\s+Push\.links\.removeAll \{ \$0\.id == link\.id \}\s+Task \{ await m\.laden\(\) \}/);
   for (const s of ['chat.presentedViewController == nil', '!m.entwurfOffen', '!m.ungeklaert', '!m.sendet', '!m.loescht', '!chat.mikro.hoert', '!chat.mikro.abgegeben', '!chat.isModalInPresentation'])
     assert.ok(f.split('else {')[1].includes(s) || f.includes(s), s);
-  assert.ok(f.indexOf('melden("Schließ diesen Chat') < f.indexOf('chat.dismiss(animated: true)'));
+  assert.ok(f.indexOf('"Schließ diesen Chat, dann öffnet') < f.indexOf('chat.dismiss(animated: true)'));
   assert.match(nativ, /\.onChange\(of: entwurfAktiv\) \{ m\.entwurfOffen = \$0 \}/);
   assert.match(app, /Push\.links\.append\(\(id, link\)\)\s+Push\.angetippt = \(id, Date\(\)\)/);
   assert.equal(app.match(/Push\.angetippt = /g).length, 1, 'ein aufgeschobener Wunsch schließt keinen Chat');
@@ -134,10 +135,10 @@ test('Stopp und Löschen: Eine verlorene Antwort führt zu keiner falschen Meldu
   assert.match(l, /where e\.domain == SendeFehler\.domain && e\.code == 404 \{[\s\S]*schonWeg = true/);
 });
 
-test('Chatliste, Suche und Teilen zeigen Zuletztbenutztes oben', () => {
+test('Chatliste, Suche und „Schicken an“ zeigen Zuletztbenutztes oben', () => {
   const e = teil(lesen('Hubai/ChatExtras.swift'), 'static func eintraege(', '\n    }\n');
   assert.match(e, /return alle\.sorted \{ \$0\.zeit > \$1\.zeit \}/);
-  assert.match(lesen('HubaiTeilen/TeilenController.swift'), /\.sorted \{ \(\$0\["zeit"\] as\? Double \?\? 0\) > \(\$1\["zeit"\] as\? Double \?\? 0\) \}/);
+  assert.match(lesen('Hubai/Geteiltes.swift'), /alle = treffer \?\? liste\.geordnet/);
 });
 
 test('Widgets: mehrere Tipps stellen sich an, ein Doppeltipp zählt nur bei Heizung und Schaltern', () => {
@@ -153,12 +154,13 @@ test('Widgets: mehrere Tipps stellen sich an, ein Doppeltipp zählt nur bei Heiz
   assert.match(d, /max\(einkauf_anzahl \?\? 0, einkauf\?\.count \?\? 0\)/);
 });
 
-test('Teilen: ein klares Nein von hubai heißt nicht „bitte den Verlauf prüfen“', () => {
+test('Teilen: gesendet wird erst im Chat, ein zweiter Versuch legt nichts doppelt ab', () => {
   const t = lesen('HubaiTeilen/TeilenController.swift');
-  assert.match(t, /n\.domain == "Hubai" && \(400\.\.<500\)\.contains\(n\.code\) && n\.code != 408 && n\.code != 429\s+if klar \{ abgeschickt = false \}\s+if abgeschickt \{ unbestaetigt = true \}\s+let satz = error\.localizedDescription\s+fehler = abgeschickt \?/);
-  const satz = t.split('fehler = abgeschickt ?')[1].split('UINotificationFeedbackGenerator')[0];
-  assert.ok(satz.indexOf('klar && unbestaetigt') < satz.indexOf('Es wurde nichts gesendet'), 'blieb ein Versuch offen, kann er angekommen sein');
-  assert.match(t, /kCGImageSourceCreateThumbnailWithTransform/, 'gedrehte Fotos bleiben richtig herum');
+  assert.doesNotMatch(t, /"chat-senden"|"projekt-senden"/);
+  assert.match(t, /private let nr = UUID\(\)/, 'eine Kennung für alle Versuche');
+  assert.match(t, /if pfade\[i\] == nil \{ pfade\[i\] = try await hochladen\(d, kennung: kennungen\[i\]/, 'was schon oben ist, geht nicht noch einmal');
+  const l = lesen('HubaiTeilen/TeilenLeser.swift');
+  assert.match(l, /kCGImageSourceCreateThumbnailWithTransform/, 'gedrehte Fotos bleiben richtig herum');
   // Lange Bildschirmfotos behalten genug Punkte, um lesbar zu bleiben
   const seite = (b, h, p) => b * h > p ? Math.trunc(Math.max(b, h) * Math.sqrt(p / (b * h))) : Math.max(b, h);
   assert.equal(seite(3024, 4032, 12.5e6), 4032, 'ein normales Foto bleibt, wie es ist');

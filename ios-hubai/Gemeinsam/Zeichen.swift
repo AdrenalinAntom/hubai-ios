@@ -3,6 +3,7 @@ import SwiftUI
 /// Kleines farbiges Symbol für Chats, Projekte und Threads (Antonius 25.12.). Hubai vergibt es und schickt die Linien gleich mit,
 /// deshalb erscheinen auch neue und selbst gezeichnete Symbole ohne Update der App.
 struct Zeichen: Equatable {
+    let id: String
     let weg: Path        // auf 24 × 24
     let hell: String
     let dunkel: String
@@ -11,7 +12,10 @@ struct Zeichen: Equatable {
     init?(_ roh: Any?, wege: [String: Path]) {
         guard let z = roh as? [String: Any], let id = z["id"] as? String, let weg = wege[id],
               let farbe = z["farbe"] as? [String], farbe.count == 2, farbe.allSatisfy({ Grund.ui($0) != nil }) else { return nil }
-        self.weg = weg; hell = farbe[0]; dunkel = farbe[1]
+        self.init(id: id, weg: weg, hell: farbe[0], dunkel: farbe[1])
+    }
+    init(id: String, weg: Path, hell: String, dunkel: String) {
+        self.id = id; self.weg = weg; self.hell = hell; self.dunkel = dunkel
     }
 
     static func wege(_ roh: Any?) -> [String: Path] {
@@ -62,6 +66,19 @@ struct ZeichenBild: View {
             .stroke(Color(uiColor: Grund.ui(hell ? zeichen.hell : zeichen.dunkel) ?? .gray), style: StrokeStyle(lineWidth: groesse / 12, lineCap: .round, lineJoin: .round))
             .frame(width: groesse, height: groesse)
             .accessibilityHidden(true)
+    }
+
+    /// Wie im Kopf der Claude-App: das Symbol in einem runden Feld in seiner Farbe
+    struct Feld: View {
+        let zeichen: Zeichen
+        let hell: Bool
+        var groesse: CGFloat = 32
+
+        var body: some View {
+            ZeichenBild(zeichen: zeichen, hell: hell, groesse: groesse * 17 / 32)
+                .frame(width: groesse, height: groesse)
+                .background(Circle().fill(Color(uiColor: Grund.ui(hell ? zeichen.hell : zeichen.dunkel) ?? .gray).opacity(hell ? 0.14 : 0.18)))
+        }
     }
 
     private struct Form24: Shape {

@@ -19,7 +19,7 @@ test('Ansagen gehen nur über Ansage.swift, also hintereinander und nur mit Voic
 
 test('Offene Chatliste: VoiceOver bleibt darin und kommt wieder heraus', () => {
   const s = teil(nativ, 'private var chatInhalt: some View', 'private var hinweisBlase');
-  assert.match(s, /\.accessibilityHidden\(seitenleiste \|\| \(umgebung\.neu && \(vollbild != nil \|\| !lokaleBilder\.isEmpty\)\)\)/);
+  assert.match(s, /\.accessibilityHidden\(seitenleiste \|\| schickenAuf \|\| \(umgebung\.neu && \(vollbild != nil \|\| !lokaleBilder\.isEmpty\)\)\)/);
   assert.match(s, /accessibilityLabel\(threadsAuf \? "Threads schließen" : "Chatliste schließen"\)\.accessibilityAddTraits\(\.isButton\)\s+\.accessibilityAction \{ seitenleiste = false \}/);
   assert.match(s, /\.accessibilityElement\(children: \.contain\)\s+\.accessibilityAction\(\.escape\) \{ seitenleiste = false \}/);
   assert.match(lies('../Hubai/Bausteine.swift'), /\.accessibilityAddTraits\(hier \? \[\.isButton, \.isSelected\] : \.isButton\)/);
@@ -34,15 +34,17 @@ test('VoiceOver sagt, wer spricht, und große Schrift bekommt den Platz', () => 
   assert.match(lies('../Hubai/Bausteine.swift'), /Text\(verbatim: titel\)[^\n]*\n\s*\.lineLimit\(schrift\.isAccessibilitySize \? 2 : 1\)/);
 });
 
-test('Teilen: Auswahl hörbar, Fehler angesagt, große Schrift überlappt nichts', () => {
-  const t = lies('../HubaiTeilen/TeilenController.swift');
-  assert.match(t, /var fehler: String\? \{ didSet \{ if let f = fehler, f != oldValue \{ Ansage\.sagen\(f\) \} \} \}/);
-  assert.match(t, /var lesefehler: String\? \{ didSet \{ if let f = lesefehler, f != oldValue \{ Ansage\.sagen\(f\) \} \} \}/);
-  assert.match(t, /\.accessibilityAddTraits\(m\.ziel == z\.id \? \.isSelected : \[\]\)/);
-  assert.match(t, /\.accessibilityAddTraits\(an == e \? \.isSelected : \[\]\)/);
-  assert.match(t, /\.accessibilityAddTraits\(\.isModal\)\s+\.onAppear \{ UIAccessibility\.post\(notification: \.screenChanged, argument: nil\) \}/);
-  assert.match(t, /@ScaledMetric\(relativeTo: \.headline\) private var knopfPlatz: CGFloat = 86/);
-  assert.match(t, /let je = schrift\.isAccessibilitySize \? 1 : 3/);
+test('„Schicken an“ und Teilen: Auswahl hörbar, Fehler angesagt, VoiceOver kommt wieder heraus', () => {
+  const g = lies('../Hubai/Geteiltes.swift'), t = lies('../HubaiTeilen/TeilenController.swift');
+  assert.match(g, /\.accessibilityAddTraits\(hier \? \.isSelected : \[\]\)/);
+  assert.match(g, /\.accessibilityValue\(offen\.map \{ \$0 \? "aufgeklappt" : "zugeklappt" \} \?\? ""\)/);
+  assert.match(g, /\.accessibilityLabel\(Text\(verbatim: zeile\.titel \+ " entfernen"\)\)/, 'jedes ✕ sagt, was es entfernt');
+  assert.match(g, /@ScaledMetric\(relativeTo: \.body\) private var platz/);
+  const l = teil(nativ, 'private var schickenLeiste: some View', '/// Was wirklich gesendet wird');
+  assert.match(l, /accessibilityLabel\("Auswahl schließen"\)\.accessibilityAddTraits\(\.isButton\)\s+\.accessibilityAction \{ schicken\(auf: false\) \}/);
+  assert.match(l, /\.accessibilityElement\(children: \.contain\)\s+\.accessibilityAction\(\.escape\) \{ schicken\(auf: false\) \}/);
+  assert.match(t, /if case \.fehler\(let t, _\) = stand \{ Ansage\.sagen\(t\) \}/);
+  assert.match(t, /if case \.bereit = stand \{ Ansage\.sagen\(/);
 });
 
 test('Im Stromsparmodus zeichnet die Kugel höchstens 15 Bilder je Sekunde, am Finger 30', () => {

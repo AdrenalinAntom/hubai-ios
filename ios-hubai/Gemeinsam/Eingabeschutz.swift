@@ -31,10 +31,6 @@ enum TeilenPruefung {
     static func webLink(_ url: URL) -> Bool {
         ["http", "https"].contains(url.scheme?.lowercased() ?? "") && url.host?.isEmpty == false
     }
-
-    static func hatInhalt(link: URL?, text: String, bilder: Int) -> Bool {
-        link != nil || bilder > 0 || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
 }
 
 /// Nach einem Abbruch darf derselbe Finger weder neu aufnehmen noch senden.

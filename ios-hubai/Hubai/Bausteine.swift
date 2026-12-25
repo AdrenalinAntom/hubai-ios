@@ -108,13 +108,13 @@ struct ListenZeile: View {
     var trenner = false              // feine Linie zur nächsten Zeile, ab dem Titel
     let tippen: () -> Void
     @Environment(\.dynamicTypeSize) private var schrift
-    @ScaledMetric(relativeTo: .body) private var symbol: CGFloat = 22
+    @ScaledMetric(relativeTo: .body) private var symbol: CGFloat = 32
 
     var body: some View {
         Button(action: tippen) {
             HStack(spacing: 10) {
                 if mitZeichen {
-                    ZStack { if let zeichen { ZeichenBild(zeichen: zeichen, hell: stil.hell, groesse: symbol) } }.frame(width: symbol, height: symbol).padding(.trailing, 2)
+                    ZStack { if let zeichen { ZeichenBild.Feld(zeichen: zeichen, hell: stil.hell, groesse: symbol) } }.frame(width: symbol, height: symbol).padding(.trailing, 2)
                 }
                 VStack(alignment: .leading, spacing: 5) {
                     Text(verbatim: titel).font(.body.weight(marken.eine == nil ? .regular : .medium)).foregroundColor(stil.text)

@@ -227,5 +227,7 @@ test('Pfeil: 44×44 pt Tippfläche, VoiceOver-Name, Symbol unverändert; alte An
 test('Älteres lädt oben erst nach, wenn er selbst in diesen Chat gegriffen hat', () => {
   assert.match(swift, /\.onAppear \{ obenSichtbar = true; if m\.gegriffen \{ aeltereHolen\(leser\) \} \}/);
   assert.match(swift, /private func aeltereHolen\(_ leser: ScrollViewProxy\) \{\s+m\.gegriffen = false/);
+  assert.match(swift, /\.refreshable \{ if !aelteresVonSelbst \{ await m\.laden\(\) \} \}/);
+  assert.match(swift, /private var aelteresVonSelbst: Bool \{ if #available\(iOS 18\.0, \*\) \{ return umgebung\.neu && m\.aeltere \} else \{ return false \} \}/, 'vor iOS 18 zählt die App keine Griffe, da holt Ziehen wie bisher den Stand');
   assert.equal(swift.match(/generation \+= 1; gegriffen = false/g)?.length, 2, 'auch zurück in denselben Chat beginnt es neu');
 });

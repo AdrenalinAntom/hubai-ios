@@ -171,7 +171,7 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
   await m.laden(); m.laeuft = false; s.chat["laeuft"] = false; await m.laden(); let weg = m.menueStand; _ = await m.chatAendern(.loeschen, chat: m.id, von: weg)
   p(s.post.last?["_"] as? String == "chat-loeschen" && s.post.last?["id"] as? String == "projekt:p1/t9" && m.id == "projekt:p1", "Thread gelöscht: weiter beim Koordinator")
   // Kontext der Seite geht nur mit der ersten Nachricht eines neuen Chats
-  m = ChatModell(id: "neu", titel: ""); m.neuesAussehen = true; m.kontext = "Kalender"; var vergessen = 0; m.entwurfWeg = { vergessen += 1 }; let kK = m.beginnen("Was steht an?")!; s.antwort = ["ok": true, "id": "B", "kennung": kK]; _ = await m.ausfuehren(kK)
+  m = ChatModell(id: "neu", titel: ""); m.neuesAussehen = true; m.kontext = "Kalender"; var vergessen = 0; m.entwurfWeg = { vergessen += 1 }; let kK = m.beginnen("Was steht an?", entwurf: GeteilterInhalt())!; s.antwort = ["ok": true, "id": "B", "kennung": kK]; _ = await m.ausfuehren(kK)
   p(s.post.last?["kontext"] as? String == "Kalender" && m.id == "B" && m.kontext == nil && vergessen == 1, "Kontext nur einmal, die Seite vergisst ihren Entwurf erst jetzt"); s.antwort = nil
   s.chat = j("{\"laeuft\":false,\"nachrichten\":[{\"id\":\"x\",\"wer\":\"claude\",\"text\":\"[[frage:Los?|Ja|Nein]]\",\"zeit\":\(Int(jetzt))}]}"); m = ChatModell(id: "C", titel: ""); m.neuesAussehen = true; await m.laden()
   _ = m.antworten("Ja", frage: "x", abgelehnt: { _ in false }); await warte(0.1)
@@ -188,6 +188,39 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
   s.wirft = netz(-1001); await m.reagieren("r1", "😂"); p(s.post.count == 3 && m.nachrichten[0].reaktionen == [Reaktion(emoji: "👍", hubai: true)], "Nicht angekommen: wieder wie vorher, nie von selbst noch einmal")
   s.wirft = nil; s.dauert = 0; await m.reagieren(m.nachrichten[2].id, "👍"); p(s.post.count == 3, "Ohne Kennung vom Server keine Reaktion")
   s.chat = mitReaktion(false); m = await modell(); await m.reagieren("r2", "👍"); p(!m.kannReagieren && s.post.isEmpty, "Kann hubai es noch nicht, geht nichts hinaus"); s.antwort = nil
+  // Geteiltes aus einer anderen App zieht mit in einen anderen Chat. hubai hebt es auf, bis die Nachricht damit angekommen ist
+  var weggelegt: [[String]] = []; let yt = "https://youtu.be/x", ton = "Eingang/a.opus"
+  func neu(_ ids: [String] = ["g1"], text: Bool = false) -> ChatModell {
+    let m = ChatModell(id: "neu", titel: ""); m.neuesAussehen = true; vergessen = 0; weggelegt = []; s.post = []; s.wirft = nil; s.antwort = nil; s.dauert = 0
+    m.entwurfWeg = { vergessen += 1 }; m.geteiltWeg = { weggelegt.append($0) }; m.geteiltesDazu(GeteilterInhalt(ids: ids, mitText: text)); return m
+  }
+  let feld = GeteilterInhalt(links: [yt], infos: [ton: AnhangInfo(bytes: 9, sek: 4)])
+  s.chat = mitReaktion(); m = neu(); m.geteiltesDazu(GeteilterInhalt(ids: ["g1", "g2"])); p(m.geteilt == ["g1", "g2"], "Geteiltes gemerkt, nichts doppelt")
+  m.wechseln("A"); await m.laden(); p(m.id == "A" && m.geteilt == ["g1", "g2"] && vergessen == 0 && s.post.isEmpty, "Chatwechsel: zieht mit um, gesendet ist nichts")
+  m.hinein("projekt:p1/t9", titel: "Thread"); p(m.geteilt.count == 2 && m.zurueck() && m.id == "A" && m.geteilt.count == 2 && weggelegt.isEmpty, "In einen Thread und zurück: noch da")
+  await warte(0.2); let kG = m.beginnen(yt + "\nFass zusammen", anhaenge: [ton], entwurf: feld)!
+  p(m.geteilt.isEmpty && weggelegt.isEmpty && vergessen == 1, "Getippt auf Senden: noch nicht angekommen, hubai hebt es auf")
+  m.geteiltesDazu(GeteilterInhalt(ids: ["g3"])); s.antwort = ["ok": true, "id": "A", "kennung": kG]; _ = await m.ausfuehren(kG); s.antwort = nil
+  p(weggelegt == [["g1", "g2"]] && m.geteilt == ["g3"] && s.post.last?["geteiltes"] as? [String] == ["g1", "g2"] && s.post.last?["anhaenge"] as? [String] == [ton], "Angekommen: Genau das ist erledigt, später Geteiltes wartet weiter")
+  m.geteiltesVerwerfen(); p(weggelegt.last == ["g3"] && m.geteilt.isEmpty, "Alles weggenommen: auch dann vergisst hubai es"); m.geteiltesVerwerfen(); p(weggelegt.count == 2 && vergessen == 1, "Danach meldet sich nichts mehr")
+  // Eine Karte beantwortet, während Geteiltes im Feld steht: Das ist nicht der Entwurf
+  m = neu(); m.wechseln("A"); await m.laden(); await warte(0.2); let kJ = m.beginnen("Ja", bezug: "x")!; s.antwort = ["ok": true, "id": "A", "kennung": kJ]; _ = await m.ausfuehren(kJ)
+  p(m.geteilt == ["g1"] && weggelegt.isEmpty && vergessen == 0 && s.post.last?["geteiltes"] == nil, "Antwort auf eine Karte: Geteiltes und Entwurf bleiben im Feld")
+  // hubai lehnt ab: alles wieder im Feld, der Link in seiner Zeile
+  m = neu(text: true); let kN = m.beginnen(yt + "\nSchau mal", anhaenge: [ton], entwurf: feld)!; s.wirft = fehler(400, "Geht nicht.", "abgelehnt"); _ = await m.ausfuehren(kN)
+  let r = m.rueckgabe; p(r?.text == "Schau mal" && r?.anhaenge == [ton] && r?.geteilt.links == [yt] && r?.geteilt.infos[ton]?.sek == 4 && r?.grund == "Geht nicht.", "Abgelehnt: Text, Link und Datei stehen wieder an ihrem Platz")
+  p(m.geteilt == ["g1"] && m.geteilterText && weggelegt.isEmpty, "Abgelehnt: hubai hebt es weiter auf")
+  // Funkloch und Sperre: nichts bestätigt, nichts vergessen. Steht sie später im Verlauf, ist es erledigt
+  m = neu(); let kF = m.beginnen(yt, entwurf: feld)!; s.wirft = netz(-1009); let faden = Task { _ = await m.ausfuehren(kF) }; await warte(0.1); p(weggelegt.isEmpty, "Funkloch: noch nicht erledigt")
+  m.sperren(); await faden.value; p(weggelegt.isEmpty && m.rueckgabe == nil, "Gesperrt mit offener Nachricht: hubai hebt es auf"); s.wirft = nil
+  m = neu(); m.wechseln("A"); await m.laden(); await warte(0.2); let kV = m.beginnen(yt, entwurf: feld)!; s.chat = ["laeuft": false, "nachrichten": [["wer": "du", "text": yt, "zeit": jetzt, "kennung": kV]]]; await m.laden()
+  p(weggelegt == [["g1"]] && m.offeneSendung == false, "Im Verlauf wiedergefunden: angekommen")
+  // Aufnahme dazu
+  s.chat = mitReaktion(); m = neu(); let kD = m.diktatBeginnen("Fass das", getippt: yt + "\n", anhaenge: [ton], sekunden: 3, entwurf: feld)!; m.geteiltesDazu(GeteilterInhalt(ids: ["g2"]))
+  p(weggelegt.isEmpty && m.geteilt == ["g2"], "Aufnahme abgegeben: Geteiltes reist mit, neu Geteiltes gehört zum nächsten Entwurf")
+  s.antwort = ["ok": true, "id": "B", "kennung": kD]; await m.diktatSenden(kD, yt + "\nFass das zusammen"); p(weggelegt == [["g1"]] && m.geteilt == ["g2"] && s.post.last?["geteiltes"] as? [String] == ["g1"], "Aufnahme angekommen: erledigt"); s.antwort = nil
+  m = neu(); let kX = m.diktatBeginnen(yt, getippt: yt, anhaenge: [ton], sekunden: 1, entwurf: feld)!; m.diktatZurueck(kX, grund: "Nichts verstanden.")
+  p(m.geteilt == ["g1"] && weggelegt.isEmpty && m.rueckgabe?.geteilt.links == [yt] && m.rueckgabe?.text == "" && m.rueckgabe?.sprache == false, "Nichts verstanden: alles zurück, auch der Link")
   print(gut, "ok,", schlecht, "Fehler"); exit(0)
 }
 Task { @MainActor in await lauf() }

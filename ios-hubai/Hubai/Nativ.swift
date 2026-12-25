@@ -909,6 +909,7 @@ struct SendeRueckgabe: Equatable {
     let anhaenge: [String]
     var grund: String? = nil   // warum hubai die Nachricht abgelehnt hat
     var sprache = false        // kommt aus einem Diktat
+    var geteilt = GeteilterInhalt()   // aus einer anderen App
 }
 
 struct SendeVorgang {
@@ -922,6 +923,7 @@ struct SendeVorgang {
     var sekunden: Int? = nil             // Länge der Sprachnachricht
     var getippt: String? = nil           // was vor der Aufnahme im Feld stand; nil = darin war schon Gesprochenes
     var karteOeffnen: ((Bool) -> Bool)? = nil // Antwort aus einer Frage-Karte: öffnet sie wieder, wenn hubai ausdrücklich ablehnt
+    var geteilt = GeteilterInhalt()      // aus einer anderen App, war mit im Entwurf
 }
 
 struct HubaiTransport: SendeTransport {
@@ -1013,6 +1015,7 @@ final class ChatModell: ObservableObject {
     @Published var titel: String
     var neuesAussehen = false
     @Published var projekt: ProjektInfo?
+    @Published private(set) var zeichen: Zeichen?   // kleines farbiges Symbol im Kopf, sobald hubai eins mitschickt
     // Koordinator und Threads zeigen dieselbe Ansicht (Antonius 25.12.), nur mit diesen Angaben dazu.
     @Published private(set) var team: ProjektStand?
     @Published private(set) var aeltere = false     // davor gibt es noch mehr
@@ -1030,6 +1033,31 @@ final class ChatModell: ObservableObject {
     var auftrag: (text: String, sprache: Bool)?
     /// Was die Seite als Entwurf mitgab, ist hier gesendet oder verworfen. Erst dann vergisst sie ihn.
     var entwurfWeg: (() -> Void)?
+    private func entwurfErledigt() { entwurfWeg?(); entwurfWeg = nil }
+
+    // Aus einer anderen App geteilt: Damit darf er den Chat wechseln, es zieht mit um. hubai hebt es auf, bis die Nachricht damit
+    // angekommen ist oder er es weggenommen hat. Stirbt die App vorher oder sperrt sie, liegt es beim nächsten Öffnen wieder da.
+    @Published private(set) var geteilt: [String] = []
+    private(set) var geteilterText = false
+    var geteiltWeg: (([String]) -> Void)?
+    func geteiltesDazu(_ g: GeteilterInhalt) {
+        geteilt += g.ids.filter { !geteilt.contains($0) }
+        if g.mitText { geteilterText = true }
+    }
+    func geteiltesVerwerfen() { geteiltErledigt(geteiltesMitnehmen(GeteilterInhalt())) }
+    /// Der Entwurf wird zur Nachricht. Was danach dazukommt, gehört schon zum nächsten.
+    private func geteiltesMitnehmen(_ g: GeteilterInhalt) -> GeteilterInhalt {
+        let mit = GeteilterInhalt(ids: geteilt, links: g.links, infos: g.infos, mitText: geteilterText)
+        if !geteilt.isEmpty { geteilt = []; geteilterText = false }
+        return mit
+    }
+    private func geteiltErledigt(_ g: GeteilterInhalt) { if !g.ids.isEmpty { geteiltWeg?(g.ids) } }
+    /// Nichts gesendet: Der Entwurf steht wieder im Feld, Geteiltes in seinen eigenen Zeilen.
+    private func zurueckInsFeld(_ v: SendeVorgang, grund: String? = nil, sprache: Bool? = nil) {
+        let a = v.auftrag
+        rueckgabe = SendeRueckgabe(text: v.geteilt.ohneLinks(a.text), anhaenge: a.anhaenge, grund: grund, sprache: sprache ?? a.sprache, geteilt: v.geteilt)
+        geteiltesDazu(v.geteilt)
+    }
     // Ein offenes Antwortmenü kann den Chatwechsel überleben. Ein neuer
     // Verlauf entwertet es auch bei gleichen IDs oder nach A → B → A.
     private(set) var antwortStand = UUID()
@@ -1178,6 +1206,7 @@ final class ChatModell: ObservableObject {
         laufId = nil
         hinweis = nil
         if ziel.pid == nil || ziel.pid != projekt?.id { projekt = nil }
+        if zeichen != nil { zeichen = nil }
         team = nil; aeltere = false; abNachricht = nil; ab = 0; marke = nil; lauf = nil; kontext = nil
         rueckweg = []; sprungNach = nil
         rueckgabe = nil
@@ -1228,6 +1257,8 @@ final class ChatModell: ObservableObject {
             angekommenErkennen(in: neu)
             kannReagieren = j["reagieren"] as? Bool == true
             if neuesAussehen {
+                let z = Zeichen(j["zeichen"], wege: Zeichen.wege(j["zeichen_pfade"]))
+                if zeichen != z { zeichen = z }
                 let info = ProjektInfo(j["projekt"])
                 if projekt != info { projekt = info }
             }
@@ -1381,12 +1412,14 @@ final class ChatModell: ObservableObject {
     /// Steht eine Nachricht mit unserer Kennung im Verlauf, ist sie angekommen: Blase und Vorgang weg.
     private func angekommenErkennen(in verlauf: [ChatNachricht]) {
         let da = Set(verlauf.compactMap { $0.kennung })
+        for v in vorgaenge where sichtbar(v) && da.contains(v.auftrag.kennung) { geteiltErledigt(v.geteilt) }
         vorgaenge.removeAll { sichtbar($0) && da.contains($0.auftrag.kennung) }
         sendetAktualisieren()
     }
 
     /// Legt die Sendung an und zeigt die Blase. nil = es wurde nichts angelegt (Eingabe bleibt im Feld).
-    func beginnen(_ text: String, anhaenge: [String] = [], sprache: Bool = false, gespraech: Bool = false, gesehen: Double? = nil, bezug: String? = nil) -> String? {
+    /// entwurf: Der Entwurf aus dem Feld geht hinaus. nil = etwas anderes, etwa die Antwort auf eine Karte. Der Entwurf bleibt dann stehen.
+    func beginnen(_ text: String, anhaenge: [String] = [], sprache: Bool = false, gespraech: Bool = false, gesehen: Double? = nil, bezug: String? = nil, entwurf: GeteilterInhalt? = nil) -> String? {
         if schreibtMit { melden(Self.mitschriftHinweis); return nil }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : text
         guard !gesperrt, !t.isEmpty || !anhaenge.isEmpty, !sendet else { return nil }
@@ -1396,11 +1429,12 @@ final class ChatModell: ObservableObject {
             return nil
         }
         Vorleser.shared.stopp()
-        let a = SendeAuftrag(kennung: SendeKennung.neu(), ziel: id, text: t, anhaenge: anhaenge, sprache: sprache, gespraech: gespraech, ki: istNeu ? ki : nil, gesehen: gesehen, bezug: bezug, kontext: istNeu ? kontext : nil)
-        vorgaenge.append(SendeVorgang(auftrag: a, chat: id, neuToken: neuToken, sprache: sprache))
+        let mit = entwurf.map { geteiltesMitnehmen($0) } ?? GeteilterInhalt()
+        let a = SendeAuftrag(kennung: SendeKennung.neu(), ziel: id, text: t, anhaenge: anhaenge, sprache: sprache, gespraech: gespraech, ki: istNeu ? ki : nil, gesehen: gesehen, bezug: bezug, kontext: istNeu ? kontext : nil, geteiltes: mit.ids)
+        vorgaenge.append(SendeVorgang(auftrag: a, chat: id, neuToken: neuToken, sprache: sprache, geteilt: mit))
         eigeneFrisch(a.kennung)
         blasenMischen()
-        entwurfWeg?(); entwurfWeg = nil
+        if entwurf != nil { entwurfErledigt() }
         return a.kennung
     }
 
@@ -1427,11 +1461,12 @@ final class ChatModell: ObservableObject {
     }
 
     /// Zeigt die Blase mit dem bisher erkannten Text. nil = es wurde nichts angelegt (Eingabe bleibt im Feld).
-    func diktatBeginnen(_ bisher: String, getippt: String?, anhaenge: [String], sekunden: Int) -> String? {
+    func diktatBeginnen(_ bisher: String, getippt: String?, anhaenge: [String], sekunden: Int, entwurf: GeteilterInhalt) -> String? {
         guard !gesperrt, !sendet, !belegt, !offeneSendung, kiSperrhinweis == nil else { return nil }
-        let a = SendeAuftrag(kennung: SendeKennung.neu(), ziel: id, text: bisher, anhaenge: anhaenge, sprache: true, gespraech: false, ki: istNeu ? ki : nil, kontext: istNeu ? kontext : nil)
+        let mit = geteiltesMitnehmen(entwurf)
+        let a = SendeAuftrag(kennung: SendeKennung.neu(), ziel: id, text: bisher, anhaenge: anhaenge, sprache: true, gespraech: false, ki: istNeu ? ki : nil, kontext: istNeu ? kontext : nil, geteiltes: mit.ids)
         // laeuft: Bis der Text da ist, gilt für Chatwechsel, KI-Wahl und weitere Nachrichten dasselbe wie beim Senden.
-        vorgaenge.append(SendeVorgang(auftrag: a, zustand: .mitschrift, laeuft: true, chat: id, neuToken: neuToken, sprache: true, sekunden: sekunden, getippt: getippt))
+        vorgaenge.append(SendeVorgang(auftrag: a, zustand: .mitschrift, laeuft: true, chat: id, neuToken: neuToken, sprache: true, sekunden: sekunden, getippt: getippt, geteilt: mit))
         nachlaufBeginnen(a.kennung)
         eigeneFrisch(a.kennung)
         sendetAktualisieren(); blasenMischen()
@@ -1449,7 +1484,7 @@ final class ChatModell: ObservableObject {
         guard !gesperrt, let i = mitschrift(kennung) else { return }
         vorgaenge[i].auftrag = vorgaenge[i].auftrag.mitText(text)
         vorgaenge[i].zustand = .sendet; vorgaenge[i].laeuft = false
-        if sichtbar(vorgaenge[i]) { entwurfWeg?(); entwurfWeg = nil }
+        if sichtbar(vorgaenge[i]) { entwurfErledigt() }
         _ = await ausfuehren(kennung)
         if nachlaufFuer == kennung { nachlaufEnden() }
     }
@@ -1460,8 +1495,9 @@ final class ChatModell: ObservableObject {
         let a = text.map { vorgaenge[i].auftrag.mitText($0) } ?? vorgaenge[i].auftrag
         if sichtbar(vorgaenge[i]) || (a.text.isEmpty && a.anhaenge.isEmpty) {
             let hier = sichtbar(vorgaenge[i]), gesprochen = a.text != vorgaenge[i].getippt // nichts verstanden: bleibt ein getippter Entwurf
-            vorgaenge.remove(at: i)
-            if hier { rueckgabe = SendeRueckgabe(text: a.text, anhaenge: a.anhaenge, grund: grund, sprache: gesprochen) }
+            vorgaenge[i].auftrag = a
+            let v = vorgaenge.remove(at: i)
+            if hier { zurueckInsFeld(v, grund: grund, sprache: gesprochen) }
         } else {
             vorgaenge[i].auftrag = a
             vorgaenge[i].zustand = .wiederholbar; vorgaenge[i].laeuft = false; vorgaenge[i].meldung = grund
@@ -1493,6 +1529,7 @@ final class ChatModell: ObservableObject {
         let v = fundstelle.map { vorgaenge[$0] }
         let zeigen = v.map { self.sichtbar($0) } ?? true  // schon durch den Verlauf erkannt: Ergebnis trotzdem verarbeiten
         if e.zustand == .gesendet {
+            if let v { geteiltErledigt(v.geteilt) }
             guard zeigen, let f = fundstelle else {
                 if let f = fundstelle { vorgaenge.remove(at: f) }
                 sendetAktualisieren()
@@ -1501,6 +1538,7 @@ final class ChatModell: ObservableObject {
             // Die Blase bleibt („Gesendet“), bis der Verlauf neu geladen ist; dann räumt sie sich selbst ab.
             vorgaenge[f].laeuft = false
             vorgaenge[f].zustand = .gesendet
+            vorgaenge[f].geteilt = GeteilterInhalt()
             if let neu = e.chatID, neu != id, ChatOrt(vorgaenge[f].chat).istNeu {
                 generation += 1; id = neu; vorgaenge[f].chat = neu; kontext = nil
                 if titel.isEmpty { titel = String(vorgaenge[f].auftrag.text.prefix(60)) }
@@ -1520,12 +1558,10 @@ final class ChatModell: ObservableObject {
         let insFeld = e.zurueck && (hier || e.ueberholt) ? vorgaenge[i].karteOeffnen?(e.ueberholt) ?? true : true
         if e.zurueck && (hier || (e.ueberholt && !insFeld)) {
             // Der Server sagt ausdrücklich „nichts gesendet“: Inhalt zurück ins Feld, Grund zeigen.
-            let a = vorgaenge.remove(at: i).auftrag
+            let v = vorgaenge.remove(at: i)
             if hier && !insFeld { melden(e.meldung ?? "Nicht gesendet. Bitte noch einmal antworten.") }
             if hier && e.ueberholt { Task { await laden() } } // zeigt, welche Antwort gilt
-            if hier && insFeld {
-                rueckgabe = SendeRueckgabe(text: a.text, anhaenge: a.anhaenge, grund: e.meldung, sprache: a.sprache)
-            }
+            if hier && insFeld { zurueckInsFeld(v, grund: e.meldung) }
         } else {
             vorgaenge[i].laeuft = false
             vorgaenge[i].zustand = e.zustand
@@ -1582,9 +1618,9 @@ final class ChatModell: ObservableObject {
         }
         if r.zustand == .verworfen {
             guard sichtbar(vorgaenge[j]) else { vorgaenge[j].laeuft = false; vorgaenge[j].zustand = .verworfen; return } // Chat gewechselt: Text bleibt in der Blase
-            vorgaenge.remove(at: j)
+            let v = vorgaenge.remove(at: j)
             sendetAktualisieren(); blasenMischen()
-            rueckgabe = SendeRueckgabe(text: a.text, anhaenge: a.anhaenge, sprache: a.sprache)
+            zurueckInsFeld(v)
         } else {
             _ = await anwenden(kennung, r)
         }
@@ -1602,10 +1638,9 @@ final class ChatModell: ObservableObject {
     /// die Nachricht kann schon angekommen sein, dann steht sie doppelt im Chat. Nichts wird automatisch gesendet oder gelöscht.
     func sendungAlsEntwurf(_ kennung: String) {
         guard let i = index(kennung), !vorgaenge[i].laeuft, entwurfMoeglich(kennung), sichtbar(vorgaenge[i]) else { return }
-        let a = vorgaenge[i].auftrag
-        vorgaenge.remove(at: i)
+        let v = vorgaenge.remove(at: i)
         sendetAktualisieren(); blasenMischen()
-        rueckgabe = SendeRueckgabe(text: a.text, anhaenge: a.anhaenge, sprache: a.sprache)
+        zurueckInsFeld(v)
     }
 
     /// gespraech: aus dem Sprachmodus, die Antwort wird vorgelesen (Hubai antwortet dann kurz und gesprochen)
@@ -1823,6 +1858,7 @@ final class ChatModell: ObservableObject {
                 if hier { abruf += 1; angeheftet = an }
                 melden(an ? "Angeheftet" : "Nicht mehr angeheftet")
             case .loeschen:
+                for v in vorgaenge where v.chat == chat { geteiltErledigt(v.geteilt) }
                 vorgaenge.removeAll { $0.chat == chat } // Mit dem Chat ist auch seine offene Nachricht weg
                 // Aus einem Thread geht es dorthin zurück, wo er herkam, sonst zu seinem Koordinator.
                 if hier, !zurueck() { wechseln(ort.pid.map { "projekt:" + $0 } ?? "neu") }
@@ -2248,6 +2284,11 @@ struct ChatAnsicht: View {
     @State private var dateiDetails: DateiDetails?
     private var anhaenge: [String] { anhangEntwuerfe.compactMap(\.pfad) }
     private var offeneAnhaenge: Bool { anhangEntwuerfe.contains { $0.pfad == nil } }
+    // Geteiltes (Geteiltes.swift): Links haben ihre eigene Zeile und gehen beim Senden vor den Text.
+    @State private var links: [String] = []
+    @State private var anhangInfos: [String: AnhangInfo] = [:]
+    @State private var schickenAuf = false
+    @ScaledMetric(relativeTo: .body) private var zeilenHoehe: CGFloat = 56
     @State private var verlassen = false
     @State private var entwurfFehler: String?
     @State private var hochladend = 0
@@ -2310,10 +2351,10 @@ struct ChatAnsicht: View {
             .safeAreaInset(edge: .top, spacing: 0) { if umgebung.neu { kopfNeu } }
             .background { stil.bg.ignoresSafeArea() }
             .safeAreaInset(edge: .bottom, spacing: 0) { eingabeBereich }
-            .accessibilityHidden(seitenleiste || (umgebung.neu && (vollbild != nil || !lokaleBilder.isEmpty)))
+            .accessibilityHidden(seitenleiste || schickenAuf || (umgebung.neu && (vollbild != nil || !lokaleBilder.isEmpty)))
             // vom linken Rand wischen öffnet die Chats (wie ChatGPT)
             Color.clear.frame(width: 12).frame(maxHeight: .infinity).contentShape(Rectangle()).padding(.top, 64)
-                .gesture(DragGesture(minimumDistance: 12).onEnded { v in if v.translation.width > 50 && !wechselGesperrt { leisteOeffnen() } })
+                .gesture(DragGesture(minimumDistance: 12).onEnded { v in if v.translation.width > 50 && !umzugGesperrt { leisteOeffnen() } })
             if seitenleiste {
                 Color.black.opacity(0.45).ignoresSafeArea()
                     .onTapGesture { withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = false } }
@@ -2322,6 +2363,7 @@ struct ChatAnsicht: View {
                     .transition(.opacity)
                 leiste
             }
+            if schickenAuf { schickenLeiste }
             hinweisBlase
         }
     }
@@ -2351,11 +2393,82 @@ struct ChatAnsicht: View {
     }
     private func leisteOeffnen(threads: Bool = false) {
         fokus = false
+        if geteiltDabei && !threads { return schicken(auf: true) }
         threadsAuf = threads
         withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = true }
     }
     private func leisteSchliessen() {
         withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { seitenleiste = false }
+    }
+
+    // MARK: Geteiltes
+
+    /// Etwas Geteiltes steht im Entwurf. Ein Link hat nur in dieser Ansicht seine Zeile, darum zählt er immer.
+    private var geteiltDabei: Bool {
+        guard umgebung.neu else { return false }
+        if !links.isEmpty { return true }
+        return !m.geteilt.isEmpty && (m.geteilterText && !eingabe.isEmpty || anhangEntwuerfe.contains { $0.pfad.map { anhangInfos[$0] != nil } ?? false })
+    }
+    /// Mit Geteiltem darf er wechseln, nur nicht mitten im Senden oder Aufnehmen
+    private var umzugGesperrt: Bool {
+        geteiltDabei ? m.sendet || m.schreibtMit || mic.hoert || mic.prueft : wechselGesperrt
+    }
+    private func schicken(auf: Bool) {
+        fokus = false
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { schickenAuf = auf }
+    }
+    @ViewBuilder private var schickenLeiste: some View {
+        Color.black.opacity(0.45).ignoresSafeArea()
+            .onTapGesture { schicken(auf: false) }
+            .accessibilityElement().accessibilityLabel("Auswahl schließen").accessibilityAddTraits(.isButton)
+            .accessibilityAction { schicken(auf: false) }
+            .transition(.opacity)
+        SchickenAnListe(stil: stil, aktuell: m.id) { id, titel in
+            guard schickenAuf else { return }
+            schicken(auf: false)
+            guard id != m.id, !umzugGesperrt else { return }
+            Vorleser.shared.stopp()
+            m.wechseln(id, titel: titel)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(.escape) { schicken(auf: false) }
+        .transition(.move(edge: .leading))
+        .gesture(DragGesture(minimumDistance: 16).onEnded { v in if v.translation.width < -60 { schicken(auf: false) } })
+    }
+    /// Was wirklich gesendet wird: erst die Links, dann sein Text
+    private func mitLinks(_ text: String) -> String {
+        links.isEmpty ? text : (links + [text]).filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+    /// Über die volle Breite: Er soll lesen können, was mitgeht.
+    private var geteilteZeilen: some View {
+        let anzahl = anhangEntwuerfe.count + links.count
+        let hoechstens = schriftstufe.isAccessibilitySize ? 1 : fokus || mic.hoert ? 2 : 4
+        let sichtbar = min(anzahl, hoechstens)
+        return ScrollView(.vertical) {
+            VStack(spacing: 6) {
+                ForEach(anhangEntwuerfe) { teil in geteilteZeile(teil) }
+                ForEach(links, id: \.self) { l in
+                    GeteiltZeile(zeile: .link(l), hoehe: zeilenHoehe, stil: stil,
+                                 oeffnen: { if let u = URL(string: l) { umgebung.web(u) } },
+                                 entfernen: { links.removeAll { $0 == l } })
+                }
+            }
+        }
+        // Passt nicht alles, schaut der Anfang der nächsten Zeile heraus.
+        .frame(height: CGFloat(sichtbar) * (zeilenHoehe + 6) - 6 + (anzahl > sichtbar ? 24 : 0))
+        .scrollDisabled(anzahl <= sichtbar)
+    }
+    @ViewBuilder private func geteilteZeile(_ teil: AnhangEntwurf) -> some View {
+        if let p = teil.pfad {
+            GeteiltZeile(zeile: .datei(p, anhangInfos[p]), bild: ChatParser.istBild(p) ? p : nil, hoehe: zeilenHoehe, stil: stil, oeffnen: {
+                let bilder = anhaenge.filter(ChatParser.istBild)
+                if let i = bilder.firstIndex(of: p) { vollbild = VollbildAuswahl(pfade: bilder, start: i) }
+                else { umgebung.oeffnen(HubaiAPI.dateiURL(p)) }
+            }, entfernen: { anhangEntwuerfe.removeAll { $0.id == teil.id } })
+        } else { // hier dazu ausgesucht, lädt noch hoch
+            anhangKachel(teil, 48, 8).frame(maxWidth: .infinity, minHeight: zeilenHoehe, maxHeight: zeilenHoehe, alignment: .leading)
+        }
     }
 
     @ViewBuilder private var hinweisBlase: some View {
@@ -2384,7 +2497,7 @@ struct ChatAnsicht: View {
     private func auftragSenden() {
         guard let a = m.auftrag else { return }
         m.auftrag = nil
-        guard a.text.utf16.count <= 20000, let kennung = m.beginnen(a.text, sprache: a.sprache) else { eingabe = a.text; return }
+        guard a.text.utf16.count <= 20000, let kennung = m.beginnen(a.text, sprache: a.sprache, entwurf: GeteilterInhalt()) else { eingabe = a.text; return }
         gesendetUm = Date()
         Task { _ = await m.ausfuehren(kennung) }
     }
@@ -2393,6 +2506,8 @@ struct ChatAnsicht: View {
         eingabe = [r.text, eingabe].filter { !$0.isEmpty }.joined(separator: "\n")
         anhangEntwuerfe = r.anhaenge.map { AnhangEntwurf(pfad: $0) } + anhangEntwuerfe.filter { e in !r.anhaenge.contains { $0 == e.pfad } }
         if r.sprache { ausSprache = true }
+        links += r.geteilt.links.filter { !links.contains($0) }
+        anhangInfos.merge(r.geteilt.infos) { _, neu in neu }
         if let grund = r.grund { if umgebung.neu { entwurfFehler = grund } else { m.melden(grund) } }
         m.rueckgabe = nil
     }
@@ -2623,14 +2738,14 @@ struct ChatAnsicht: View {
             Menu { kopfMenue } label: { kopfPille }.frame(maxWidth: .infinity)
             if m.imProjekt {
                 GlasKnopf(symbol: "checklist", name: "Threads", stil: stil, marken: m.team?.threads ?? Marken()) { leisteOeffnen(threads: true) }
-                    .disabled(wechselGesperrt)
+                    .disabled(umzugGesperrt)
             } else {
                 GlasKnopf(symbol: "square.and.pencil", name: "Neuer Chat", stil: stil) {
                     Vorleser.shared.stopp()
                     withAnimation(.easeOut(duration: 0.2)) { m.wechseln("neu") }
                     fokus = true
                 }
-                .disabled(wechselGesperrt)
+                .disabled(umzugGesperrt)
             }
         }
         .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 10)
@@ -2639,6 +2754,12 @@ struct ChatAnsicht: View {
 
     /// Aus einem Thread zurück zum Koordinator, sonst aus dem Chat. Offene Nachrichten bleiben im Thread stehen.
     private func zurueckTippen() {
+        // Geteiltes zieht mit zurück, es gehört noch zu keinem Chat.
+        if geteiltDabei, !m.rueckweg.isEmpty, !umzugGesperrt {
+            Vorleser.shared.stopp()
+            withAnimation(.easeOut(duration: 0.2)) { _ = m.zurueck() }
+            return
+        }
         if m.rueckweg.isEmpty ? entwurfAktiv || m.ungeklaert : entwurfAktiv { verlassen = true; return }
         guard !m.sendet || m.rueckweg.isEmpty else { m.melden("Eine Nachricht geht gerade hinaus."); return }
         weggehen()
@@ -2652,7 +2773,7 @@ struct ChatAnsicht: View {
     private func entwurfVerwerfen() {
         mic.abbrechen()
         for laeuft in anhangLeser.values { laeuft.cancel() }
-        eingabe = ""; anhangEntwuerfe = []; entwurfFehler = nil; ausSprache = false
+        eingabe = ""; anhangEntwuerfe = []; links = []; entwurfFehler = nil; ausSprache = false
     }
 
     private var kopfName: String {
@@ -2662,12 +2783,13 @@ struct ChatAnsicht: View {
 
     private var kopfPille: some View {
         let archiv = m.ort.koordinator && m.team?.archiv == true
-        return HStack(spacing: 6) {
+        return HStack(spacing: 8) {
+            if let z = m.zeichen, !m.istNeu { ZeichenBild.Feld(zeichen: z, hell: stil.hell) }
             Text(kopfName).font(.body.weight(.semibold)).foregroundColor(stil.text).lineLimit(schriftstufe.isAccessibilitySize ? 2 : 1)
             if archiv { Image(systemName: "archivebox").font(.footnote).foregroundColor(stil.leise) }
         }
         .multilineTextAlignment(.center)
-        .padding(.horizontal, 18)
+        .padding(.leading, m.zeichen == nil || m.istNeu ? 18 : 6).padding(.trailing, 18)
         .frame(minHeight: 44)
         .overlay(alignment: .bottom) {
             if let p = m.team?.prozent { DuennerBalken(prozent: p, stil: stil).frame(width: 56).padding(.bottom, 5) }
@@ -2692,7 +2814,7 @@ struct ChatAnsicht: View {
                 threadMenue(stand)
             } else {
                 Button { leisteOeffnen() } label: { Label("Alle Chats", systemImage: "bubble.left.and.bubble.right") }
-                    .disabled(wechselGesperrt)
+                    .disabled(umzugGesperrt)
                 if !m.istNeu { chatMenue(stand) }
             }
         } header: { // Ganzer Titel, falls er in der Pille abgeschnitten ist, und bei einem Thread sein Projekt
@@ -2871,7 +2993,15 @@ struct ChatAnsicht: View {
         .padding(.bottom, 10)
     }
 
-    private var leerAnsicht: some View {
+    @ViewBuilder private var leerAnsicht: some View {
+        if geteiltDabei {
+            Text("Was soll ich damit tun?").font(.title2.weight(.bold)).foregroundColor(stil.text).multilineTextAlignment(.center)
+                .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture { fokus = false }
+        } else { begruessung }
+    }
+    private var begruessung: some View {
         VStack(spacing: 0) {
             Spacer(minLength: 20)
             HubaiKugel(groesse: umgebung.neu ? 90 : 72, zustand: .ruhe, ruhig: umgebung.neu, wenigBewegung: stil.wenigBewegung)
@@ -2930,12 +3060,12 @@ struct ChatAnsicht: View {
     private func threadsOeffnen(_ l: [ThreadZeile], in karte: String) {
         guard let pid = m.ort.pid else { return }
         if l.count == 1, let t = l.first { chatHier("projekt:" + pid + "/" + t.id, titel: t.titel, stelle: karte) }
-        else if !wechselGesperrt { leisteOeffnen(threads: true) }
+        else if !umzugGesperrt { leisteOeffnen(threads: true) }
     }
 
     /// Ein anderer Chat, auf den dieser zeigt, geht in derselben Ansicht auf. Der Pfeil führt wieder hierher.
     private func chatHier(_ id: String, titel: String = "", stelle: String? = nil) {
-        guard !wechselGesperrt else {
+        guard !umzugGesperrt else {
             m.melden(m.schreibtMit ? ChatModell.mitschriftHinweis : mic.hoert || mic.prueft ? "Bitte zuerst das Diktat abschließen." : "Bitte zuerst den Entwurf abschließen.")
             return
         }
@@ -3012,12 +3142,12 @@ struct ChatAnsicht: View {
             }
             .modifier(LeseBewegung(neu: umgebung.neu) {
                 // Nur bereits geplante Sprünge verwerfen. Der Endmarker bleibt maßgeblich.
-                m.gegriffen = true
+                if m.geladen { m.gegriffen = true } // Ziehen beim Laden zählt nicht: Da ist der Anfang nur kurz zu sehen.
                 griff &+= 1
                 fokusFolge &+= 1
                 sprungFolge &+= 1
             })
-            .refreshable { await m.laden() }
+            .refreshable { if !aelteresVonSelbst { await m.laden() } } // Oben lädt schon Älteres nach, ein zweiter Abruf verwürfe es.
             .scrollDismissesKeyboard(.interactively)
             .overlay(alignment: .bottomTrailing) {
                 ZStack {
@@ -3095,6 +3225,8 @@ struct ChatAnsicht: View {
                 }
             }
     }
+
+    private var aelteresVonSelbst: Bool { if #available(iOS 18.0, *) { return umgebung.neu && m.aeltere } else { return false } }
 
     /// Je Griff in den Verlauf höchstens ein Stück. Beim Öffnen ist der Anfang nur kurz zu sehen, dann lädt nichts nach.
     private func aeltereHolen(_ leser: ScrollViewProxy) {
@@ -3566,9 +3698,9 @@ struct ChatAnsicht: View {
 
     // MARK: Eingabe (H2/H5)
     private var entwurfAktiv: Bool {
-        !eingabe.isEmpty || !anhangEntwuerfe.isEmpty || hochladend > 0 || mic.hoert || mic.prueft
+        !eingabe.isEmpty || !anhangEntwuerfe.isEmpty || !links.isEmpty || hochladend > 0 || mic.hoert || mic.prueft
     }
-    private var leer: Bool { anhangEntwuerfe.isEmpty && eingabe.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var leer: Bool { anhangEntwuerfe.isEmpty && links.isEmpty && eingabe.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var vorschlaege: [String] {
         guard !m.laeuft, let l = m.zuletzt, l.wer == "claude" else { return [] }
         return ChatParser.vorschlaege(l.text)
@@ -3701,6 +3833,10 @@ struct ChatAnsicht: View {
                     .padding(.horizontal, 14)
                 }
             }
+            if geteiltDabei {
+                SchickenAnKnopf(name: kopfName, stil: stil) { schicken(auf: true) }
+                    .disabled(umzugGesperrt).padding(.horizontal, 16)
+            }
             VStack(alignment: .leading, spacing: 6) {
                 if umgebung.neu, entwurfFehler != nil || anhangEntwuerfe.contains(where: { $0.fehler != nil }) {
                     // Auch bei unbestimmter Höhe im unteren Inset bleibt die ganze Meldung lesbar.
@@ -3709,7 +3845,8 @@ struct ChatAnsicht: View {
                     }
                     .frame(height: 56)
                 }
-                if !anhangEntwuerfe.isEmpty || (!umgebung.neu && hochladend > 0) { anhangStreifen }
+                if geteiltDabei, !anhangEntwuerfe.isEmpty || !links.isEmpty { geteilteZeilen }
+                else if !anhangEntwuerfe.isEmpty || (!umgebung.neu && hochladend > 0) { anhangStreifen }
                 if mic.hoert {
                     HStack(spacing: 6) {
                         Image(systemName: "waveform").font(.system(size: 16)).foregroundColor(.red).scaleEffect(1 + CGFloat(mic.pegel) * 0.4).animation(.easeOut(duration: 0.1), value: mic.pegel)
@@ -3783,6 +3920,8 @@ struct ChatAnsicht: View {
         }
         .onChange(of: angebot) { _ in vorschlagsBlatt = nil }
         .onChange(of: entwurfAktiv) { m.entwurfOffen = $0 }
+        // Alles Geteilte wieder weggenommen: hubai muss es nicht länger aufheben. Gesendetes hat die Nachricht schon mitgenommen.
+        .onChange(of: geteiltDabei) { an in if !an { m.geteiltesVerwerfen() } }
         .onChange(of: entwurfFehler) { if let f = $0 { Ansage.sagen(f) } }
     }
 
@@ -3966,12 +4105,14 @@ struct ChatAnsicht: View {
     private func aufnahmeSenden() {
         guard aufnahmeSendbar else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        let davor = eingabe
+        let davor = links.isEmpty ? eingabe : mitLinks(eingabe) + (eingabe.isEmpty ? "\n" : "")
         if umgebung.neu, mic.abgebbar, diktatStand != nil, anhaenge.count <= 10,
-           let k = m.diktatBeginnen(mitDiktat(mic.text, nach: davor), getippt: ausSprache && !davor.isEmpty ? nil : davor, anhaenge: anhaenge, sekunden: mic.sekunden) {
+           let k = m.diktatBeginnen(mitDiktat(mic.text, nach: davor), getippt: ausSprache && !davor.isEmpty ? nil : davor, anhaenge: anhaenge, sekunden: mic.sekunden,
+                                       entwurf: GeteilterInhalt(links: links, infos: anhangInfos)) {
             eingabe = ""
             ausSprache = false
             anhangEntwuerfe = []
+            links = []
             entwurfFehler = nil
             Ansage.sagen("Sprachnachricht wird mitgeschrieben")
             mic.abgeben(text: { m.diktatText(k, mitDiktat($0, nach: davor)) },
@@ -4138,7 +4279,7 @@ struct ChatAnsicht: View {
     private var diktatStand: DiktatStand? {
         guard !m.offeneSendung, !m.sendet, !m.belegt, !m.laedtHoch, m.kiSperrhinweis == nil,
               hochladend == 0, !offeneAnhaenge, !fotosAuf, !dateienAuf, !kameraAuf else { return nil }
-        return DiktatStand(chat: m.id, ki: m.ki, text: eingabe, anhaenge: anhangEntwuerfe.map(\.id))
+        return DiktatStand(chat: m.id, ki: m.ki, text: mitLinks(eingabe), anhaenge: anhangEntwuerfe.map(\.id))
     }
 
     private func micFertig(_ text: String, fehler: String?) {
@@ -4170,7 +4311,7 @@ struct ChatAnsicht: View {
             m.melden(ChatModell.mitschriftHinweis)
             return
         }
-        let t = eingabe
+        let t = mitLinks(eingabe)
         let mit = anhaenge
         guard !(t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && mit.isEmpty), hochladend == 0 else { return }
         if let grund = m.kiSperrhinweis { m.melden(grund); return }
@@ -4183,11 +4324,12 @@ struct ChatAnsicht: View {
             entwurfFehler = nil
         }
         // Ab hier gehört der Inhalt der Sendeblase (feste Kennung): Feld leeren, nie zweimal dieselbe Nachricht im Feld und in der Blase.
-        guard let kennung = m.beginnen(t, anhaenge: mit, sprache: sprache) else { return }
+        guard let kennung = m.beginnen(t, anhaenge: mit, sprache: sprache, entwurf: GeteilterInhalt(links: links, infos: anhangInfos)) else { return }
         gesendetUm = Date()
         eingabe = ""
         ausSprache = false
         anhangEntwuerfe = []
+        links = []
         Task { _ = await m.ausfuehren(kennung) }
     }
 

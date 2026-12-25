@@ -18,16 +18,16 @@ const pfeil = block(nativ, 'private func aufnahmeSenden()');
 
 test('Pfeil: erst hält die Blase den Inhalt, dann wird das Feld frei und die Aufnahme abgegeben', () => {
   assert.match(pfeil, /guard aufnahmeSendbar else \{ return \}/);
-  assert.match(pfeil, /if umgebung\.neu, mic\.abgebbar, diktatStand != nil, anhaenge\.count <= 10,\s+let k = m\.diktatBeginnen\([^\n]+\{\s+eingabe = ""\s+ausSprache = false\s+anhangEntwuerfe = \[\]\s+entwurfFehler = nil\s+Ansage\.sagen\([^\n]+\s+mic\.abgeben\(/);
+  assert.match(pfeil, /if umgebung\.neu, mic\.abgebbar, diktatStand != nil, anhaenge\.count <= 10,\s+let k = m\.diktatBeginnen\([^\n]+\s+entwurf: GeteilterInhalt\(links: links, infos: anhangInfos\)\) \{\s+eingabe = ""\s+ausSprache = false\s+anhangEntwuerfe = \[\]\s+links = \[\]\s+entwurfFehler = nil\s+Ansage\.sagen\([^\n]+\s+mic\.abgeben\(/);
   // Sonst bleibt der bisherige Weg: Das Diktat wartet in der Eingabe.
   assert.match(pfeil, /return\s+\}\s+diktatVergleich = diktatStand\s+mic\.sendenNachStopp = true\s+mic\.stop\(\)/);
 });
 
 test('Ein Text aus Aufnahme und Entwurf, eine Kennung, ein Versand', () => {
   assert.match(block(modell, 'func diktatBeginnen('), /guard !gesperrt, !sendet, !belegt, !offeneSendung, kiSperrhinweis == nil[\s\S]*zustand: \.mitschrift, laeuft: true/);
-  assert.match(block(modell, 'func diktatSenden('), /guard !gesperrt, let i = mitschrift\(kennung\)[\s\S]*mitText\(text\)\s+vorgaenge\[i\]\.zustand = \.sendet; vorgaenge\[i\]\.laeuft = false\s+if sichtbar\(vorgaenge\[i\]\) \{ entwurfWeg\?\(\); entwurfWeg = nil \}\s+_ = await ausfuehren\(kennung\)/);
+  assert.match(block(modell, 'func diktatSenden('), /guard !gesperrt, let i = mitschrift\(kennung\)[\s\S]*mitText\(text\)\s+vorgaenge\[i\]\.zustand = \.sendet; vorgaenge\[i\]\.laeuft = false\s+if sichtbar\(vorgaenge\[i\]\) \{ entwurfErledigt\(\) \}\s+_ = await ausfuehren\(kennung\)/);
   assert.match(block(lib, 'func mitText('), /SendeAuftrag\(kennung: kennung, ziel: ziel, text: neu, anhaenge: anhaenge/);
-  assert.match(block(nativ, 'private func abschicken(sprache:'), /^[^\n]+\n\s+guard !m\.schreibtMit else \{\s+m\.melden\(ChatModell\.mitschriftHinweis\)\s+return\s+\}\s+let t = eingabe/);
+  assert.match(block(nativ, 'private func abschicken(sprache:'), /^[^\n]+\n\s+guard !m\.schreibtMit else \{\s+m\.melden\(ChatModell\.mitschriftHinweis\)\s+return\s+\}\s+let t = mitLinks\(eingabe\)/);
   assert.match(block(modell, 'func beginnen('), /if schreibtMit \{ melden\(Self\.mitschriftHinweis\); return nil \}/);
 });
 
@@ -35,13 +35,14 @@ test('Ohne vollständigen Text geht nichts raus, alles kommt zurück', () => {
   const fertig = block(nativ, 'private func diktatFertig(');
   assert.match(fertig, /let grund = fehler \?\? \(leer \?[\s\S]*if let grund \{[\s\S]*?return m\.diktatZurueck\([\s\S]*Task \{ await m\.diktatSenden/);
   const zurueck = block(modell, 'func diktatZurueck(');
-  assert.match(zurueck, /SendeRueckgabe\(text: a\.text, anhaenge: a\.anhaenge, grund: grund, sprache: gesprochen\)/);
+  assert.match(zurueck, /vorgaenge\[i\]\.auftrag = a\s+let v = vorgaenge\.remove\(at: i\)\s+if hier \{ zurueckInsFeld\(v, grund: grund, sprache: gesprochen\) \}/);
   // Nichts verstanden: Ein getippter Entwurf bleibt getippt, schon Gesprochenes bleibt gesprochen.
   assert.match(zurueck, /gesprochen = a\.text != vorgaenge\[i\]\.getippt/);
-  assert.match(block(modell, 'func diktatBeginnen('), /sekunden: sekunden, getippt: getippt\)\)/);
+  assert.match(block(modell, 'func diktatBeginnen('), /sekunden: sekunden, getippt: getippt, geteilt: mit\)\)/);
   assert.match(pfeil, /getippt: ausSprache && !davor\.isEmpty \? nil : davor,/);
-  assert.equal(modell.match(/SendeRueckgabe\(/g).length, 4);
-  assert.equal(modell.match(/SendeRueckgabe\([^\n]+sprache: a\.sprache\)/g).length, 3);
+  // Ein Weg zurück ins Feld für alle: Diktat, Absage, Verwerfen, Bearbeiten
+  assert.equal(modell.match(/SendeRueckgabe\(/g).length, 1); assert.equal(modell.match(/zurueckInsFeld\(v/g).length, 4);
+  assert.match(block(modell, 'private func zurueckInsFeld('), /text: v\.geteilt\.ohneLinks\(a\.text\), anhaenge: a\.anhaenge, grund: grund, sprache: sprache \?\? a\.sprache, geteilt: v\.geteilt\)\s+geteiltesDazu\(v\.geteilt\)/);
   assert.match(zurueck, /else \{\s+vorgaenge\[i\]\.auftrag = a\s+vorgaenge\[i\]\.zustand = \.wiederholbar/);
   assert.doesNotMatch(zurueck, /ausfuehren|HubaiAPI/);
   assert.match(block(nativ, 'private func sendeKnoepfe('), /if z == \.mitschrift \{\s+Button \{\s+mic\.abbrechen\(auchAbgabe: true\)\s+m\.diktatZurueck\(k\)/);

@@ -93,7 +93,7 @@ test('Chat, Inhalt und Sperren werden vor und nach dem Task-Wechsel geprüft', (
   assert.match(neu, /!m.laeuft, let l = m.zuletzt, l.wer == "claude"/);
   assert.match(neu, /guard umgebung.neu, !wechselGesperrt, !m.laedtHoch, !sprachmodus, m.entwurf.isEmpty/);
   assert.match(swift, /umgebung.neu && \(m.sendet \|\| entwurfAktiv\)/);
-  assert.match(swift, /!eingabe.isEmpty \|\| !anhangEntwuerfe.isEmpty \|\| hochladend > 0 \|\| mic.hoert \|\| mic.prueft/);
+  assert.match(swift, /!eingabe.isEmpty \|\| !anhangEntwuerfe.isEmpty \|\| !links.isEmpty \|\| hochladend > 0 \|\| mic.hoert \|\| mic.prueft/);
   assert.match(neu, /Angebot\(chat: m.id, id: letzte.id, antwort: letzte.text, texte: texte\)/);
   assert.match(swift, /\.onChange\(of: angebot\) \{ _ in vorschlagsBlatt = nil \}/);
   assert.match(neu, /guard vorschlagsBlatt == auswahl else \{ return \}/);

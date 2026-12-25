@@ -22,22 +22,23 @@ test('Der Pfeil führt auch aus einem neuen Thread zurück, und zwar an die Stel
   assert.match(nativ, /ThreadBogen\(threads: n\.threads, stil: stil\) \{ threadsOeffnen\(n\.threads, in: n\.id\) \}/);
   const auf = teil(nativ, 'private func threadsOeffnen(', '\n    }\n');
   assert.match(auf, /if l\.count == 1, let t = l\.first \{ chatHier\("projekt:" \+ pid \+ "\/" \+ t\.id, titel: t\.titel, stelle: karte\) \}/, 'ein Thread öffnet sich gleich, mehrere als Liste');
-  assert.match(teil(nativ, 'private func chatHier(', '\n    }\n'), /guard !wechselGesperrt else \{[^]*m\.hinein\(id, titel: titel, stelle: stelle\)/);
+  assert.match(teil(nativ, 'private func chatHier(', '\n    }\n'), /guard !umzugGesperrt else \{[^]*m\.hinein\(id, titel: titel, stelle: stelle\)/);
   assert.match(nativ, /if n > 0, let stelle = m\.sprungNach \{\s+m\.sprungNach = nil\s+if m\.nachrichten\.contains\(where: \{ \$0\.id == stelle \}\) \{ return zurStelle\(stelle, leser, \.center\) \}/);
 });
 
 test('Auftrag aus einer Seite: genau einmal, mit fester Kennung, und nur in einem neuen Chat', () => {
   assert.match(app, /if d\["absenden"\] as\? Bool == true, vc\.modell\.istNeu, !eingabe\.isEmpty \{\s+vc\.modell\.auftrag = /);
   const f = teil(nativ, 'private func auftragSenden()', '\n    }\n');
-  assert.match(f, /guard let a = m\.auftrag else \{ return \}\s+m\.auftrag = nil\s+guard a\.text\.utf16\.count <= 20000, let kennung = m\.beginnen\(a\.text, sprache: a\.sprache\) else \{ eingabe = a\.text; return \}/);
+  assert.match(f, /guard let a = m\.auftrag else \{ return \}\s+m\.auftrag = nil\s+guard a\.text\.utf16\.count <= 20000, let kennung = m\.beginnen\(a\.text, sprache: a\.sprache, entwurf: GeteilterInhalt\(\)\) else \{ eingabe = a\.text; return \}/);
   assert.equal(nativ.match(/auftragSenden\(\)/g).length, 2);
 });
 
 test('Ein Entwurf aus der Seite geht dort erst weg, wenn er gesendet oder verworfen ist, nicht bei einer Sperre', () => {
   assert.match(nativ, /let gesperrt = modell\.gesperrt[^\n]*\s+modell\.sperren\(\); mikro\.abbrechen\(auchAbgabe: true\); zu\?\(gesperrt\); zu = nil/);
   assert.match(app, /if !gesperrt \{ self\?\.js\("window\.hubaiEntwurfWeg && window\.hubaiEntwurfWeg\(\)"\) \}/);
-  assert.match(teil(nativ, 'func beginnen(', '\n    }\n'), /entwurfWeg\?\(\); entwurfWeg = nil\s+return a\.kennung/);
-  assert.match(teil(nativ, 'func diktatSenden(', '\n    }\n'), /if sichtbar\(vorgaenge\[i\]\) \{ entwurfWeg\?\(\); entwurfWeg = nil \}\s+_ = await ausfuehren/, 'auch gesprochen');
+  assert.match(teil(nativ, 'func beginnen(', '\n    }\n'), /if entwurf != nil \{ entwurfErledigt\(\) \}\s+return a\.kennung/, 'die Antwort auf eine Karte ist nicht der Entwurf');
+  assert.match(app, /entwurfWeg = [^\n]+window\.hubaiEntwurfWeg\(\[\]\)/, 'Geteiltes meldet sich selbst, erst wenn es angekommen ist');
+  assert.match(teil(nativ, 'func diktatSenden(', '\n    }\n'), /if sichtbar\(vorgaenge\[i\]\) \{ entwurfErledigt\(\) \}\s+_ = await ausfuehren/, 'auch gesprochen');
 });
 
 test('Tipp auf eine ältere Antwort kommt auch im Textfeld an, ein Link öffnet sich nur', () => {

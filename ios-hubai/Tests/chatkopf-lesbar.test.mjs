@@ -23,7 +23,7 @@ test('Einzelchat, Koordinator und Thread haben denselben Kopf: Pfeil, Titel, ein
   assert.equal(swift.match(/\bkopfNeu\b/g).length, 2);
   assert.match(neu, /GlasKnopf\(symbol: "chevron\.left", name: "Zurück", stil: stil\) \{ zurueckTippen\(\) \}\s+Menu \{ kopfMenue \} label: \{ kopfPille \}\.frame\(maxWidth: \.infinity\)\s+if m\.imProjekt \{\s+GlasKnopf\(symbol: "checklist", name: "Threads"[^\n]*marken: m\.team\?\.threads \?\? Marken\(\)\) \{ leisteOeffnen\(threads: true\) \}[^]*\} else \{\s+GlasKnopf\(symbol: "square\.and\.pencil", name: "Neuer Chat"/);
   assert.equal(neu.match(/GlasKnopf\(|Menu \{/g).length, 4, 'nichts Weiteres im Kopf');
-  assert.equal(neu.match(/\.disabled\(wechselGesperrt\)/g).length, 2);
+  assert.equal(neu.match(/\.disabled\(umzugGesperrt\)/g).length, 2);
   // Jeder runde Knopf ist 44 groß und trägt höchstens eine Zahl
   const knopf = bausteine.slice(bausteine.indexOf('struct GlasKnopf:'), bausteine.indexOf('\n}\n', bausteine.indexOf('struct GlasKnopf:')));
   assert.match(knopf, /\.frame\(width: 44, height: 44\)/);

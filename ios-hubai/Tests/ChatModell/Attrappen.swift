@@ -15,6 +15,7 @@ final class UINotificationFeedbackGenerator { enum S { case success, error, warn
 final class UISelectionFeedbackGenerator { func selectionChanged() {} }
 final class Vorleser { static let shared = Vorleser(); func stopp() {} }
 struct LiveSchirm: Equatable { init?(_ r: Any?) { return nil } }
+struct Zeichen: Equatable { let id: String; init?(_ r: Any?, wege: [String: String]) { guard let j = r as? [String: Any], let i = j["id"] as? String, wege[i] != nil else { return nil }; id = i }; static func wege(_ r: Any?) -> [String: String] { r as? [String: String] ?? [:] } }
 struct ProjektInfo: Equatable { let id: String, name: String; init?(_ r: Any?) { guard let j = r as? [String: Any], let i = j["id"] as? String else { return nil }; id = i; name = j["name"] as? String ?? "" } }
 struct ChatFreigabe: Identifiable, Equatable { let id: String, status: String, satz: String, aufgabe: String, gut: Bool; var wartet: Bool { status == "wartet" }; var offen: Bool { wartet || status == "ja" }
   init(_ j: [String: Any]) { id = j["id"] as? String ?? ""; status = j["status"] as? String ?? ""; satz = ""; aufgabe = j["aufgabe"] as? String ?? ""; gut = j["gut"] as? Bool ?? true } }

@@ -120,6 +120,12 @@ final class ChatListe: ObservableObject {
     @Published private(set) var projekteMarken = Marken()
     @Published private(set) var projektMarken: [String: Marken] = [:]
     @Published private(set) var projektZeichen: [String: Zeichen] = [:]
+    /// hubai lässt ihn Symbole selbst aussuchen
+    @Published private(set) var zeichenAendern = false
+    private func zeichenStand(_ j: [String: Any]) {
+        let an = j["zeichen_aendern"] as? Bool == true
+        if an != zeichenAendern { zeichenAendern = an }
+    }
     /// Threads des Projekts, dessen Liste offen ist. nil, solange noch nichts da ist.
     @Published private(set) var threads: [ThreadEintrag]?
     private var threadsStand = 0.0   // von wann dieser Stand ist, nach hubais Uhr
@@ -190,6 +196,7 @@ final class ChatListe: ObservableObject {
     func laden(nachAenderung: Bool = false) async {
         if nachAenderung && begriff.count >= 2 { sucheAktualisieren() }
         if let j = try? await HubaiAPI.post("chats", [:]) {
+            zeichenStand(j)
             chats = Self.eintraege(j)
             laeuft = Set(j["laeuft"] as? [String] ?? [])
             if ladeFehler { ladeFehler = false }
@@ -219,6 +226,7 @@ final class ChatListe: ObservableObject {
         projektName = j["name"] as? String ?? projektName
         koordinator = Marken((j["koord"] as? [String: Any])?["marken"])
         let wege = Zeichen.wege(j["zeichen_pfade"])
+        zeichenStand(j)
         threadsStand = j["standZeit"] as? Double ?? 0
         threads = (j["threads"] as? [[String: Any]] ?? []).compactMap { t in
             (t["id"] as? String).map { ThreadEintrag(id: $0, titel: t["titel"] as? String ?? "Thread", marken: Marken(t["marken"]), zeichen: Zeichen(t["zeichen"], wege: wege)) }
@@ -337,6 +345,7 @@ struct ChatSeitenleiste: View {
     @State private var chatAnzahl = 50
     @State private var projektAnzahl = 50
     @State private var neuesProjekt = false
+    @State private var symbolFuer: SymbolZiel?
     @State private var projektFehler: String?
     private var zeigtProjekte: Bool { projekteAuf ?? (ChatOrt(aktuell).pid != nil) }
 
@@ -399,6 +408,9 @@ struct ChatSeitenleiste: View {
         .onChange(of: suchlauf) { _ in aufgetreten = true }
         .task(id: laufSichtbar) { if !neu { await liste.laeufeBeobachten(sichtbar: laufSichtbar) } }
         .task(id: suchlauf) { await liste.trefferLaden(suchlauf) }
+        .sheet(item: $symbolFuer) { z in
+            SymbolBlatt(ziel: z, stil: stil) { Task { if let threads { await liste.threadsLaden(threads) } else { await liste.laden(nachAenderung: true) } } }
+        }
         .alert("Umbenennen", isPresented: Binding(get: { umbenennen != nil }, set: { if !$0 { umbenennen = nil } }), presenting: umbenennen) { c in
             TextField("Name", text: $neuerName)
             Button("Sichern") {
@@ -534,7 +546,8 @@ extension ChatSeitenleiste {
             if !alle.isEmpty { gruppenLinie }
         }
         ForEach(Array(alle.enumerated()), id: \.element.id) { i, t in
-            gleitend(ListenZeile(titel: t.titel, marken: t.marken, stil: stil, hier: hier.tid == t.id, zeichen: t.zeichen, mitZeichen: symbole, trenner: i + 1 < alle.count) { waehlen("projekt:" + pid + "/" + t.id, t.titel) }, i)
+            gleitend(ListenZeile(titel: t.titel, marken: t.marken, stil: stil, hier: hier.tid == t.id, zeichen: t.zeichen, mitZeichen: symbole, trenner: i + 1 < alle.count) { waehlen("projekt:" + pid + "/" + t.id, t.titel) }
+                .modifier(SymbolMenue(titel: t.titel, da: liste.zeichenAendern) { symbolFuer = SymbolZiel(art: .thread, id: "projekt:" + pid + "/" + t.id, titel: t.titel, zeichen: t.zeichen) }), i)
         }
         if liste.threads?.isEmpty == true { leer("Noch keine Threads") }
     }
@@ -570,6 +583,7 @@ extension ChatSeitenleiste {
     private func projektZeile(_ p: ProjektInfo, _ symbole: Bool, trenner: Bool) -> some View {
         ListenZeile(titel: p.name, marken: liste.projektMarken[p.id] ?? Marken(), stil: stil, hier: ChatOrt(aktuell).pid == p.id,
                     zeichen: liste.projektZeichen[p.id], mitZeichen: symbole, trenner: trenner) { waehlen("projekt:" + p.id, p.name) }
+            .modifier(SymbolMenue(titel: p.name, da: liste.zeichenAendern) { symbolFuer = SymbolZiel(art: .projekt, id: p.id, titel: p.name, zeichen: liste.projektZeichen[p.id]) })
     }
 
     private func chatZeileNeu(_ c: ChatEintrag, _ symbole: Bool, trenner: Bool) -> some View {
@@ -604,6 +618,9 @@ extension ChatSeitenleiste {
                 if await aendern(.anheften(!c.angeheftet), c.id) { await liste.laden(nachAenderung: true) }
             }
         } label: { Label(c.angeheftet ? loesen : "Anheften", systemImage: c.angeheftet ? "pin.slash" : "pin") }
+        if neu, liste.zeichenAendern {
+            Button { symbolFuer = SymbolZiel(art: .chat, id: c.id, titel: c.titel, zeichen: c.zeichen) } label: { Label("Symbol ändern", systemImage: "paintpalette") }
+        }
         Button(role: .destructive) { loeschen = c } label: { Label("Löschen", systemImage: "trash") }
             .disabled(laeuft)
     }

@@ -41,9 +41,5 @@ struct EingabeschutzTests {
         precondition(TeilenPruefung.webLink(link))
         precondition(!TeilenPruefung.webLink(URL(fileURLWithPath: "/Beispiel.pdf")))
         precondition(!TeilenPruefung.webLink(URL(string: "https:kein-host")!))
-        precondition(TeilenPruefung.hatInhalt(link: link, text: "", bilder: 0))
-        precondition(TeilenPruefung.hatInhalt(link: nil, text: "Test", bilder: 0))
-        precondition(TeilenPruefung.hatInhalt(link: nil, text: "", bilder: 1))
-        precondition(!TeilenPruefung.hatInhalt(link: nil, text: " \n", bilder: 0))
     }
 }

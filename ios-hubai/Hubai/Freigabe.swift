@@ -26,6 +26,24 @@ struct ChatFreigabe: Identifiable, Equatable {
         }
     }
 
+    /// Was bei einem Ja passiert, in einem einfachen Satz. hubai liest es aus dem Auftrag selbst, nicht aus dem genannten Grund.
+    struct Satz: Equatable {
+        enum Art: String { case ok, info, achtung, unklar }
+        let art: Art
+        let text: String
+
+        var symbol: String {
+            switch art {
+            case .ok: return "checkmark.circle"
+            case .info: return "info.circle"
+            case .achtung: return "exclamationmark.triangle"
+            case .unklar: return "questionmark.circle"
+            }
+        }
+        /// Was sonst nur das Symbol sagt
+        var gesprochen: String { art == .achtung ? "Achtung: " + text : art == .unklar ? "Nicht sicher: " + text : text }
+    }
+
     let id: String
     let aufgabe: String
     let status: String      // wartet | ja (läuft) | erledigt | nein | fehler | abgelaufen
@@ -33,8 +51,11 @@ struct ChatFreigabe: Identifiable, Equatable {
     let von: String
     let satz: String        // „Hubai möchte 912,50 € an … überweisen“
     let warum: String
-    let angaben: [Angabe]
-    let gekuerzt: Bool      // hubai hat einen langen Wert ersetzt, ganz steht er unter „Alles lesen“
+    let erklaert: [Satz]
+    let angaben: [Angabe]   // steht immer offen da
+    let technik: [Angabe]   // Befehle, Kennungen und Ähnliches, zugeklappt unter „Technische Details“
+    let gekuerzt: Bool      // hubai hat dort einen langen Wert ersetzt, ganz steht er unter „Alles lesen“
+    let technikGekuerzt: Bool
     let gut: Bool
     let unterbrochen: Bool
     let einzelheiten: String
@@ -48,14 +69,30 @@ struct ChatFreigabe: Identifiable, Equatable {
             : aufgabe == "schutz-oeffnen" ? sache : "\(sache) (\(aufgabe))"
         gut = j["gut"] as? Bool ?? (status != "fehler")
         unterbrochen = j["unterbrochen"] as? Bool ?? false
-        var zeilen = Self.zeilen(j["angaben"]) ?? Self.rohe(j["args"], grund: text("grund"))
+        let genannt = Self.zeilen(j["angaben"])
+        var zeilen = genannt ?? Self.rohe(j["args"], grund: text("grund"))
         // Langer Befehl: statt „[4389 Zeichen]“, wie lang er ist und wie er anfängt
         let laenge = aufgabe == "befehl" ? j["laenge"] as? Int ?? 0 : 0
         if laenge > 0, let i = zeilen.firstIndex(where: { $0.name == "Befehl" }) {
             zeilen[i] = Angabe(name: "Befehl mit \(laenge) Zeichen, er beginnt mit", wert: text("kopf"))
         }
-        angaben = zeilen
-        gekuerzt = laenge > 0 || zeilen.contains { $0.wert.range(of: "(?m)^\\[\\d+ Zeichen\\]$", options: .regularExpression) != nil }
+        // Fehlt etwas davon, ist hubai älter: Dann steht wie bisher alles offen da.
+        let saetze = Self.saetze(j["erklaert"]), stellen: Set<Int> = saetze == nil || genannt == nil ? [] : Set(j["technik"] as? [Int] ?? [])
+        func kurz(_ l: [Angabe]) -> Bool { l.contains { $0.wert.range(of: "(?m)^\\[\\d+ Zeichen\\]$", options: .regularExpression) != nil } }
+        let offen = zeilen.enumerated().filter { !stellen.contains($0.offset) }.map(\.element)
+        let tief = zeilen.enumerated().filter { stellen.contains($0.offset) }.map(\.element)
+        erklaert = saetze ?? []; angaben = offen; technik = tief
+        gekuerzt = kurz(offen) || (laenge > 0 && tief.isEmpty)
+        technikGekuerzt = kurz(tief) || (laenge > 0 && !tief.isEmpty)
+    }
+
+    /// Eine unbekannte Art gilt als unklar, nie als harmlos.
+    static func saetze(_ roh: Any?) -> [Satz]? {
+        guard let l = roh as? [[String: Any]] else { return nil }
+        return l.compactMap { s in
+            guard let text = s["text"] as? String, !text.isEmpty else { return nil }
+            return Satz(art: Satz.Art(rawValue: s["art"] as? String ?? "") ?? .unklar, text: text)
+        }
     }
 
     static func zeilen(_ roh: Any?) -> [Angabe]? {
@@ -90,6 +127,7 @@ struct FreigabeKarte: View {
     let meldung: String?
     let antworten: (Bool) -> Void
     @State private var ganz = false
+    @State private var technikAuf = false
     @Environment(\.dynamicTypeSize) private var schrift
 
     private var kopf: String {
@@ -110,19 +148,13 @@ struct FreigabeKarte: View {
             }
             .accessibilityElement(children: .combine)
             if f.wartet {
+                if !f.erklaert.isEmpty { saetze }
                 if !f.angaben.isEmpty { AngabenListe(angaben: f.angaben, rand: stil.rand, text: stil.text, leise: stil.leise) }
+                if f.gekuerzt { ganzLesen }
+                if !f.technik.isEmpty { technik }
                 if !f.warum.isEmpty {
                     Text(verbatim: "Warum ein Ja: " + f.warum).font(.footnote).foregroundColor(stil.leise)
                         .fixedSize(horizontal: false, vertical: true)
-                }
-                if f.gekuerzt {
-                    Button { ganz = true } label: {
-                        Label(f.aufgabe == "befehl" ? "Ganzen Befehl lesen" : "Alles lesen", systemImage: "doc.text.magnifyingglass")
-                            .font(.subheadline.weight(.medium)).foregroundColor(stil.akzent)
-                            .frame(minHeight: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(DruckStil(ruhig: stil.wenigBewegung))
-                    .padding(.vertical, -6)
                 }
                 knoepfe
                 if let meldung {
@@ -136,6 +168,60 @@ struct FreigabeKarte: View {
         .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(stil.fl))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
         .sheet(isPresented: $ganz) { FreigabeGanz(id: f.id, satz: f.satz) }
+    }
+
+    /// Vollständig und in seinen Worten, direkt unter dem Wunsch
+    private var saetze: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(f.erklaert.enumerated()), id: \.offset) { _, s in
+                HStack(alignment: .firstTextBaseline, spacing: 9) {
+                    Image(systemName: s.symbol).font(.subheadline.weight(.semibold)).foregroundColor(farbe(s.art))
+                    Text(verbatim: s.text).font(.subheadline).foregroundColor(stil.text).fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: s.gesprochen))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func farbe(_ art: ChatFreigabe.Satz.Art) -> Color {
+        switch art {
+        case .ok: return .green
+        case .info: return stil.leise
+        case .achtung, .unklar: return stil.marke(.frage).flaeche
+        }
+    }
+
+    /// Befehle und Kennungen: zugeklappt, aber vor dem Ja ganz zu lesen
+    private var technik: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button { withAnimation(stil.wenigBewegung ? nil : .easeOut(duration: 0.2)) { technikAuf.toggle() } } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).rotationEffect(.degrees(technikAuf ? 90 : 0))
+                    Text("Technische Details").font(.subheadline)
+                }
+                .foregroundColor(stil.leise)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(DruckStil(ruhig: stil.wenigBewegung))
+            .accessibilityValue(technikAuf ? "ausgeklappt" : "eingeklappt")
+            if technikAuf {
+                AngabenListe(angaben: f.technik, rand: stil.rand, text: stil.text, leise: stil.leise)
+                if f.technikGekuerzt { ganzLesen }
+            }
+        }
+        .padding(.vertical, -6)
+    }
+
+    private var ganzLesen: some View {
+        Button { ganz = true } label: {
+            Label(f.aufgabe == "befehl" ? "Ganzen Befehl lesen" : "Alles lesen", systemImage: "doc.text.magnifyingglass")
+                .font(.subheadline.weight(.medium)).foregroundColor(stil.akzent)
+                .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(DruckStil(ruhig: stil.wenigBewegung))
+        .padding(.vertical, -6)
     }
 
     private var knoepfe: some View {

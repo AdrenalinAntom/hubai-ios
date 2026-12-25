@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const lesen = (name) => readFileSync(new URL('../Hubai/' + name, import.meta.url), 'utf8');
 const karte = lesen('Freigabe.swift'), nativ = lesen('Nativ.swift');
@@ -13,7 +16,7 @@ const teil = (text, von, bis) => {
 test('Die Ja-Karte zeigt Satz, jede Angabe ungekürzt und den Grund, bevor er Ja sagt', () => {
   const body = teil(karte, 'struct FreigabeKarte: View', 'private var knoepfe');
   assert.match(body, /Text\(verbatim: f\.satz\)/);
-  assert.match(body, /if f\.wartet \{\s+if !f\.angaben\.isEmpty \{ AngabenListe\(angaben: f\.angaben,[^]*"Warum ein Ja: " \+ f\.warum[^]*if f\.gekuerzt \{[^]*knoepfe/);
+  assert.match(body, /if f\.wartet \{\s+if !f\.erklaert\.isEmpty \{ saetze \}\s+if !f\.angaben\.isEmpty \{ AngabenListe\(angaben: f\.angaben,[^]*if f\.gekuerzt \{ ganzLesen \}\s+if !f\.technik\.isEmpty \{ technik \}[^]*"Warum ein Ja: " \+ f\.warum[^]*knoepfe/);
   assert.doesNotMatch(karte, /lineLimit\(\d/);
   // Kein Markdown und keine Links aus fremdem Text, jeder Wert mit eigenem Rand
   const liste = teil(karte, 'private struct AngabenListe', 'private struct FreigabeGanz');
@@ -23,7 +26,7 @@ test('Die Ja-Karte zeigt Satz, jede Angabe ungekürzt und den Grund, bevor er Ja
 });
 
 test('Lange Werte sind vor dem Ja ganz zu lesen', () => {
-  assert.match(karte, /gekuerzt = laenge > 0 \|\| zeilen\.contains \{ \$0\.wert\.range\(of: "\(\?m\)\^\\\\\[\\\\d\+ Zeichen\\\\\]\$", options: \.regularExpression\) != nil \}/);
+  assert.match(teil(karte, 'private var technik: some View', 'private var ganzLesen'), /if technikAuf \{\s+AngabenListe\(angaben: f\.technik,[^]*if f\.technikGekuerzt \{ ganzLesen \}/);
   assert.match(teil(karte, 'private struct FreigabeGanz', '\n}\n'), /HubaiAPI\.post\("freigabe-inhalt", \["id": id\]\)/);
 });
 
@@ -53,4 +56,36 @@ test('Ein Schritt, der auf sein Ja wartet, trägt keinen Haken und wird nicht ab
   assert.match(nativ, /wartet: s\["wartet"\] as\? Bool \?\? false/);
   assert.match(nativ, /Image\(systemName: s\.zeichen\)/); assert.match(nativ, /Image\(systemName: f\.offen \? "circle\.fill" : f\.zeichen\)/);
   assert.match(nativ, /\.lineLimit\(f\.wartet \|\| schrift\.isAccessibilitySize \? nil : 1\)/);
+});
+
+const geht = (b, a) => spawnSync(b, a, { stdio: 'ignore' }).status === 0;
+test('Technisches ist zugeklappt, alles andere steht offen da, und ein älterer Stand zeigt alles', { timeout: 300_000 }, (t) => {
+  const selbst = geht('swiftc', ['--version']), docker = !selbst && geht('docker', ['image', 'inspect', 'swift:6.0']);
+  if (!selbst && !docker) return t.skip('Kein Swift-Übersetzer');
+  const quelle = 'import Foundation\n' + teil(karte, '/// Eine Ja-Karte im Chat', 'struct FreigabeKarte: View') + `
+func p(_ b: Bool, _ t: String) { if !b { print("FEHLER", t) } }
+func k(_ json: String) -> ChatFreigabe { ChatFreigabe(try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]) }
+let b = k(#"{"id":"1","aufgabe":"befehl","status":"wartet","wunsch":"Hubai möchte Sprachaufnahmen in Text umwandeln","erklaert":[{"art":"unklar","text":"Ganz sicher ist das nicht."},{"art":"neuartig","text":"Neu"},{"art":"ok","text":""}],"angaben":[["Grund","Zwei Aufnahmen"],["Befehl","[4389 Zeichen]"],["Zeit","60"]],"technik":[1,2,9,-1],"laenge":4389,"kopf":"cd /tmp"}"#)
+p(b.satz == "Hubai möchte Sprachaufnahmen in Text umwandeln" && b.angaben.map(\\.name) == ["Grund"] && !b.gekuerzt, "offen steht nur der Grund")
+p(b.technik.map(\\.name) == ["Befehl mit 4389 Zeichen, er beginnt mit", "Zeit"] && b.technik[0].wert == "cd /tmp" && b.technikGekuerzt, "der Befehl ist zugeklappt und ganz zu lesen")
+p(b.erklaert.map(\\.art) == [.unklar, .unklar] && b.erklaert[0].gesprochen.hasPrefix("Nicht sicher: "), "Unbekanntes gilt als unklar")
+let g = k(#"{"id":"2","aufgabe":"ueberweisen","status":"wartet","erklaert":[{"art":"achtung","text":"Zurückholen geht dann nicht."}],"angaben":[["Empfänger","A"],["IBAN","DE"],["Betrag","5 €"],["Zweck","Miete"]],"technik":[]}"#)
+p(g.angaben.count == 4 && g.technik.isEmpty && !g.gekuerzt && !g.technikGekuerzt && g.erklaert.first?.art == .achtung, "bei Geld bleibt alles offen")
+let a = k(#"{"id":"3","aufgabe":"befehl","status":"wartet","angaben":[["Befehl","[900 Zeichen]"]],"technik":[0],"laenge":900,"kopf":"ls"}"#)
+p(a.angaben.count == 1 && a.technik.isEmpty && a.gekuerzt && a.erklaert.isEmpty, "ohne Sätze steht alles offen da")
+let o = k(#"{"id":"4","aufgabe":"mail-senden","status":"wartet","erklaert":[],"angaben":[["Text","Hallo\\n[5000 Zeichen]"],["Kennung","x"]],"technik":[1]}"#)
+p(o.gekuerzt && !o.technikGekuerzt && o.technik.map(\\.name) == ["Kennung"], "langer offener Wert")
+let r = k(#"{"id":"5","aufgabe":"x","status":"wartet","erklaert":[],"args":{"a":1},"technik":"kaputt"}"#)
+p(r.angaben.map(\\.name) == ["a"] && r.technik.isEmpty, "Rohdaten")
+let q = k(#"{"id":"6","aufgabe":"x","status":"wartet","erklaert":[],"args":{"a":1,"b":2},"technik":[0]}"#)
+p(q.angaben.count == 2 && q.technik.isEmpty, "Stellen gelten nur für die Angaben, zu denen sie gehören")
+print("fertig")
+`;
+  const ordner = mkdtempSync(join(tmpdir(), 'freigabe-'));
+  try {
+    writeFileSync(join(ordner, 'main.swift'), quelle);
+    const bauen = 'swiftc -swift-version 5 -suppress-warnings main.swift -o /tmp/freigabe && /tmp/freigabe';
+    const r = selbst ? spawnSync('sh', ['-c', bauen], { cwd: ordner, encoding: 'utf8' }) : spawnSync('docker', ['run', '--rm', '--network', 'none', '-v', ordner + ':/w:ro', '-w', '/w', 'swift:6.0', 'sh', '-c', bauen], { encoding: 'utf8' });
+    assert.equal(r.stdout + r.stderr, 'fertig\n');
+  } finally { rmSync(ordner, { recursive: true, force: true }); }
 });

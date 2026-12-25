@@ -41,8 +41,9 @@ enum Push {
     static var sprachstart = Sprachstart()
     static var links: [(id: String, ziel: String)] = []
     static var zurueckgestellt: [(id: String, ziel: String)] = []
-    /// Der jüngste Wunsch von ihm selbst. Nur dafür darf sich ein offener Chat schließen, nicht für einen alten, der noch wartet.
+    /// Der jüngste Wunsch von ihm selbst. Nur dafür darf sich ein offener Chat oder Safari schließen, nicht für einen alten, der noch wartet.
     static var angetippt: (id: String, um: Date)?
+    static func frisch(_ id: String) -> Bool { angetippt.map { $0.id == id && abs($0.um.timeIntervalSinceNow) < 120 } ?? false }
     /// Der eine Wunsch, der hinter der Sperre auf Freigabe wartet. Ältere, die nur auf das Schließen eines Chats warten, zählen nicht mit.
     static var hinterSperre: String?
     static func nachholen() {
@@ -493,6 +494,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
             return
         }
         if let blatt = presentedViewController {
+            if link.ziel.hasPrefix("geteilt:"), Push.frisch(link.id), safariSchliessen() { return }
             if let chat = blatt as? ChatController, chatMachtPlatz(chat, link) { return }
             if blattEnde?.superview !== blatt.view {
                 let ende = BlattEnde(frame: .zero)
@@ -519,28 +521,68 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
     }
     private var platzGemeldet: String?
 
+    /// Aus dem Safari in der App geteilt: Es geht zu, sonst käme das Geteilte ungesehen dahinter an. Danach geht es hier weiter.
+    private func safariSchliessen() -> Bool {
+        let traeger: UIViewController = (presentedViewController as? ChatController) ?? self
+        guard let s = traeger.presentedViewController as? SFSafariViewController else { return false }
+        if s.isBeingDismissed { DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.weitergeben() } }
+        else { traeger.dismiss(animated: true) { [weak self] in self?.weitergeben() } }
+        return true
+    }
+
     /// Er hat eine Mitteilung angetippt, während ein Chat offen ist. Ist es derselbe Chat, lädt er nur neu. Sonst geht er
     /// zu und das Ziel auf. Offen bleibt er nur, wenn dabei etwas verloren ginge. true: Der Wunsch ist damit erledigt.
     private func chatMachtPlatz(_ chat: ChatController, _ link: (id: String, ziel: String)) -> Bool {
         let m = chat.modell
-        guard !chat.isBeingDismissed, !chat.isBeingPresented,
-              let t = Push.angetippt, t.id == link.id, abs(t.um.timeIntervalSinceNow) < 120 else { return false }
+        guard !chat.isBeingDismissed, !chat.isBeingPresented, Push.frisch(link.id) else { return false }
         if link.ziel == (m.imProjekt ? m.id : "chat:" + m.id) {
             Push.links.removeAll { $0.id == link.id }
             Task { await m.laden() }
             weitergeben()
             return true
         }
+        let geteilt = link.ziel.hasPrefix("geteilt:")
+        if geteilt {
+            let nr = String(link.ziel.dropFirst(8))
+            let steht = m.geteilt.contains(nr)
+            // Hier ist schon etwas angefangen: Es kommt dazu, statt dass er es erst verwerfen muss.
+            if steht || (m.entwurfOffen && m.neuesAussehen && !m.ungeklaert && !m.sendet && !m.loescht && !chat.mikro.hoert && !chat.mikro.abgegeben) {
+                Push.links.removeAll { $0.id == link.id }
+                if !steht { geteiltDazu(chat, nr) }
+                weitergeben()
+                return true
+            }
+        }
         guard chat.presentedViewController == nil, !m.entwurfOffen, !m.ungeklaert, !m.sendet, !m.loescht,
               !chat.mikro.hoert, !chat.mikro.abgegeben, !chat.isModalInPresentation else {
             if platzGemeldet != link.id {
                 platzGemeldet = link.id
-                m.melden("Schließ diesen Chat, dann öffnet sich die Mitteilung.", 4)
+                m.melden(geteilt ? "Schließ diesen Chat, dann kommt das Geteilte." : "Schließ diesen Chat, dann öffnet sich die Mitteilung.", 4)
             }
             return false
         }
         chat.dismiss(animated: true)   // danach ruft das Ende des Blatts wieder hierher
         return false
+    }
+
+    /// Geteiltes in den offenen Entwurf legen. Geht etwas schief, wartet es weiter auf hubai und kommt beim nächsten Öffnen.
+    private func geteiltDazu(_ chat: ChatController, _ nr: String) {
+        Task { [weak self, weak chat] in
+            let j = try? await HubaiAPI.post("geteilt", ["aktion": "holen", "id": nr])
+            guard let self, let chat, !chat.modell.gesperrt, !chat.isBeingDismissed else { return }
+            let m = chat.modell
+            guard let j else { return m.melden("Keine Verbindung. Das Geteilte wartet bei Hubai.", 4) }
+            let anhaenge = j["anhaenge"] as? [String] ?? [], text = j["text"] as? String ?? ""
+            let g = GeteilterInhalt.aus(ids: j["ids"], links: j["links"], anhaenge: anhaenge, infos: j["infos"], text: text)
+            guard !g.ids.isEmpty else { return m.melden("Das ist schon gesendet oder nicht mehr da.", 4) }
+            m.rueckgabe = SendeRueckgabe(text: text, anhaenge: anhaenge, geteilt: g)
+            m.geteiltesDazu(g)
+            self.geteiltMelden("hubaiGeteiltDazu", g.ids)
+        }
+    }
+    private func geteiltMelden(_ funktion: String, _ ids: [String]) {
+        guard let roh = try? JSONSerialization.data(withJSONObject: ids), let liste = String(data: roh, encoding: .utf8) else { return }
+        js("window.\(funktion) && window.\(funktion)(\(liste))")
     }
 
     // Hülle 6 (Antonius 27.11.: „unten verschoben … oben Hubai hinter der Notch … Gefühl wie ein Browser“)
@@ -1463,10 +1505,13 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         if d["absenden"] as? Bool == true, vc.modell.istNeu, !eingabe.isEmpty {
             vc.modell.auftrag = (text: eingabe, sprache: d["sprache"] as? Bool == true)
         } else if !eingabe.isEmpty || !anhaenge.isEmpty || hinweis != nil {
-            vc.modell.rueckgabe = SendeRueckgabe(text: eingabe, anhaenge: anhaenge, grund: hinweis)
+            let g = GeteilterInhalt.aus(ids: d["geteilt"], links: u.neu ? d["geteiltLinks"] : nil, anhaenge: anhaenge, infos: d["geteiltInfos"], text: eingabe)
+            vc.modell.rueckgabe = SendeRueckgabe(text: g.ohneLinks(eingabe), anhaenge: anhaenge, grund: hinweis, geteilt: g)
+            vc.modell.geteiltesDazu(g)
         }
         vc.modell.kontext = d["kontext"] as? String
-        vc.modell.entwurfWeg = { [weak self] in self?.js("window.hubaiEntwurfWeg && window.hubaiEntwurfWeg()") }
+        vc.modell.entwurfWeg = { [weak self] in self?.js("window.hubaiEntwurfWeg && window.hubaiEntwurfWeg([])") } // Geteiltes meldet sich selbst
+        vc.modell.geteiltWeg = { [weak self] ids in self?.geteiltMelden("hubaiGeteiltWeg", ids) }
         let chatSeite = seite
         vc.zu = { [weak self] gesperrt in
             guard self?.seite == chatSeite else { return }

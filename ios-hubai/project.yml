@@ -103,7 +103,7 @@ targets:
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
-  # „An Hubai“ teilen (Antonius 13.12.: aus Insta & Co. an einen neuen Chat, einen Chat oder ein Projekt), Entwurf T1–T3
+  # „An Hubai“ teilen (Antonius 25.12.): bringt Geteiltes zu hubai und öffnet die App, dort hängt es am Eingabefeld eines neuen Chats
   HubaiTeilen:
     type: app-extension
     platform: iOS
@@ -115,7 +115,7 @@ targets:
         PRODUCT_NAME: HubaiTeilen
         CODE_SIGN_STYLE: Automatic
         SKIP_INSTALL: YES
-        # Pflicht für Erweiterungen; „Öffnen“ springt per Selektor über die Responder-Kette in die App
+        # Pflicht für Erweiterungen. Die App öffnet TeilenController darum per Selektor über die Responder-Kette
         APPLICATION_EXTENSION_API_ONLY: YES
     info:
       path: HubaiTeilen/Info.plist
@@ -127,7 +127,12 @@ targets:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: TeilenController
           NSExtensionAttributes:
+            # Version 2: Hubai steht in der Liste, sobald es mit einem Teil etwas anfangen kann (WhatsApp nennt oft mehrere Arten zugleich)
             NSExtensionActivationRule:
+              NSExtensionActivationDictionaryVersion: 2
               NSExtensionActivationSupportsWebURLWithMaxCount: 1
               NSExtensionActivationSupportsText: true
-              NSExtensionActivationSupportsImageWithMaxCount: 10
+              # Zehn gehen auf einmal. Hier steht mehr, damit das Fenster es sagen kann, statt dass iOS still welche weglässt.
+              NSExtensionActivationSupportsImageWithMaxCount: 20
+              NSExtensionActivationSupportsMovieWithMaxCount: 20
+              NSExtensionActivationSupportsFileWithMaxCount: 20

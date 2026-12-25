@@ -95,11 +95,12 @@ struct SendeAuftrag: Equatable {
     var gesehen: Double? = nil // Antwort aus einer Fragekarte: Zeit der letzten Nachricht, die dabei dastand
     var bezug: String? = nil   // im Projekt: die Nachricht, in der diese Karte steht
     var kontext: String? = nil // erste Nachricht eines neuen Chats: welche Seite dahinter offen ist
+    var geteiltes: [String] = [] // Kennungen von Geteiltem darin. hubai hebt es auf, bis diese Nachricht angenommen ist
     var erstellt = Date()     // Zeitpunkt der ursprünglichen Sendung (für die 7-Tage-Frist des Servers)
 
     /// Nur vor dem ersten Senden: Der Text einer Sprachnachricht steht erst nach dem Mitschreiben fest.
     func mitText(_ neu: String) -> SendeAuftrag {
-        SendeAuftrag(kennung: kennung, ziel: ziel, text: neu, anhaenge: anhaenge, sprache: sprache, gespraech: gespraech, ki: ki, kontext: kontext)
+        SendeAuftrag(kennung: kennung, ziel: ziel, text: neu, anhaenge: anhaenge, sprache: sprache, gespraech: gespraech, ki: ki, kontext: kontext, geteiltes: geteiltes)
     }
 
     func daten() -> [String: Any] {
@@ -110,6 +111,7 @@ struct SendeAuftrag: Equatable {
         if let g = gesehen { d["gesehen"] = g }
         if let b = bezug { d["bezug"] = b }
         if let k = kontext { d["kontext"] = k }
+        if !geteiltes.isEmpty { d["geteiltes"] = geteiltes }
         return d
     }
 }

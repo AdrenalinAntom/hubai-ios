@@ -42,7 +42,11 @@ test('Medienfenster und Teilen: Tasten haben Namen, 44 Punkte und reagieren auf 
   for (const n of ['zu.accessibilityLabel = "Schließen"', 'teilen.accessibilityLabel = "In Safari öffnen"', 'zurueck.accessibilityLabel = "Zurück"', 'vor.accessibilityLabel = "Vorwärts"', 'x.accessibilityLabel = "Schließen"']) assert.ok(m.includes(n), n);
   assert.match(m, /let x = GrosseTaste\(type: \.system\)/);
   const t = lesen('HubaiTeilen/TeilenController.swift');
-  assert.equal(t.match(/\.contentShape\(Rectangle\(\)\)/g).length >= 3, true);
+  assert.match(t, /Text\("Abbrechen"\)[^\n]*\.frame\(minHeight: 44\)\.contentShape\(Rectangle\(\)\)/);
+  assert.match(t, /minHeight: 50\)\s+\.background\([^\n]+\)\.contentShape\(Capsule\(\)\)/);
+  const g = lesen('Hubai/Geteiltes.swift');
+  assert.match(g, /Image\(systemName: "xmark"\)[^\n]*\n\s*\.frame\(width: 48, height: hoehe\)\.contentShape\(Rectangle\(\)\)/, 'das ✕ einer Zeile');
+  assert.match(g, /\.frame\(maxWidth: \.infinity, minHeight: 52, alignment: \.leading\)[\s\S]{0,220}\.contentShape\(Rectangle\(\)\)/);
 });
 
 test('Widgets: Abhaken und Heizung haben Namen, der Kreis lässt sich leichter treffen', () => {
@@ -60,20 +64,15 @@ test('Widgets: Abhaken und Heizung haben Namen, der Kreis lässt sich leichter t
 
 test('Teilen: im Funkloch von selbst weiter, abgemeldet sagt klar, was hilft', () => {
   const t = lesen('HubaiTeilen/TeilenController.swift');
-  assert.match(t, /while !Task\.isCancelled, await modell\?\.zieleLaden\(\) == false \{ try\? await Task\.sleep/);
-  assert.match(t, /viewDidDisappear[\s\S]{0,120}laden\?\.cancel\(\)/, 'nur solange das Fenster offen ist');
+  const hin = t.slice(t.indexOf('private func hinbringen()'), t.indexOf('private func uebergeben()'));
+  assert.match(hin, /while !Task\.isCancelled \{\s+await verbinden\(\)/);
+  assert.match(hin, /guard vonSelbst else \{ return \}\s+try\? await Task\.sleep/);
+  assert.match(t, /viewDidDisappear[\s\S]{0,120}modell\.beenden\(\)/, 'nur solange das Fenster offen ist');
+  assert.match(t, /func beenden\(\) \{\s+lauf\?\.cancel\(\)\s+try\? FileManager\.default\.removeItem\(at: ordner\)/, 'danach liegt nichts mehr auf dem iPhone herum');
   // Der Schlüssel fällt nur, wenn hubai ihn zweimal ausdrücklich nicht mehr kennt
-  assert.match(t, /guard await Verbindung\.abgemeldet\(\) else \{ return \}[^=]*Task\.sleep\(nanoseconds: 2_000_000_000\)\s+if await Verbindung\.abgemeldet\(nachfrage: true\) \{ Verbindung\.schluessel = nil \}/);
-  // Nachladen und Senden teilen sich Koppeln und Nachfrage: keine zwei Geräte, dieselbe klare Meldung
-  assert.match(t, /if let koppeln \{ _ = await koppeln\.value; return \}\s+let lauf = Task \{ await Verbindung\.automatischKoppeln/);
-  assert.match(t, /if let nachfrage \{\s+await nachfrage\.value\s+\} else if Verbindung\.schluessel == schluessel \{/);
-  assert.equal(t.match(/await abgemeldet\(error, mit: schluessel\)/g).length, 2);
-  // Ohne Schlüssel sieht das Senden erst nach, ob hubai da ist. Nur dann heißt ein Netzfehler sicher: nichts gesendet
-  assert.match(t, /var erreicht = schluessel != nil\s+do \{[^{}]*if !erreicht \{ _ = try await anfrage\("einstellungen"\); erreicht = true \}/);
-  assert.match(t, /var ohne = !erreicht && error is URLError\s/);
-  assert.match(t, /!neu\.contains\(where: \{ \$0\.id == ziel \}\) \{ neu\.insert\(g, at: 1\) \}\s+ziele = neu/, 'die Auswahl bleibt');
+  assert.match(t, /await Verbindung\.abgemeldet\(\) \{[^=]*Task\.sleep\(nanoseconds: 2_000_000_000\)\s+if await Verbindung\.abgemeldet\(nachfrage: true\) \{ Verbindung\.schluessel = nil \}/);
   assert.equal(t.match(/Verbindung\.schluessel = /g).length, 1);
-  // Ein Ladehinweis verdeckt nie einen Fehler beim Senden
-  assert.match(t, /if let f = m\.lesefehler \?\? m\.fehler \?\? m\.zielHinweis \{/);
-  assert.match(t, /fehler = abgeschickt \? "Versand nicht bestätigt\. /);
+  assert.match(t, /n\.domain == "Hubai", \[502, 503, 504\]\.contains\(n\.code\) \{ return \([^\n]+, true\) \}/, 'startet hubai gerade neu, geht es von selbst weiter');
+  assert.match(t, /return \(fehler\.localizedDescription, false\)/, 'ein klares Nein von hubai steht da, wie es ist');
+  assert.match(t, /Schalte zum Teilen einmal Tailscale ein/);
 });

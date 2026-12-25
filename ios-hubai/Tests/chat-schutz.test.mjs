@@ -203,11 +203,11 @@ test('Drei Hauptprojekte, fünf Bereiche und ein fehlendes Elternprojekt wie in 
   assert.deepEqual(ziele, ['c','k0','k3','a','k1','k2','b','k4']);
   assert.ok(gruppen([...kinder, eltern[0], eltern[2]]).some(p => p.id === 'k4'));
   const chat = lesen('../Hubai/ChatExtras.swift');
-  const teilen = lesen('../HubaiTeilen/TeilenController.swift');
+  const schicken = lesen('../Hubai/Geteiltes.swift');
   assert.match(chat, /ProjektGruppe\.aus\(projekte\)/);
   assert.match(chat, /liste\.hauptprojekte\.enumerated\(\)/);
   assert.match(chat, /projekte\.first \{ \$0.id == id \}/);
-  assert.match(teilen, /ProjektGruppe\.aus\(l\.compactMap[\s\S]*for bereich in gruppe\.bereiche[\s\S]*projekt:\\\(bereich\.id\)/);
+  assert.match(schicken, /sucht \? liste\.passendeProjekte : liste\.projektListe/, '„Schicken an“ nimmt dieselbe Liste');
 });
 
 test('Widget übernimmt fertige Summen einmal und behält das genaue Frageziel', async () => {
@@ -243,14 +243,16 @@ test('Tonwache erneuert den Timer und ignoriert alte Abschnitte und Termine', ()
   assert.match(live, /tonFrist\.ablaufen\(frist\) else \{ return \}\s+self\.aufgeben/);
 });
 
-test('Beim Teilen blockieren fehlende Inhalte den gesamten Versand', () => {
-  const teilen = lesen('../HubaiTeilen/TeilenController.swift');
-  assert.match(teilen, /nurMetadaten\(p.registeredTypeIdentifiers, name: p.suggestedName\) \{ continue \}/);
-  assert.equal(teilen.match(/defer \{ (self\.)?offen -= 1; (self\.)?inhaltPruefen\(\) \}/g)?.length, 3);
-  assert.match(teilen, /UTType.pdf.identifier[\s\S]*UTType.fileURL.identifier[\s\S]*lesefehler = "Diese Datei/);
-  assert.match(teilen, /guard let foto else \{\s+lesefehler = "Ein Bild fehlt\./);
-  assert.match(teilen, /guard fehler == nil, !t.trimmingCharacters/);
-  assert.match(teilen, /offen == 0, lesefehler == nil else \{ return \}\s+guard TeilenPruefung.hatInhalt/);
+test('Beim Teilen blockieren fehlende Inhalte die ganze Übergabe', () => {
+  const leser = lesen('../HubaiTeilen/TeilenLeser.swift');
+  assert.match(lesen('../HubaiTeilen/TeilenInhalt.swift'), /if TeilenPruefung\.nurMetadaten\(typen, name: name\) \{ return \.uebergehen \}/);
+  assert.match(leser, /case \.unbekannt: throw TeilenFehler\.nichts/);
+  assert.match(leser, /guard await bildSchreiben\(p, typ, ort\) else \{ throw TeilenFehler\.unlesbar \}/);
+  assert.match(leser, /guard let name else \{ throw TeilenFehler\.unlesbar \}/);
+  assert.match(leser, /guard bytes > 0 else \{ throw TeilenFehler\.unlesbar \}/);
+  assert.match(leser, /guard !paket\.leer else \{ throw TeilenFehler\.nichts \}/);
+  const modell = lesen('../HubaiTeilen/TeilenController.swift');
+  assert.match(modell, /catch \{\s+if !Task\.isCancelled \{ self\.stand = \.fehler\([^\n]+nochmal: false\) \}\s+return\s+\}\s+await self\.hinbringen\(\)/);
 });
 
 test('Die Wiederholung nach zwei Sekunden gilt nur für die laufende Prüfung', () => {

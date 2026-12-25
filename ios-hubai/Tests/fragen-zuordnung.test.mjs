@@ -97,7 +97,7 @@ test('Geht eine Antwort nicht hinaus, bleibt ihre Karte offen, auch die Zahlung'
   assert.match(antworten,/let gesehen = vorgaenge\.contains \{ sichtbar\(\$0\) \} \? nil : nachrichten\.compactMap\(\\\.zeit\)\.max\(\)\s+guard let k = beginnen\(text, gesehen: gesehen, bezug: imProjekt \? frage : nil\) else \{\s+if sendet && !schreibtMit \{ melden\([^\n]*\) \}\s+return false\s+\}\s+if let i = index\(k\) \{ vorgaenge\[i\]\.karteOeffnen = abgelehnt \}\s+Task \{ _ = await ausfuehren\(k\) \}\s+return true/);
   // Lehnt hubai ausdrücklich ab, geht die Karte wieder auf. Der Text kommt dann nicht zusätzlich ins Feld.
   assert.equal(app.match(/karteOeffnen/g).length,3);
-  assert.match(app,/let insFeld = e\.zurueck && \(hier \|\| e\.ueberholt\) \? vorgaenge\[i\]\.karteOeffnen\?\(e\.ueberholt\) \?\? true : true\s+if e\.zurueck && \(hier \|\| \(e\.ueberholt && !insFeld\)\) \{[^]*?if hier && !insFeld \{ melden\([^\n]*\) \}\s+if hier && e\.ueberholt \{ Task \{ await laden\(\) \} \}[^\n]*\s+if hier && insFeld \{\s+rueckgabe = /);
+  assert.match(app,/let insFeld = e\.zurueck && \(hier \|\| e\.ueberholt\) \? vorgaenge\[i\]\.karteOeffnen\?\(e\.ueberholt\) \?\? true : true\s+if e\.zurueck && \(hier \|\| \(e\.ueberholt && !insFeld\)\) \{[^]*?if hier && !insFeld \{ melden\([^\n]*\) \}\s+if hier && e\.ueberholt \{ Task \{ await laden\(\) \} \}[^\n]*\s+if hier && insFeld \{ zurueckInsFeld\(v, grund: e\.meldung\) \}/);
   // „Schon geantwortet“ klärt auch einen wiederholten Versuch, alles andere bleibt dann unklar
   assert.match(app,/if e\.zurueck && !e\.ueberholt && \(erneut \|\| alt != \.sendet\) \{ e = SendeErgebnis\(zustand: \.unklar/);
   // Steht im Verlauf eine andere Antwort, geht sie vor. Die eigene, gerade verschickte zeigt jede Karte wie angetippt.

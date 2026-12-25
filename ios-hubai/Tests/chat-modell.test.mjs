@@ -7,7 +7,7 @@ import { join } from 'node:path';
 
 // Führt das echte ChatModell aus, ohne iPhone und ohne Netz. Braucht swiftc oder das schon geladene Docker-Bild swift:6.0.
 const lies = (p) => readFileSync(new URL(p, import.meta.url), 'utf8');
-const ansage = lies('../Gemeinsam/Ansage.swift'), apps = lies('../Hubai/AppKarte.swift'), inhalt = lies('../Hubai/ChatInhalt.swift'), bausteine = lies('../Hubai/Bausteine.swift');
+const ansage = lies('../Gemeinsam/Ansage.swift'), apps = lies('../Hubai/AppKarte.swift'), inhalt = lies('../Hubai/ChatInhalt.swift'), bausteine = lies('../Hubai/Bausteine.swift'), geteiltes = lies('../Hubai/Geteiltes.swift');
 const nativ = lies('../Hubai/Nativ.swift'), extras = lies('../Hubai/ChatExtras.swift') + nativ;
 const teil = (s, kopf) => { const a = s.indexOf('\n' + kopf) + 1, b = s.indexOf('\n}\n', a) + 3; assert.ok(a > 0 && b > a, kopf); return s.slice(a, b); };
 const modell = () => {
@@ -15,7 +15,7 @@ const modell = () => {
   return ['import Foundation', ...['enum FrischeAntworten', 'enum ChatZeit', 'struct ChatNachricht:', 'struct Reaktion:', 'struct ThreadZeile', 'struct ProjektStand', 'struct SendeRueckgabe', 'struct SendeVorgang', 'struct HubaiTransport', 'struct ChatAbo', 'struct ChatSchritt',
     'extension Array where Element == ChatSchritt', 'struct ChatStand', 'enum ChatAktion', 'final class ChatModell'].map((k) => (/ChatModell/.test(k) ? '@MainActor\n' : '') + teil(nativ, k)),
   'extension HubaiAPI {\n' + nativ.slice(von, bis) + '}\n', '@MainActor extension Ansage {\n' + ansage.slice(ansage.indexOf('    static func neues('), ansage.lastIndexOf('}')) + '}\n',
-  teil(bausteine, 'struct Marken:'), teil(apps, 'struct EigeneApp:'), '@MainActor\n' + teil(apps, 'final class EigeneApps:'), 'enum BildLader {\n' + inhalt.match(/ {4}static func endgueltig[^\n]+\n/)[0] + '}\n'].join('\n');
+  teil(geteiltes, 'struct AnhangInfo'), teil(geteiltes, 'struct GeteilterInhalt'), teil(bausteine, 'struct Marken:'), teil(apps, 'struct EigeneApp:'), '@MainActor\n' + teil(apps, 'final class EigeneApps:'), 'enum BildLader {\n' + inhalt.match(/ {4}static func endgueltig[^\n]+\n/)[0] + '}\n'].join('\n');
 };
 const geht = (b, a) => spawnSync(b, a, { stdio: 'ignore' }).status === 0;
 

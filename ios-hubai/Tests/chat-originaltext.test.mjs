@@ -10,9 +10,10 @@ test('Einzelchat sendet den Originaltext und behandelt nur reine Leerraum-Eingab
   assert.match(senden, /let t = text\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\.isEmpty \? "" : text\s+guard !gesperrt, !t\.isEmpty \|\| !anhaenge\.isEmpty, !sendet/);
   assert.match(senden, /SendeAuftrag\(kennung: SendeKennung\.neu\(\), ziel: id, text: t, anhaenge: anhaenge,/);
   assert.match(swift, /ChatNachricht\(id: "lokal-" \+ \$0\.auftrag\.kennung, wer: "du", text: \$0\.auftrag\.text,/);
+  assert.match(swift, /links\.isEmpty \? text : \(links \+ \[text\]\)\.filter \{ !\$0\.isEmpty \}\.joined\(separator: "\\n"\)/, 'geteilte Links stehen davor, sein Text bleibt');
   assert.match(auftrag, /"text": text, "anhaenge": anhaenge/);
   assert.match(auftrag, /api\.post\("chat-senden", a\.daten\(\)\)/);
-  assert.match(swift,/let t = eingabe\s+let mit = anhaenge[\s\S]*?guard let kennung = m\.beginnen\(t, anhaenge: mit, sprache: sprache\) else \{ return \}/);
+  assert.match(swift,/let t = mitLinks\(eingabe\)\s+let mit = anhaenge[\s\S]*?guard let kennung = m\.beginnen\(t, anhaenge: mit, sprache: sprache, entwurf: GeteilterInhalt\(links: links, infos: anhangInfos\)\) else \{ return \}/);
 });
 
 const mikro = swift.slice(swift.indexOf('private var micKnopf:'),swift.indexOf('private func abschicken(sprache:'));

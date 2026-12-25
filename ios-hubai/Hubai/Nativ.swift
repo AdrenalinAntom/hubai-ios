@@ -725,6 +725,7 @@ struct ChatNachricht: Identifiable, Equatable {
     var weiter: Double? = nil           // im Projekt: Hubai schlägt vor, das hier an ein anderes Projekt zu geben
     var reaktionen: [Reaktion] = []
     var mitKennung = false              // hubai hat ihr eine feste Kennung gegeben: Darauf kann er reagieren
+    var faden: String? = nil            // beim Koordinator: Frage eines Threads, „offen“ bis zur Antwort, dann „zu“. Steht auch an der Antwort selbst
 
     var spracheTitel: String {
         guard let s = laenge else { return "Sprachnachricht" }
@@ -1259,7 +1260,7 @@ final class ChatModell: ObservableObject {
                     teil: (n["teil"] as? String).flatMap { $0.isEmpty ? nil : $0 }, startFehler: n["startFehler"] as? Bool ?? false,
                     imGespraech: n["live"] as? Bool ?? false, liveAuftrag: n["liveAuftrag"] as? Bool ?? false,
                     geteilt: n["geteilt"] as? Bool ?? false, von: n["von"] as? String,
-                    threads: (n["threads"] as? [Any] ?? []).compactMap(ThreadZeile.init), weiter: n["weiter"] as? Double, reaktionen: Reaktion.liste(n["reaktionen"]), mitKennung: n["id"] is String)
+                    threads: (n["threads"] as? [Any] ?? []).compactMap(ThreadZeile.init), weiter: n["weiter"] as? Double, reaktionen: Reaktion.liste(n["reaktionen"]), mitKennung: n["id"] is String, faden: n["faden"] as? String)
             }
             angekommenErkennen(in: neu)
             kannReagieren = j["reagieren"] as? Bool == true
@@ -1408,8 +1409,9 @@ final class ChatModell: ObservableObject {
     var offeneSendung: Bool { vorgaenge.contains { sichtbar($0) && $0.zustand != .gesendet } }
 
     private func offeneBlasen() -> [ChatNachricht] {
-        vorgaenge.filter { sichtbar($0) }.map {
-            ChatNachricht(id: "lokal-" + $0.auftrag.kennung, wer: "du", text: $0.auftrag.text, ki: nil, anhaenge: $0.auftrag.anhaenge, sprache: $0.sprache, kennung: $0.auftrag.kennung, laenge: $0.sekunden, sende: $0.zustand)
+        func faden(_ frage: String?) -> String? { nachrichten.first { $0.id == frage }?.faden }
+        return vorgaenge.filter { sichtbar($0) }.map {
+            ChatNachricht(id: "lokal-" + $0.auftrag.kennung, wer: "du", text: $0.auftrag.text, ki: nil, anhaenge: $0.auftrag.anhaenge, sprache: $0.sprache, kennung: $0.auftrag.kennung, laenge: $0.sekunden, sende: $0.zustand, faden: faden($0.auftrag.bezug))
         }
     }
     private func blasenMischen() {
@@ -3292,9 +3294,11 @@ struct ChatAnsicht: View {
                    neueHoehe: { if amEnde { leser.scrollTo("ende", anchor: .bottom) } })
     }
 
+    /// Womit er eine Frage beantwortet hat. Fragen der Threads beim Koordinator bleiben offen, bis hubai sie schließt,
+    /// auch wenn er dazwischen anderes schreibt. Seine Antwort darauf beantwortet umgekehrt keine Frage des Koordinators.
     private func naechsteDu(_ i: Int) -> String? {
-        guard i + 1 < m.nachrichten.count else { return nil }
-        return m.nachrichten[(i + 1)...].first { $0.wer == "du" }?.text
+        guard i + 1 < m.nachrichten.count, m.nachrichten[i].faden != "offen" else { return nil }
+        return m.nachrichten[(i + 1)...].first { $0.wer == "du" && $0.faden == nil }?.text
     }
 
     @ViewBuilder private func nachricht(_ n: ChatNachricht, _ i: Int) -> some View {
@@ -5118,6 +5122,11 @@ struct LiveSchritte: View {
         return max(0, Int(s < 0 || s > 3600 ? jetzt.timeIntervalSince(lokalStart) : s))
     }
     private func dauer(_ n: Int) -> String { n < 60 ? "\(n) s" : "\(n / 60):\(String(format: "%02d", n % 60)) Min" }
+    private var pfeil: some View {
+        Image(systemName: offen ? "chevron.up" : "chevron.down")
+            .font(.system(size: 10, weight: .semibold)).foregroundColor(.secondary)
+            .opacity(schritte.count > 1 ? 1 : 0)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -5153,17 +5162,14 @@ struct LiveSchritte: View {
                         .clipped()
                     }
                     if !ruhig { Spacer(minLength: 4) }
+                    if ruhig { pfeil }   // die Zeit steht ganz rechts am Rand
                     TimelineView(.periodic(from: .now, by: 1)) { k in
                         Text(dauer(sekunden(k.date))).font(.footnote.monospacedDigit()).foregroundColor(.secondary)
                     }
-                    .frame(minWidth: ruhig ? 65 : nil, alignment: .trailing)
-                    if ruhig || schritte.count > 1 {
-                        Image(systemName: offen ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 10, weight: .semibold)).foregroundColor(.secondary)
-                            .opacity(schritte.count > 1 ? 1 : 0)
-                    }
+                    .frame(minWidth: ruhig ? 40 : nil, alignment: .trailing)
+                    if !ruhig && schritte.count > 1 { pfeil }
                 }
-                .padding(.vertical, 6).padding(.horizontal, 4)
+                .padding(.vertical, 6).padding(.leading, 4).padding(.trailing, ruhig ? 0 : 4)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

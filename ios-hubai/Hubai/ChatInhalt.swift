@@ -236,15 +236,27 @@ enum ChatParser {
 
     static func bloecke(_ roh: String, live: Bool = false) -> [ChatBlock] {
         var aus: [ChatBlock] = []
+        var gezeigt = Set<String>()
         var frageNr = 0
         for teil in codeTeile(roh) {
             if teil.code {
                 aus.append(beispiel(teil.text))
             } else {
-                aus += kartenBloecke(teil.text, live: live, frageNr: &frageNr)
+                aus += kartenBloecke(einmal(teil.text, &gezeigt), live: live, frageNr: &frageNr)
             }
         }
         return aus
+    }
+
+    /// Dieselbe Datei steht nur einmal als Karte da. Nennt Hubai sie im Satz noch einmal, reicht der Name.
+    private static func einmal(_ t: String, _ gezeigt: inout Set<String>) -> String {
+        let ns = t as NSString
+        var doppelt: [(NSRange, String)] = []
+        for m in karten.matches(in: t, range: NSRange(location: 0, length: ns.length)) where ["datei", "bild"].contains(ns.substring(with: m.range(at: 1))) {
+            let p = ns.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespaces)
+            if !istBild(p), !gezeigt.insert(p).inserted { doppelt.append((m.range, "**" + DateiHelfer.name(p) + "**")) }
+        }
+        return doppelt.reversed().reduce(ns) { $0.replacingCharacters(in: $1.0, with: $1.1) as NSString } as String
     }
 
     private static func kartenBloecke(_ roh: String, live: Bool, frageNr: inout Int) -> [ChatBlock] {
@@ -1204,6 +1216,12 @@ enum DateiHelfer {
         }
     }
 
+    /// Name ohne Endung. Kennungen davor fallen weg („c01a27e84 1ce4094bd Druckplatte“ heißt „Druckplatte“), ein Datum bleibt.
+    static func name(_ p: String) -> String {
+        ((p as NSString).lastPathComponent as NSString).deletingPathExtension
+            .replacingOccurrences(of: #"^(?:(?=[0-9]*[a-f])(?=[a-f]*[0-9])[0-9a-f]{8,12}[ _-]+)+(?=\S)(?![0-9a-f]{4}-)"#, with: "", options: .regularExpression)
+    }
+
     static func symbol(_ p: String) -> (String, Color) {
         switch (p as NSString).pathExtension.lowercased() {
         case "pdf": return ("doc.richtext.fill", Color(red: 1, green: 0.42, blue: 0.42))
@@ -1213,6 +1231,7 @@ enum DateiHelfer {
         case "zip", "rar", "7z": return ("doc.zipper", Color.gray)
         case "mp3", "m4a", "wav", "aac": return ("waveform", Color(red: 0.96, green: 0.65, blue: 0.14))
         case "mp4", "mov", "m4v": return ("film.fill", Color(red: 0.72, green: 0.58, blue: 1))
+        case "3mf", "stl", "obj", "step", "stp": return ("cube.fill", Color(red: 0.36, green: 0.56, blue: 0.82))
         default: return ("doc.fill", Color(red: 0.6, green: 0.64, blue: 0.7))
         }
     }
@@ -1293,7 +1312,7 @@ struct DateiKarte: View {
         let u = HubaiAPI.dateiURL(pfad)
         let sf = DateiHelfer.symbol(pfad)
         let ordner = (pfad as NSString).deletingLastPathComponent
-        let name = ((pfad as NSString).lastPathComponent as NSString).deletingPathExtension
+        let name = DateiHelfer.name(pfad)
         let art = (pfad as NSString).pathExtension.uppercased()
         let groesse = info?.url == u ? info?.groesse : nil
         let zeile = [art, groesse ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -1303,11 +1322,15 @@ struct DateiKarte: View {
             } else {
                 Button { aktionen.oeffnen(u) } label: {
                     HStack(spacing: 12) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 9, style: .continuous).fill(sf.1.opacity(0.16))
-                            Image(systemName: sf.0).font(.system(size: 20, weight: .semibold)).foregroundColor(sf.1)
+                        if stil.neu, DateiArt.von(pfad) == .modell {
+                            ModellVorschau(url: u, symbol: sf).id(u)
+                        } else {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous).fill(sf.1.opacity(0.16))
+                                Image(systemName: sf.0).font(.system(size: 20, weight: .semibold)).foregroundColor(sf.1)
+                            }
+                            .frame(width: 42, height: 48)
                         }
-                        .frame(width: 42, height: 48)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(name).font(.subheadline.weight(.semibold)).foregroundColor(stil.text).lineLimit(2).multilineTextAlignment(.leading)
                                 .truncationMode(stil.neu ? .middle : .tail)
@@ -2240,7 +2263,7 @@ struct BildVollbild: View {
             .padding(.horizontal, 16)
             Spacer()
             VStack(spacing: 8) {
-                Text(((p as NSString).lastPathComponent as NSString).deletingPathExtension)
+                Text(DateiHelfer.name(p))
                     .font(.caption).foregroundColor(.white).lineLimit(1).truncationMode(.middle).padding(.horizontal, 12)
                 if (2...10).contains(auswahl.pfade.count) {
                     HStack(spacing: 6) {

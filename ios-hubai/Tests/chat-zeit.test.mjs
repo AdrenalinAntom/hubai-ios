@@ -21,7 +21,7 @@ test('Swift-Vertrag: Zeit nur aus dem Server-Feld, ID/Reihenfolge unverändert',
   assert.match(zeitEnum, /private static let tagFormat: DateFormatter/);
   assert.match(zeitEnum, /autoupdatingCurrent/);
   // lokal gesendete (unbestätigte) Nachricht bekommt keine Zeit
-  assert.match(swift, /ChatNachricht\(id: "lokal-" \+ (?:(?!zeit:)[^\n])*sende: \$0\.zustand\)/);
+  assert.match(swift, /ChatNachricht\(id: "lokal-" \+ (?:(?!zeit:)[^\n])*sende: \$0\.zustand[,)]/);
 });
 
 test('Swift-Vertrag: Die Zeit steht nur in den Menüs und in der Zeile unter der angetippten Antwort, nie zwischen den Blasen', () => {

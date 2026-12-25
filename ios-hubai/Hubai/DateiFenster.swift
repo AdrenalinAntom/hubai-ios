@@ -25,6 +25,12 @@ final class DateiFenster: UIHostingController<DateiAnsicht> {
         overrideUserInterfaceStyle = hell ? .light : .dark
         rootView.schliessen = { [weak self] in self?.dismiss(animated: true) }
         rootView.teilen = { [weak self] datei in self?.teilen(datei) }
+        if m.art == .modell {
+            // Ein Blatt ginge zu, sobald er das Modell nach unten dreht.
+            modalPresentationStyle = .overFullScreen
+            modalPresentationCapturesStatusBarAppearance = true
+            return
+        }
         modalPresentationStyle = .pageSheet
         if let s = sheetPresentationController {
             s.detents = [.large()]
@@ -73,7 +79,7 @@ final class DateiFenster: UIHostingController<DateiAnsicht> {
 }
 
 enum DateiArt: Equatable {
-    case video, ton, text, andere
+    case video, ton, text, modell, andere
 
     static func von(_ name: String) -> DateiArt {
         let e = (name as NSString).pathExtension.lowercased()
@@ -81,6 +87,7 @@ enum DateiArt: Equatable {
         if ["mp3", "m4a", "wav", "aac", "flac", "caf", "aif", "aiff"].contains(e) { return .ton }
         // QuickLook rät bei reinem Text die Schrift und zeigt Umlaute dann manchmal falsch.
         if ["txt", "md", "log", "json", "srt", "vtt", "yml", "yaml", "xml", "ini", "js", "mjs", "py", "sh", "sql", "swift"].contains(e) { return .text }
+        if Modell3D.endungen.contains(e) { return .modell }
         return .andere
     }
     var spielt: Bool { self == .video || self == .ton }
@@ -505,7 +512,7 @@ struct DateiAnsicht: View {
                 grund.ignoresSafeArea()
                 inhalt
             }
-            .navigationTitle((m.name as NSString).deletingPathExtension)
+            .navigationTitle(DateiHelfer.name(m.name))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Schließen", action: schliessen) }
@@ -536,6 +543,8 @@ struct DateiAnsicht: View {
         switch m.zustand {
         case .ruht, .laedt: laden
         case .spielt: if let s = m.spieler { medium(s) }
+        case .da(let datei) where m.art == .modell:
+            ModellAnsicht(datei: datei) { DateiBild(datei: datei) }.ignoresSafeArea(edges: .bottom)
         case .da(let datei): DateiBild(datei: datei).ignoresSafeArea(edges: .bottom)
         case .text(let t): TextBild(text: t).ignoresSafeArea(edges: .bottom)
         case .fehler(let t):

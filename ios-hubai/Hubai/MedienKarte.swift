@@ -314,7 +314,7 @@ private struct KleinerPlayer: View {
             HStack(spacing: 4) {
                 pause(stil.text)
                 Button(action: zurueck) {
-                    Text(verbatim: (m.name as NSString).deletingPathExtension).font(.subheadline.weight(.medium)).foregroundColor(stil.text)
+                    Text(verbatim: DateiHelfer.name(m.name)).font(.subheadline.weight(.medium)).foregroundColor(stil.text)
                         .lineLimit(1).truncationMode(.middle)
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
                 }

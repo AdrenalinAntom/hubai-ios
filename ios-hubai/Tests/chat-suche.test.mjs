@@ -13,7 +13,7 @@ const zeile=bausteine.slice(bausteine.indexOf('struct ListenZeile:'),bausteine.i
 
 test('Bei Chats nur Chats, bei Projekten nur Projekte, Threads sehen genauso aus',()=>{
   assert.match(neueListe,/if let threads \{ threadZeilen\(threads\) \}\s+else if zeigtProjekte \{ projektZeilen \}\s+else \{ chatZeilen \}/);
-  assert.equal(neueListe.match(/ListenZeile\(/g).length,4,'Koordinator, Thread, Projekt, Chat');
+  assert.equal(neueListe.match(/ListenZeile\(/g).length,5,'Bereichskoordinator, bisheriger Koordinator, Thread, Projekt, Chat');
   assert.match(neueListe,/waehlen\("projekt:" \+ pid \+ "\/" \+ t\.id, t\.titel\)/);
   assert.match(neueListe,/waehlen\("projekt:" \+ p\.id, p\.name\)/);
   assert.match(neueListe,/waehlen\(c\.id, c\.titel\)/);

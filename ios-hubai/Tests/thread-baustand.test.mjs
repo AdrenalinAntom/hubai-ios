@@ -5,6 +5,9 @@ import { spawnSync } from 'node:child_process';
 import { swiftLauf } from './uebersetzen.mjs';
 
 const ui = readFileSync(new URL('../Hubai/ChatExtras.swift',import.meta.url),'utf8');
+const bereiche = readFileSync(new URL('../Hubai/BereichsListe.swift',import.meta.url),'utf8');
+const orte = readFileSync(new URL('../Gemeinsam/Sendestatus.swift',import.meta.url),'utf8');
+const zielTyp = orte.slice(orte.indexOf('struct ChatOrt:'),orte.indexOf('\n}',orte.indexOf('struct ChatOrt:'))+2);
 
 test('Threadliste zeigt auch Meldungen ohne zugeordneten Thread. Kein zweiter Abruf und kein Start.', () => {
   const modell = ui.slice(ui.indexOf('func threadStandLeeren'),ui.indexOf('func threadsGesehen'));
@@ -35,7 +38,8 @@ test('111 Threads beim Öffnen, Unterbrechung, Fehlermeldung und erneuter Abruf'
   const ziel = ui.slice(ui.indexOf('struct ThreadLadeziel:'),ui.indexOf('struct ChatSeitenleiste:'));
   const abruf = ui.slice(ui.indexOf('    func threadStandLeeren()'),ui.indexOf('    /// Beim Schließen der Threadliste'));
   const aktualisieren = ui.slice(ui.indexOf('    func auffrischen(_ pid:'),ui.indexOf('    // Nur solange die Seitenleiste sichtbar'));
-  const r = swiftLauf({'Liste.swift': `import Foundation
+  const r = swiftLauf({'Bereiche.swift':bereiche.split('#if canImport')[0], 'Liste.swift': `import Foundation
+${zielTyp}
 struct Marken: Equatable {
   var laeuft = false, frage = 0, fehler = 0
   init(_ d: Any? = nil) { laeuft = (d as? [String:Any])?["laeuft"] as? Bool ?? false }
@@ -57,14 +61,16 @@ ${ziel}
   static func post(_ teil: String, _ daten: [String:Any], frist: TimeInterval) async throws -> [String:Any] {
     precondition(teil == "projekt" && daten["pid"] as? String == "p")
     precondition(daten["nurAufgaben"] as? Bool == true && daten["mitBaustand"] as? Bool == true)
+    precondition(daten["mitBereichen"] as? Bool == true)
     aufrufe += 1
     if aufrufe == 1 { await withCheckedContinuation { pause = $0 } }
     let zeilen: [[String:Any]] = (0..<111).map { ["id":String($0),"titel":"Thread "+String($0),"marken":["laeuft":true]] }
-    return ["id":fremd ? "q" : "p","threads":zeilen,"name":"Probe"]
+    return ["id":fremd ? "q" : "p","threads":zeilen,"name":"Probe","bereiche":[]]
   }
 }
 @MainActor final class Liste {
   var threads: [ThreadEintrag]?, threadAbruf = 0, threadsStand = 0.0, geladen = false, ladeFehler = false
+  var bereichsListe: BereichsListe?
   var projekteFehler = false, projektName = "", koordinator = Marken(), chatsMarken = Marken(), projekteMarken = Marken()
   var bauMeldungen: [ProjektStand.Meldung] = []
   func zeichenStand(_ j: [String:Any]) {}
@@ -89,9 +95,11 @@ ${ziel}
     offen.cancel()
     await offen.value
     precondition(HubaiAPI.aufrufe == 2 && l.threads?.count == 111 && l.threads?.last?.titel == "Thread 110")
+    precondition(l.bereichsListe?.aktiv.count == 111)
     HubaiAPI.fremd = true
     await l.threadsLaden(a.ziel!)
     precondition(l.ladeFehler && l.threads?.count == 111 && l.threads?.first?.marken.laeuft == false)
+    precondition(l.bereichsListe == nil)
     precondition(l.threadWiederholungAnfordern())
     precondition(!l.threadWiederholungAnfordern())
     HubaiAPI.fremd = false
@@ -102,6 +110,44 @@ ${ziel}
 }`});
   if (!r) return t.skip('Kein Swift-Übersetzer');
   assert.equal(r.code,0,r.aus.slice(-1400));
+});
+
+test('Bereiche und direkte Threads bleiben getrennt. Aktivität und Zeit gelten über alle Bereiche.', t => {
+  const r = swiftLauf({'Bereiche.swift':bereiche.split('#if canImport')[0], 'Probe.swift': `import Foundation
+${zielTyp}
+struct Marken {
+  var laeuft: Bool
+  init(_ d: Any?) { laeuft = (d as? [String:Any])?["laeuft"] as? Bool ?? false }
+}
+@main struct Probe {
+  static func main() {
+    func thread(_ id: String, _ ms: Double, _ aktiv: Bool = false) -> [String:Any] {
+      ["id":id,"titel":id,"zeit":ms,"marken":["laeuft":aktiv]]
+    }
+    let b: [String:Any] = ["id":"b","name":"Beta","zeit":12.0,"marken":["laeuft":true],
+      "koord":thread("k",7,true), "threads":[thread("x",2,true),thread("y",12),thread("y",9),thread("neu",11),thread("x/y",13)]]
+    let c: [String:Any] = ["id":"c","name":"C","zeit":21.0,"threads":[thread("z",21)]]
+    var j: [String:Any] = ["id":"p","name":"Projekt","threads":[thread("x",5,true),thread("u",18),thread("o",4),thread("v",0)]]
+    precondition(BereichsListe(j,pid:"p") == nil)
+    j["bereiche"] = [c,b,b,["id":"p","name":"Selbst"],["id":"z/z","name":"Falsch"]]
+    precondition(BereichsListe(j,pid:"q") == nil)
+    let l = BereichsListe(j,pid:"p")!
+    precondition(l.haupt == nil && l.bereiche.map{$0.id} == ["b","c"] && l.bereiche[0].threads.count == 2)
+    precondition(l.aktiv.map{$0.id} == ["projekt:b","projekt:p/x","projekt:b/x"])
+    precondition(l.zuletzt.map{$0.id} == ["projekt:c/z","projekt:p/u","projekt:b/y","projekt:p/o"])
+    precondition(l.zuletzt.first?.ort == "C" && l.aktiv.first?.istKoordinator == true)
+    j["hauptprojekt"] = ["id":"oben","name":"Oben"]
+    let teil = BereichsListe(j,pid:"p")!
+    precondition(teil.haupt?.id == "oben" && teil.bereiche.isEmpty && teil.aktiv.count == 1)
+  }
+}`});
+  if (!r) return t.skip('Kein Swift-Übersetzer');
+  assert.equal(r.code,0,r.aus.slice(-1400));
+  assert.doesNotMatch(bereiche,/HubaiAPI|senden\(|threadsGesehen/);
+  assert.match(bereiche,/if auf \{ offen\.remove\(b.id\) \} else \{ offen\.insert\(b.id\) \}/);
+  assert.match(bereiche,/if aktuell == id \{ schliessen\(\) \} else \{ waehlen\(id,/);
+  const parse = spawnSync('swiftc',['-frontend','-parse','-swift-version','5','-target','arm64-apple-ios16.0','-'],{input:bereiche,encoding:'utf8'});
+  if (parse.error?.code !== 'ENOENT') assert.equal(parse.status,0,parse.stderr);
 });
 
 test('Nur echte Threadarbeit überlagert den gemeldeten Stand', t => {

@@ -29,7 +29,7 @@ test('Im Projekt schreibt und spricht er weiter, während Hubai arbeitet: übera
 });
 
 test('Der Pfeil führt auch aus einem neuen Thread zurück, und zwar an die Stelle, von der er kam', () => {
-  assert.match(nativ, /let hinein = threadsAuf && !ChatOrt\(id\)\.koordinator\s+leisteSchliessen\(\)\s+if hinein \{ chatHier\(id, titel: titel\) \} else \{ m\.wechseln\(id, titel: titel\) \}/);
+  assert.match(nativ, /let hinein = threadsAuf && \(!ziel\.koordinator \|\| ziel\.pid != m\.ort\.pid\)\s+leisteSchliessen\(\)\s+if threadsAuf && id == m\.id \{ return \}\s+if hinein \{ chatHier\(id, titel: titel\) \} else \{ m\.wechseln\(id, titel: titel\) \}/);
   assert.match(nativ, /ThreadBogen\(threads: n\.threads, stil: stil\) \{ threadsOeffnen\(n\.threads, in: n\.id\) \}/);
   const auf = teil(nativ, 'private func threadsOeffnen(', '\n    }\n');
   assert.match(auf, /if l\.count == 1, let t = l\.first \{ chatHier\("projekt:" \+ pid \+ "\/" \+ t\.id, titel: t\.titel, stelle: karte\) \}/, 'ein Thread öffnet sich gleich, mehrere als Liste');

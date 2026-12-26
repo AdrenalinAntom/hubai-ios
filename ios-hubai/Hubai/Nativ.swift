@@ -2425,8 +2425,12 @@ struct ChatAnsicht: View {
             await chatAktion(aktion, chat: chat, von: stand, liste: true)
         }, waehlen: { id, titel in
             guard seitenleiste else { return }   // ein neues Projekt war erst fertig, als er schon woanders war
-            let hinein = threadsAuf && !ChatOrt(id).koordinator
+            let ziel = ChatOrt(id)
+            // Nur ein Thread oder der Sprung in ein anderes Projekt hat einen Rückweg.
+            // Der eigene Koordinator bleibt wie bisher die oberste Ebene.
+            let hinein = threadsAuf && (!ziel.koordinator || ziel.pid != m.ort.pid)
             leisteSchliessen()
+            if threadsAuf && id == m.id { return }
             if hinein { chatHier(id, titel: titel) } else { m.wechseln(id, titel: titel) }
         }, sprachmodus: {
             leisteSchliessen()

@@ -139,6 +139,7 @@ final class ChatListe: ObservableObject {
     }
     /// Threads des Projekts, dessen Liste offen ist. nil, solange noch nichts da ist.
     @Published private(set) var threads: [ThreadEintrag]?
+    @Published private(set) var bereichsListe: BereichsListe?
     @Published private(set) var bauMeldungen: [ProjektStand.Meldung] = []
     private var threadAbruf = 0
     private var threadsStand = 0.0   // von wann dieser Stand ist, nach hubais Uhr
@@ -230,6 +231,7 @@ final class ChatListe: ObservableObject {
 
     func threadStandLeeren() {
         threadAbruf &+= 1
+        bereichsListe = nil
         bauMeldungen = []
         koordinator.laeuft = false
         threads = threads?.map { t in
@@ -252,7 +254,7 @@ final class ChatListe: ObservableObject {
         if ladeFehler { ladeFehler = false }
         threadAbruf &+= 1
         let nr = threadAbruf
-        let j = try? await HubaiAPI.post("projekt", ["pid": pid, "nurAufgaben": true, "mitBaustand": true], frist: 8)
+        let j = try? await HubaiAPI.post("projekt", ["pid": pid, "nurAufgaben": true, "mitBaustand": true, "mitBereichen": true], frist: 8)
         guard nr == threadAbruf, !Task.isCancelled else { return }
         if !geladen { geladen = true }
         guard let j, j["id"] as? String == pid, let zeilen = j["threads"] as? [[String: Any]] else {
@@ -262,6 +264,7 @@ final class ChatListe: ObservableObject {
         }
         projektName = j["name"] as? String ?? projektName
         koordinator = Marken((j["koord"] as? [String: Any])?["marken"])
+        bereichsListe = BereichsListe(j, pid: pid)
         let wege = Zeichen.wege(j["zeichen_pfade"])
         zeichenStand(j)
         threadsStand = j["standZeit"] as? Double ?? 0
@@ -287,7 +290,8 @@ final class ChatListe: ObservableObject {
         // Unterbrechung vor der ersten Antwort sofort wieder laden.
         var gewartet: UInt64 = pid != nil || geladen ? 20 : 0
         while !Task.isCancelled {
-            let laeuft = pid == nil ? chatsMarken.laeuft || projekteMarken.laeuft : threads?.contains { $0.marken.laeuft } == true
+            let laeuft = pid == nil ? chatsMarken.laeuft || projekteMarken.laeuft
+                : koordinator.laeuft || bereichsListe?.aktiv.isEmpty == false || threads?.contains { $0.marken.laeuft } == true
             if gewartet >= (ladeFehler || projekteFehler ? 6 : laeuft ? 8 : 20) {
                 gewartet = 0
                 if let pid { await threadsLaden(pid) } else { await laden() }
@@ -436,6 +440,12 @@ struct ChatSeitenleiste: View {
         let laufSichtbar = phase == .active && liste.treffer == nil
         VStack(alignment: .leading, spacing: 0) {
             if neu { kopf }
+            if neu, let threads, let blick = liste.bereichsListe {
+                Hauptziel(liste: blick, pid: threads, name: liste.projektName, marken: liste.koordinator,
+                          aktuell: aktuell, stil: stil, waehlen: waehlen, schliessen: schliessen) {
+                    sprung = Sprung(nr: sprung.nr + 1, ziel: nil)
+                }
+            }
             if !neu || (threads == nil && (!zeigtProjekte || liste.hauptprojekte.count >= 8)) { suchfeld }
             zeilen(laufSichtbar)
             if !neu { fusszeile }
@@ -690,7 +700,17 @@ extension ChatSeitenleiste {
             .background(stil.fl2, in: RoundedRectangle(cornerRadius: stil.eckig ? 8 : 16))
             .foregroundColor(stil.text).tint(stil.akzent)
         }
-        if hier.tid != nil {
+        if let blick = liste.bereichsListe {
+            BereichsZeilen(liste: blick, aktuell: aktuell, stil: stil, waehlen: waehlen)
+            if blick.haupt != nil {
+                ListenZeile(titel: "Bereichskoordinator", marken: liste.koordinator, stil: stil, hier: hier.koordinator) {
+                    if hier.koordinator { schliessen() } else { waehlen("projekt:" + pid, liste.projektName) }
+                }
+            }
+            Text(verbatim: "Threads · " + liste.projektName).font(.subheadline.weight(.semibold))
+                .foregroundColor(stil.leise).padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 3)
+                .accessibilityAddTraits(.isHeader)
+        } else if hier.tid != nil {
             ListenZeile(titel: "Koordinator", marken: liste.koordinator, stil: stil, mitZeichen: symbole) { waehlen("projekt:" + pid, liste.projektName) }
             if !alle.isEmpty { gruppenLinie }
         }

@@ -18,8 +18,10 @@ test('Manuelles Diktat behält Text bei leerem Ende und trennt Zeitfenster je Er
 
 test('Nur vollständige Nachbesserung, auch bei neuer iPhone-Fassung nach Stopp',()=>{
   assert.ok(kern.includes('guard fund') && kern.includes('while let wort'));
-  assert.match(antwort,/pauseBeendet \?[\s\S]+DiktatAbschnitt\.vollstaendig\(t, fuer: roh\[nr\]\)/);
-  assert.match(aufgabe,/self\.roh\[nr\] = self\.teilText[\s\S]+!self\.pauseBeendet[\s\S]+!DiktatAbschnitt\.vollstaendig[\s\S]+self\.genau\[nr\] = nil/);
+  const abgleich=swift.slice(swift.indexOf('private func abgleichen(_ nr:'),swift.indexOf('private var nachSchnitt'));
+  assert.match(antwort,/vorschlaege\[nr\] = t\s+abgleichen\(nr\)/);
+  assert.match(abgleich,/pauseBeendet \?[\s\S]+DiktatAbschnitt\.vollstaendig\(t, fuer: roh\[nr\]\)[\s\S]+genau\[nr\] = !echoVerdacht && passt \? t : nil/);
+  assert.match(aufgabe,/self\.roh\[nr\] = self\.teilText[\s\S]+!self\.pauseBeendet[\s\S]+self\.abgleichen\(nr\)/);
   assert.ok(swift.includes('for i in 0..<roh.count { teile.append(genau[i] ?? roh[i]) }'));
 });
 

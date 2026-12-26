@@ -46,7 +46,7 @@ test('Bedienungshilfen starten dasselbe Diktat und stoppen nur zum Bearbeiten',(
   const aktion = mikro.split('.accessibilityAction {')[1]?.split('private func diktatStarten')[0];
   assert.ok(aktion);
   assert.match(aktion,/!druck\.aktiv, !mikroBeruehrt, !mic\.prueft/);
-  assert.match(aktion,/if mic\.hoert \{ mic\.stop\(\) \}[\s\S]*diktatStarten\(\)[\s\S]*mic\.halten = false/);
+  assert.match(aktion,/if mic\.hoert \{ mic\.stop\(pruefen: true\) \}[\s\S]*diktatStarten\(\)[\s\S]*mic\.halten = false/);
   assert.doesNotMatch(aktion,/abschicken|sendenNachStopp\s*=\s*true/);
   assert.match(mikro,/druckStartetMic = true\s+diktatStarten\(\)/);
   assert.match(swift,/if mic\.prueft \{ return "Diktat wird geprüft" \}\s*if !mic\.bereit \{ return "Mikrofon startet …" \}/);

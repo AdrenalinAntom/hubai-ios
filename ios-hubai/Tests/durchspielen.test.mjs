@@ -45,7 +45,7 @@ test('Diktat: Anruf, Hintergrund und andere Kopfhörer beenden es, der Text blei
   assert.match(s, /laeuftNoch: Bool \{ anfrage != nil && !mithoeren && !nutzerStop && !schliesst && !fertigGemeldet \}/);
   assert.match(s, /guard laeuftNoch else \{ return \}[\s\S]*unterbrochen = true\s+stop\(\)/);
   // Noch kein Wort da: neu beginnen, höchstens zweimal je Start
-  assert.match(s, /if self\.neustarts < 2, self\.gesamt\(\)\.isEmpty \{\s+self\.neustarts \+= 1\s+self\.los\(id: nil\)/);
+  assert.match(s, /if self\.neustarts < 2, self\.gesamt\(\)\.isEmpty, self\.auslaeufe\.isEmpty, self\.wartenderTon\.isEmpty, self\.offen == 0, !self\.unterbrochen \{\s+self\.neustarts \+= 1\s+self\.los\(id: nil\)/);
   assert.equal(app.match(/neustarts = 0/g).length, 2, 'Anfangswert und jeder neue Start');
   // Der Sprachmodus schickt keinen halben Satz ab und zeigt, dass niemand mehr zuhört
   const modus = s.split('if pauseBeendet {')[1].split('return')[0];

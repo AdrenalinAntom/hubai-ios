@@ -47,7 +47,9 @@ test('Ohne vollständigen Text geht nichts raus, alles kommt zurück', () => {
   assert.doesNotMatch(zurueck, /ausfuehren|HubaiAPI/);
   // „Zurück ins Feld“ bricht das Mitschreiben nicht ab, sonst fehlten die letzten Worte. Der fertige Text geht nur woandershin.
   const knoepfe = block(nativ, 'private func sendeKnoepfe(');
-  assert.match(knoepfe, /if z == \.mitschrift \{\s+\/\/[^\n]+\s+Button \{ holtZurueck = k \} label: [^\n]+\s+\.disabled\(holtZurueck == k\)\s+\}/);
+  assert.doesNotMatch(knoepfe, /holtZurueck|\.mitschrift/);
+  assert.match(nativ, /if n\.sende == \.mitschrift, let k = n\.kennung \{\s+Button \{ holtZurueck = k \} label: \{\s+SprachWelle\(/);
+  assert.match(nativ, /if z == \.mitschrift \{[^}]*holtZurueck == k[^}]*\}\s+\} else \{ sendeLeiste\(z, k\) \}/);
   assert.doesNotMatch(knoepfe, /abbrechen/);
   assert.match(fertig, /if let grund \{[^\n]+\}\s+\/\/[^\n]+\s+Task \{ @MainActor in\s+if holtZurueck == kennung \{ return m\.diktatZurueck\(kennung, text: text\) \}\s+await m\.diktatSenden\(kennung, text\)\s+\}/);
 });

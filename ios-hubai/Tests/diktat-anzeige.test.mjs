@@ -329,8 +329,8 @@ function folgen() {
 test('R138 – Vorschau ersetzt die Vergleichsbasis nicht, auch bei erneutem Stopp', () => {
   const beginn = block(anzeige,'mutating func pruefungBeginnen(');
   assert.match(beginn,/if pruefBasis == nil \{ pruefBasis = original \}/);
-  for (const f of ['func stop()', 'func abgeben(']) {
-    assert.match(block(mikro,f),/anzeige\?\.pruefungBeginnen\(\)[\s\S]*Sprache\.shared\.stop\(\)/);
+  for (const f of ['func stop(pruefen:', 'func abgeben(']) {
+    assert.match(block(mikro,f),/anzeige\?\.pruefungBeginnen\(\)[\s\S]*Sprache\.shared\.zumPruefenStoppen\(\)/);
   }
   const empfangen = block(anzeige,'mutating func empfangen(');
   assert.match(empfangen,/if wartet \{ pruefungBeginnen\(\) \}/);
@@ -558,6 +558,7 @@ struct UIImpactFeedbackGenerator {
     var startNr = 0
     func start(melden: ([String:Any]) -> Void, bereit: () -> Void, mitVergleich: Bool, startErsetzt: () -> Void) { startNr += 1 }
     func stop() {}
+    func zumPruefenStoppen() {}
     func abbrechen() {}
 }
 ${anzeige}

@@ -1638,7 +1638,13 @@ final class SprachAufnahme {
     private var zahl: Float = 0
     private var phase = 0.0
     private var letzter: Int16 = 0
-    private static let hoechstens = 32000 * 600   // 10 Minuten je Abschnitt
+    // Erkennung und WAV wechseln zusammen. Kein Puffer gehört zu zwei Abschnitten.
+    private var ziel: SFSpeechAudioBufferRecognitionRequest?
+    func verbinden(_ neu: SFSpeechAudioBufferRecognitionRequest?) {
+        schloss.lock()
+        ziel = neu
+        schloss.unlock()
+    }
 
     /// Vom Mikrofon (Audio-Thread): auf 16 kHz bringen (Mittelwert je Schritt) und anhängen
     func anhaengen(_ p: AVAudioPCMBuffer) {
@@ -1649,7 +1655,9 @@ final class SprachAufnahme {
         neu.reserveCapacity(Int(Double(n) * schritt) + 4)
         schloss.lock()
         defer { schloss.unlock() }
-        guard toene.count < Self.hoechstens else { return }
+        ziel?.append(p)
+        // Auch bei blockierter Oberfläche bleibt der Speicher begrenzt.
+        guard toene.count < 32000 * 600 else { return }
         for i in 0..<n {
             summe += d[i]
             zahl += 1
@@ -1665,12 +1673,30 @@ final class SprachAufnahme {
         neu.withUnsafeBufferPointer { toene.append($0) }
     }
 
-    /// Alles seit dem letzten Schnitt als WAV herausnehmen (nil, wenn kürzer als 0,3 s)
-    func schneiden() -> Data? {
+    // Nur der Aufrufer von schneiden liest diese Länge, unmittelbar
+    // nach dem Schnitt. Der Mikrofon-Thread schreibt ausschließlich toene.
+    private(set) var nutzlaenge = 0
+    /// Nach einem laufenden Diktat auch kurze Schlusswörter zur Prüfung retten.
+    func schneiden(weiter: SFSpeechAudioBufferRecognitionRequest? = nil, kurzBehalten: Bool = false) -> Data? {
         schloss.lock()
-        let t = toene
+        ziel = weiter
+        // Bei 44,1 und 48 kHz kann ein Teil eines Ausgabesamples fehlen.
+        // Der bisherige Mittelwert gehört vollständig zum alten Abschnitt.
+        if zahl > 0 {
+            let w = summe / zahl
+            var ende: Int16 = w.isFinite ? Int16(max(-1, min(1, w)) * 32767) : 0
+            withUnsafeBytes(of: &ende) { toene.append(contentsOf: $0) }
+        }
+        summe = 0; zahl = 0; phase = 0
+        var t = toene
         toene = Data()
         schloss.unlock()
+        nutzlaenge = t.count
+        // Der Erkenner benötigt mindestens 300 ms. Das Ende mit Stille
+        // auffüllen, keine Sprache aus dem vorherigen Abschnitt wiederholen.
+        if kurzBehalten && !t.isEmpty && t.count < 9600 {
+            t.append(Data(count: 9600 - t.count))
+        }
         guard t.count >= 9600 else { return nil }
         return Self.wav(t)
     }
@@ -1802,7 +1828,7 @@ final class Sprache {
         z.addObserver(forName: .AVAudioEngineConfigurationChange, object: motor, queue: nil) { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                 guard let self, self.laeuftNoch, !self.motor.isRunning else { return }
-                if self.neustarts < 2, self.gesamt().isEmpty {
+                if self.neustarts < 2, self.gesamt().isEmpty, self.auslaeufe.isEmpty, self.wartenderTon.isEmpty, self.offen == 0, !self.unterbrochen {
                     self.neustarts += 1
                     self.los(id: nil)
                 } else {
@@ -1931,7 +1957,8 @@ final class Sprache {
         if verwerfen && aufnahme != nil {
             abbrechen()
         } else if !nutzerStop {
-            stop()
+            if !verwerfen && !pauseBeendet { zumPruefenStoppen() }
+            else { stop() }
         }
     }
     /// Für den nativen Chat: melden bekommt ["art": "mic"|"pegel", …] wie die Seite
@@ -1972,7 +1999,7 @@ final class Sprache {
         stopIntern()
         if !weckPausiert { weckPausiert = true; Weckwort.shared.pause() }
         lauf += 1
-        text = ""; teilText = ""; roh = []; genau = [:]; offen = 0; stoppNr = nil; schliesst = false; warten = 6
+        text = ""; teilText = ""; roh = []; genau = [:]; offen = 0; nachlaeufeVerwerfen(); lokaleFristVorbei = false; stoppNr = nil; schliesst = false; warten = 6
         nutzerStop = false; fertigGemeldet = false; unterbrochen = false
         gesprochen = false; letzteSprache = Date(); rauschen = -60; wortStand = ""; vorabWeg()
         fremdZuvor = 0; vorlauf = 0; unterbrochenNr = []
@@ -1997,16 +2024,20 @@ final class Sprache {
             }
             eingang.removeTap(onBus: 0)
             eingang.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] puffer, _ in
-                self?.anfrage?.append(puffer)
                 self?.aufnahme.anhaengen(puffer)
                 self?.pegel(puffer)
             }
+            // Bereits der erste Puffer nach dem Motorstart gehört zum ersten Auftrag.
+            naechsteAnfrage = anfrageErstellen(erkenner)
+            aufnahme.verbinden(naechsteAnfrage)
             motor.prepare()
             try motor.start()
             wach(true)
             neueAufgabe()
             bereit()
         } catch {
+            aufnahme.verbinden(nil)
+            naechsteAnfrage = nil
             // Mit Echo-Unterdrückung ging das Mikrofon nicht an: einmal ohne versuchen (dann wird nur per Tippen unterbrochen)
             if echoGewuenscht {
                 echoGewuenscht = false
@@ -2024,26 +2055,419 @@ final class Sprache {
         if stoppNr == nil && !schliesst { teile.append(teilText) }
         return teile.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: " ")
     }
-    /// Ein Erkennungs-Abschnitt. Endet er von selbst (Pause, Zeitlimit), läuft das Mikrofon weiter und ein neuer beginnt.
-    private func neueAufgabe() {
-        guard let erkenner = erkenner else { return }
+    // Vorläufige Apple-Texte können sich noch verändern. Die Serverfassung
+    // deshalb erst bei jedem Abgleich bewerten, nie wegen einer Vorschau löschen.
+    private var vorschlaege: [Int: String] = [:]
+    private func abgleichen(_ nr: Int) {
+        guard let t = vorschlaege[nr], roh.indices.contains(nr) else { return }
+        let woerterHubai = t.split(separator: " ").count
+        let woerterIphone = roh[nr].split(separator: " ").count
+        let echoVerdacht = unterbrochenNr.contains(nr) && woerterHubai > woerterIphone * 2 + 3
+        let passt = pauseBeendet ? (woerterIphone < 8 || woerterHubai * 5 >= woerterIphone * 2)
+            : DiktatAbschnitt.vollstaendig(t, fuer: roh[nr])
+        genau[nr] = !echoVerdacht && passt ? t : nil
+    }
+    // Bis zur ersten iPhone-Mitschrift bleibt der Abschnitt auf dem Gerät.
+    // Verwerfen löscht ihn, beim Abschließen zählt auch verspäteter Ton.
+    // Fehlende iPhone-Ergebnisse dürfen nicht stundenlang WAV im RAM
+    // halten. Der Dateiname verschwindet vor dem ersten Schreibzugriff.
+    // Mit dem letzten Handle (auch bei Prozessende) verschwindet der Inhalt.
+    private final class TonAblage {
+        private var datei: FileHandle?
+        // Feste Blöcke werden wiederverwendet, auch wenn ein sehr alter
+        // Abschnitt während des gesamten Gesprächs auf Antwort wartet.
+        private let block = 32768
+        private var frei = Set<Int>()
+        private(set) var ende = 0
+        private var stellen: [Int: ([Int], Int)] = [:]
+        // Obergrenze nur für *ungeklärten* Ton bei anhaltendem Ausfall.
+        // Bei Platzmangel den betroffenen Abschnitt im RAM retten und den
+        // Entwurf abschließen, bevor weitere ungesicherte Daten entstehen.
+        private let maxBloecke: Int
+        init(maxBloecke: Int = 2048) { self.maxBloecke = maxBloecke }
+        private var reserve: (nr: Int, ton: Data)?
+        var notstopp: Bool { reserve != nil }
+        var isEmpty: Bool { stellen.isEmpty && reserve == nil }
+        var nummern: [Int] { (Array(stellen.keys) + (reserve.map { [$0.nr] } ?? [])).sorted(by: >) }
+        func entfernen(_ nr: Int) {
+            if reserve?.nr == nr { reserve = nil; return }
+            guard let (seiten, _) = stellen.removeValue(forKey: nr) else { return }
+            platzFreigeben(seiten)
+            if stellen.isEmpty { datei = nil }
+        }
+        private func platzFreigeben(_ seiten: [Int]) {
+            frei.formUnion(seiten)
+            let vorher = ende
+            while ende > 0 && frei.remove(ende - 1) != nil { ende -= 1 }
+            if ende < vorher { try? datei?.truncate(atOffset: UInt64(ende * block)) }
+        }
+        func enthaelt(_ nr: Int) -> Bool { stellen[nr] != nil || reserve?.nr == nr }
+        func laenge(_ nr: Int) -> Int { reserve?.nr == nr ? (reserve?.ton.count ?? 0) : (stellen[nr]?.1 ?? 0) }
+        func ablegen(_ nr: Int, _ wav: Data) throws {
+            guard reserve == nil else { throw CocoaError(.fileWriteOutOfSpace) }
+            do { try schreiben(nr,wav) }
+            catch { reserve = (nr,wav) }
+        }
+        private func schreiben(_ nr: Int, _ wav: Data) throws {
+            guard wav.count <= (maxBloecke - ende + frei.count) * block else { throw CocoaError(.fileWriteOutOfSpace) }
+            if datei == nil {
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                #if os(iOS)
+                // Auch beim Sperren muss dieser bereits offene Deskriptor
+                // für das Abschließen noch lesbar sein. Kein Wiederöffnen.
+                try Data().write(to: url, options: [.withoutOverwriting, .completeFileProtectionUnlessOpen])
+                #else
+                try Data().write(to: url, options: .withoutOverwriting)
+                #endif
+                let h = try FileHandle(forUpdating: url)
+                try FileManager.default.removeItem(at: url)
+                datei = h
+            }
+            guard let h = datei else { throw CocoaError(.fileWriteUnknown) }
+            var seiten = [Int]()
+            do {
+                for ab in stride(from: 0, to: wav.count, by: block) {
+                    let platz = frei.popFirst() ?? ende
+                    if platz == ende { ende += 1 }
+                    seiten.append(platz)
+                    try h.seek(toOffset: UInt64(platz * block))
+                    try h.write(contentsOf: wav[ab..<min(ab + block, wav.count)])
+                }
+                stellen[nr] = (seiten, wav.count)
+            } catch {
+                platzFreigeben(seiten)
+                throw error
+            }
+        }
+        func holen(_ nr: Int) throws -> Data {
+            if let r = reserve, r.nr == nr { reserve = nil; return r.ton }
+            guard let (seiten, laenge) = stellen[nr], let h = datei else { throw CocoaError(.fileReadUnknown) }
+            var ton = Data()
+            ton.reserveCapacity(laenge)
+            for platz in seiten {
+                let n = min(block, laenge - ton.count)
+                try h.seek(toOffset: UInt64(platz * block))
+                guard let d = try h.read(upToCount: n), d.count == n else { throw CocoaError(.fileReadUnknown) }
+                ton.append(d)
+            }
+            entfernen(nr)
+            return ton
+        }
+    }
+    private var wartenderTon = TonAblage()
+    private var zurPruefung: [Int] = []
+    private var netzAbbruch = [Int: () -> Void]()
+    private var nachpruefung: Int?
+    private var fristNr = 0
+    private var fristAbgelaufen = false
+    private func tonPruefen(_ nr: Int) {
+        do { hubaiFragen(nr, try wartenderTon.holen(nr)) }
+        catch {
+            // Der Inhalt ist beim ersten Lesefehler noch verfügbar.
+            do { hubaiFragen(nr, try wartenderTon.holen(nr)) }
+            catch { unterbrochen = true }
+        }
+    }
+    private func naechstenTonPruefen() {
+        guard nachpruefung == nil, !fertigGemeldet else { return }
+        while let nr = zurPruefung.popLast() {
+            let vorher = offen
+            // Nur unmittelbar benachbarte, bereits lokal abgeschlossene
+            // Stücke ohne Worte zusammen prüfen. Keine alte Mitschrift ersetzen.
+            var bis = nr
+            var groesse = wartenderTon.laenge(nr)
+            while let folgt = zurPruefung.last, folgt == bis + 1,
+                  !auslaeufe.contains(nr), !auslaeufe.contains(folgt),
+                  roh[nr].isEmpty, roh[folgt].isEmpty,
+                  groesse + wartenderTon.laenge(folgt) <= 45 * 32000 {
+                groesse += wartenderTon.laenge(folgt)
+                bis = folgt
+                zurPruefung.removeLast()
+            }
+            if bis == nr { tonPruefen(nr) }
+            else {
+                var pcm = Data()
+                for index in nr...bis {
+                    do { pcm.append(try wartenderTon.holen(index).dropFirst(44)) }
+                    catch { unterbrochen = true }
+                }
+                if !pcm.isEmpty { hubaiFragen(nr, SprachAufnahme.wav(pcm)) }
+            }
+            if offen > vorher {
+                nachpruefung = nr
+                // Zeitgrenze für einen einzelnen hängenden Netzaufruf.
+                // Ein langer Rückstand laufender Prüfungen läuft nicht ab.
+                let l = lauf
+                DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in
+                    guard let s = self, s.lauf == l, !s.fertigGemeldet, s.nachpruefung == nr else { return }
+                    s.unterbrochen = true
+                    // URLSession abbrechen. Erst der reguläre Abschluss
+                    // dieses Task gibt den nächsten Netzauftrag frei.
+                    s.netzAbbruch[nr]?()
+                }
+                if schliesst { serverFristStarten() }
+                return
+            }
+        }
+    }
+    // Nur zusammen mit einem erfolgreichen, leeren Apple-Finale.
+    // Eine einzelne Spitze oder ein Gleichanteil reichen nicht aus.
+    // Auch ein sehr leises Wort erzeugt einen Wechsel der Lautstärke
+    // oder eine zusammenhängende Schwingung. Beides zur Prüfung behalten.
+    private func nurGrundrauschen(_ wav: Data) -> Bool {
+        guard wav.count > 44 else { return false }
+        return wav.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> Bool in
+            let grenze = min(bytes.count, 44 + aufnahme.nutzlaenge)
+            var i = 44, minimum = Double.infinity, maximum = 0.0, fenster = 0
+            // Ein Ausreißer kann auch genau am Anfang oder Ende liegen.
+            // Bei einem Knackser ist der Median der ersten drei Samples
+            // unabhängig von dessen Position der unveränderte Grundwert.
+            func sample(_ i: Int) -> Int {
+                Int(Int16(bitPattern: UInt16(bytes[i]) | (UInt16(bytes[i + 1]) << 8)))
+            }
+            guard grenze >= 50 else { return true }
+            // Nur reines Netzbrummen: in jedem 100-ms-Block müssen mehr
+            // als 99,9 % der Energie auf dieselbe Netzfrequenz entfallen.
+            // Bei Sprachanteilen, Pausen oder kurzen Resten nachprüfen.
+            func netzbrummen(_ hz: Double) -> Bool {
+                let anzahl = (grenze - 44) / 2
+                guard anzahl >= 1600 else { return false }
+                let faktor = 2 * cos(2 * Double.pi * hz / 16000)
+                var start = 0
+                while start < anzahl {
+                    let ab = min(start, anzahl - 1600)
+                    var a = 0.0, b = 0.0, energie = 0.0
+                    for nr in ab..<(ab + 1600) {
+                        let x = Double(sample(44 + 2 * nr))
+                        energie += x * x
+                        let v = x + faktor * a - b
+                        b = a
+                        a = v
+                    }
+                    guard energie > 0, (a*a + b*b - faktor*a*b) > 0.999 * 800 * energie else { return false }
+                    start += 1600
+                }
+                return true
+            }
+            if netzbrummen(50) || netzbrummen(60) { return true }
+            let basis = [sample(44), sample(46), sample(48)].sorted()[1]
+            var abweichungen = 0, strukturiert = false
+            while i + 1 < grenze {
+                // Sehr kurze Reste mit dem letzten vollständigen Fenster
+                // auswerten. Kein Nutzsample am Ende überspringen.
+                let bis = grenze - i < 480 ? grenze : i + 320
+                let anfang = i
+                var n = 0, summe = 0.0, quadrate = 0.0, differenzen = 0.0
+                var vorher = 0.0
+                while i + 1 < bis {
+                    let wert = sample(i)
+                    if wert != basis { abweichungen += 1 }
+                    let v = Double(wert)
+                    summe += v
+                    quadrate += v * v
+                    if n > 0 { differenzen += (v - vorher) * (v - vorher) }
+                    vorher = v
+                    n += 1
+                    i += 2
+                }
+                if n >= 80 {
+                    // Wechselanteil ohne Gleichspannung. Sprachähnliche
+                    // Schwingungen sind selbst bei gleichbleibendem Pegel
+                    // über benachbarte Samples korreliert. Weißes Rauschen
+                    // hat dagegen eine hohe Differenzenergie.
+                    let energie = max(0, quadrate - summe * summe / Double(n))
+                    // Bei weißem Rauschen ist die Differenzenergie etwa
+                    // doppelt so groß wie die Wechselenergie. Bei gemischten
+                    // Tönen reicht schon eine Korrelation in einer der beiden
+                    // Richtungen. Keine Suche nach einer bestimmten Tonperiode.
+                    if energie > Double(n) {
+                        if abs(differenzen - 2*energie) > 0.8*energie { strukturiert = true }
+                        let mittel = summe / Double(n)
+                        for versatz in 2...8 where !strukturiert {
+                            var produkt = 0.0
+                            for k in versatz..<n {
+                                let x = Double(sample(anfang + 2*k)) - mittel
+                                let y = Double(sample(anfang + 2*(k-versatz))) - mittel
+                                produkt += x*y
+                            }
+                            if abs(produkt) > 0.42*energie { strukturiert = true }
+                        }
+                    }
+                    if strukturiert && abweichungen > 1 { return false }
+                    if energie > 0 && differenzen < 0.30 * energie { return false }
+                    let pegel = (energie / Double(n)).squareRoot()
+                    maximum = max(maximum, pegel)
+                    minimum = min(minimum, pegel)
+                    fenster += 1
+                }
+            }
+            if abweichungen <= 1 { return true }
+            guard !strukturiert, fenster > 1, maximum <= minimum * 1.6 + 0.25 else { return false }
+            // Flattern um höchstens ein Quantisierungsbit, ohne hörbare Nutzdaten.
+            if maximum <= 1 && (0..<((grenze - 44) / 2)).allSatisfy({ abs(sample(44 + 2*$0)) <= 1 }) { return true }
+            // Normierte Korrelation erkennt auch wiederkehrende Wellenformen
+            // bei wechselnder Amplitude. Den Aufwand pro Aufnahme begrenzen.
+            let n = (grenze - 44) / 2
+            let breite = min(n / 2, 160)
+            let werte = (0..<min(n, breite + 1600)).map { Double(sample(44 + 2*$0)) }
+            let mittel = werte.prefix(breite).reduce(0,+) / Double(breite)
+            let x = werte.prefix(breite).map { $0 - mittel }
+            let energie = x.reduce(0) { $0 + $1*$1 }
+            if energie > 0 {
+                for versatz in 2...(werte.count - breite) {
+                    var summe = 0.0, quadrate = 0.0, produkt = 0.0
+                    for k in 0..<breite {
+                        let y = werte[k+versatz]
+                        summe += y
+                        quadrate += y*y
+                        produkt += x[k]*y
+                    }
+                    let e = quadrate - summe*summe/Double(breite)
+                    if e > 0 && produkt*produkt > 0.49*energie*e { return false }
+                }
+            }
+            return true
+        }
+    }
+    private var stillerRest: Data?
+    private var grundrauschen = Set<Int>()
+    // Nur ausdrückliches Abschließen per Mikrofontaste oder Pfeil darf Tonreste nachreichen.
+    // Fokuswechsel, Sperren, ein Anruf und automatischer Stopp tun das nie.
+    private var pruefungAngefordert = false
+    func zumPruefenStoppen() {
+        guard laeuftNoch else { return }
+        pruefungAngefordert = true
+        stop()
+    }
+    private var nachSchnitt = false
+    private var leeresFinale = false
+    private var abschlussUnklar = false
+    private var nachlaeufe: [Int: SFSpeechRecognitionTask] = [:]
+    private func nachlaeufeVerwerfen() {
+        nachSchnitt = false
+        pruefungAngefordert = false
+        stillerRest = nil
+        grundrauschen.removeAll()
+        for stopp in netzAbbruch.values { stopp() }
+        netzAbbruch.removeAll()
+        wartenderTon = TonAblage()
+        zurPruefung.removeAll()
+        nachpruefung = nil
+        abschlussUnklar = false
+        vorschlaege.removeAll()
+        for auftrag in nachlaeufe.values { auftrag.cancel() }
+        nachlaeufe.removeAll()
+        auslaeufe.removeAll()
+    }
+    private var lokaleFristVorbei = false
+    private var geplanterWechsel = false
+    private var auslaeufe = Set<Int>()
+    private var naechsteAnfrage: SFSpeechAudioBufferRecognitionRequest?
+    private func anfrageErstellen(_ erkenner: SFSpeechRecognizer) -> SFSpeechAudioBufferRecognitionRequest {
         let a = SFSpeechAudioBufferRecognitionRequest()
         a.shouldReportPartialResults = true
         if erkenner.supportsOnDeviceRecognition { a.requiresOnDeviceRecognition = true }
         a.addsPunctuation = true
         a.taskHint = .dictation
         if mitVergleich { a.contextualStrings = ["Hubai", "Codex", "TestFlight"] }
+        return a
+    }
+
+    private func abschnittWechseln() {
+        guard let erkenner, !nutzerStop, !schliesst else { return }
+        if !pauseBeendet && !mithoeren { nachSchnitt = true }
+        naechsteAnfrage = anfrageErstellen(erkenner)
+        abschnittAbgeben()
+        anfrage?.endAudio()
+        neueAufgabe()
+        if wartenderTon.notstopp {
+            unterbrochen = true
+            let l = lauf
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.lauf == l, self.laeuftNoch else { return }
+                self.stop()
+            }
+        }
+    }
+
+    /// Ein Erkennungs-Abschnitt. Endet er von selbst (Pause, Zeitlimit), läuft das Mikrofon weiter und ein neuer beginnt.
+    private func neueAufgabe() {
+        guard let erkenner = erkenner else { return }
+        let a = naechsteAnfrage ?? anfrageErstellen(erkenner)
+        naechsteAnfrage = nil
+        aufnahme.verbinden(a)
         anfrage = a
         var abschnittFertig = false
         var diktat = DiktatAbschnitt()
         diktat.mitVergleich = mitVergleich
         let l = lauf
+        var auslauf: Int?
+        // Apple kann einen einzelnen Erkennungsauftrag nach einer Minute beenden.
+        // Der Motor läuft während des Wechsels ununterbrochen weiter.
+        if !pauseBeendet && !mithoeren {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self, weak a] in
+                guard let self, let a, self.lauf == l, self.anfrage === a,
+                      self.laeuftNoch, !abschnittFertig else { return }
+                let platz = self.roh.count
+                let vorher = self.aufgabe
+                self.nachSchnitt = true
+                self.geplanterWechsel = true
+                self.abschnittWechseln()
+                self.geplanterWechsel = false
+                guard self.roh.count > platz else { abschnittFertig = true; return }
+                auslauf = platz
+                self.nachlaeufe[platz] = vorher
+                self.auslaeufe.insert(platz)
+                self.offen += 1
+                // Auch bei langsamer Erkennung das alte Finale noch annehmen.
+                // Höchstens einen weiteren Abschnitt auf diese Aufgabe warten.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 44) { [weak self] in
+                    guard let self, self.lauf == l, !abschnittFertig, !self.fertigGemeldet, self.auslaeufe.contains(platz) else { return }
+                    abschnittFertig = true
+                    self.nachlaeufe[platz]?.cancel()
+                    self.unterbrochen = true
+                    self.nachlaufBeendet(platz)
+                }
+            }
+        }
         // Neuer Abschnitt: Beim Mithören beginnt die Aufnahme mit ihm neu, damit die Zeiten der Wörter zur Aufnahme passen
         vorlauf = 0; fremdZuvor = 0
         if mithoeren { aufnahme.leeren() }
         aufgabe = erkenner.recognitionTask(with: a) { [weak self] r, e in
             DispatchQueue.main.async {
-                guard let self = self, self.lauf == l, !abschnittFertig, !self.fertigGemeldet, !self.schliesst else { return }
+                guard let self = self, self.lauf == l, !abschnittFertig, !self.fertigGemeldet else { return }
+                if let nr = auslauf {
+                    guard self.auslaeufe.contains(nr) else { return }
+                    // Ein spätes Finale darf nur diesen abgeschlossenen Teil ergänzen.
+                    if r?.isFinal == true || e != nil { abschnittFertig = true }
+                    if let r, nr < self.roh.count {
+                        let transkript = r.bestTranscription
+                        let neu = diktat.uebernehmen(transkript.formattedString,
+                            ab: transkript.segments.first?.timestamp ?? 0,
+                            bis: transkript.segments.last.map { $0.timestamp + $0.duration } ?? 0)
+                        if !neu.isEmpty {
+                            self.roh[nr] = neu
+                            if !self.nutzerStop && self.wartenderTon.enthaelt(nr) { self.tonPruefen(nr) }
+                            self.abgleichen(nr)
+                            self.text = self.gesamt()
+                            self.melden(["art": "mic", "text": self.text, "fertig": false, "genau": true])
+                        }
+                    }
+                    if abschnittFertig {
+                        // Keine vollständige Schlussfassung belegt: Die Aufnahme
+                        // läuft weiter, beim Senden bleibt der Entwurf zur Prüfung.
+                        let finale = r?.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if e == nil, finale?.isEmpty == true, self.roh.indices.contains(nr),
+                           self.roh[nr].isEmpty, self.grundrauschen.contains(nr) {
+                            self.wartenderTon.entfernen(nr)
+                        } else if e != nil || finale?.isEmpty != false || !self.roh.indices.contains(nr) || self.roh[nr].isEmpty {
+                            self.unterbrochen = true
+                        }
+                        self.nachlaufBeendet(nr)
+                    }
+                    return
+                }
+                guard !self.schliesst else { return }
                 // Hubai spricht: nichts melden, nur prüfen, ob er dazwischenredet (dann geht es gleich normal weiter)
                 if let r = r, !self.mithoeren || self.dazwischen(r.bestTranscription) {
                     let transkript = r.bestTranscription
@@ -2060,9 +2484,7 @@ final class Sprache {
                     if let nr = self.stoppNr, nr < self.roh.count {
                         self.roh[nr] = self.teilText
                         // Beim Stoppen kann die Serverantwort vor den letzten Wörtern eintreffen.
-                        if !self.pauseBeendet, let t = self.genau[nr], !DiktatAbschnitt.vollstaendig(t, fuer: self.teilText) {
-                            self.genau[nr] = nil
-                        }
+                        if !self.pauseBeendet { self.abgleichen(nr) }
                     }
                     self.text = self.gesamt()
                     let w = Sprache.nurWoerter(self.teilText)
@@ -2078,28 +2500,56 @@ final class Sprache {
                     self.neueAufgabe()
                     return
                 }
+                if !self.pauseBeendet && (e != nil || r?.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false) {
+                    if self.nutzerStop {
+                        if self.stillerRest != nil, e == nil, r?.isFinal == true, self.teilText.isEmpty {
+                            self.stillerRest = nil
+                        } else { self.unterbrochen = true }
+                    } else {
+                        self.abschlussUnklar = true
+                        self.leeresFinale = e == nil && r?.isFinal == true
+                    }
+                }
                 if self.nutzerStop || (self.pauseBeendet && !self.text.trimmingCharacters(in: .whitespaces).isEmpty) {
                     self.abschliessen()
                 } else {
                     // Pause: weiter zuhören, neuer Abschnitt hängt sich an
-                    self.abschnittAbgeben()
-                    self.anfrage?.endAudio()
-                    self.neueAufgabe()
+                    self.abschnittWechseln()
                 }
             }
         }
     }
     /// Abschnitt zu Ende: Text vom iPhone merken und die Aufnahme dazu an hubai schicken. Hat das iPhone nichts gehört, bleibt sie hier.
     private func abschnittAbgeben() {
-        let wav = aufnahme.schneiden()
+        let wav = aufnahme.schneiden(weiter: naechsteAnfrage, kurzBehalten: nachSchnitt)
         guard stoppNr == nil else { return }
         let t = teilText.trimmingCharacters(in: .whitespacesAndNewlines)
         teilText = ""
         vorabWeg()
-        guard !t.isEmpty else { return }
+        // Reserviere auch bei noch ausstehender Vorschau einen festen Platz.
+        let unklar = abschlussUnklar, leer = leeresFinale
+        abschlussUnklar = false
+        leeresFinale = false
+        // Digitale Stille im gesamten WAV-Nutzteil ist kein verlorener Satz.
+        // Bei vorhandenen Samples lieber einen unsicheren Entwurf behalten.
+        if t.isEmpty, let wav, wav.count > 44, wav.dropFirst(44).allSatisfy({ $0 == 0 }) { return }
+        // Mit kurzBehalten bedeutet nil, dass kein einziges Sample vorlag.
+        if nachSchnitt && t.isEmpty && wav == nil { return }
+        if unklar && leer && t.isEmpty, let wav, nurGrundrauschen(wav) { return }
+        if unklar { unterbrochen = true }
+        let nachpruefen = unklar && nachSchnitt && wav != nil
+        guard !t.isEmpty || geplanterWechsel || nachpruefen else { return }
         roh.append(t)
         if vorlauf > 0 { unterbrochenNr.insert(roh.count - 1) }
-        if let wav = wav { hubaiFragen(roh.count - 1, wav) }
+        if let wav {
+            let nr = roh.count - 1
+            if t.isEmpty {
+                if nurGrundrauschen(wav) { grundrauschen.insert(nr) }
+                do { try wartenderTon.ablegen(nr, wav) }
+                catch { unterbrochen = true }
+            }
+            else if !nutzerStop || pauseBeendet || pruefungAngefordert { hubaiFragen(nr, wav) }
+        }
     }
     /// vorab: Die Aufnahme ging in der Sprechpause schon an hubai; kam danach nichts mehr dazu, zählt dieses Ergebnis (spart die Wartezeit)
     private func hubaiFragen(_ nr: Int, _ wav: Data, vorab v: Task<String?, Never>? = nil) {
@@ -2108,13 +2558,14 @@ final class Sprache {
         offen += 1
         // Gemessen am 10.12. auf hubai: 15 s Sprache brauchen 3,6 s, 30 s brauchen 7 s, 60 s brauchen 12 s. Ohne Netz kommt der Fehler sofort.
         warten = max(warten, min(40, 6 + sek * 0.35))
-        Task {
+        let netz = Task {
             var t: String? = nil
             if let v = v { t = await v.value }
-            if (t ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { t = await HubaiAPI.erkennen(wav, zeit: min(60, 10 + sek * 0.5)) }
+            if !Task.isCancelled, (t ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { t = await HubaiAPI.erkennen(wav, zeit: min(60, 10 + sek * 0.5)) }
             let ergebnis = t
             DispatchQueue.main.async { self.hubaiAntwort(l, nr, ergebnis) }
         }
+        netzAbbruch[nr] = { netz.cancel() }
     }
     private func vorabWeg() {
         vorab?.aufgabe.cancel()
@@ -2174,7 +2625,7 @@ final class Sprache {
         guard mithoeren, anfrage != nil, motor.isRunning else { return false }
         mithoeren = false
         lauf += 1
-        text = ""; teilText = ""; roh = []; genau = [:]; offen = 0; stoppNr = nil; schliesst = false; warten = 6
+        text = ""; teilText = ""; roh = []; genau = [:]; offen = 0; nachlaeufeVerwerfen(); lokaleFristVorbei = false; stoppNr = nil; schliesst = false; warten = 6
         nutzerStop = false; fertigGemeldet = false
         gesprochen = false; letzteSprache = Date(); rauschen = -60; wortStand = ""; vorabWeg()
         unterbrochenNr = []
@@ -2199,41 +2650,108 @@ final class Sprache {
         startErsetzt = nil
         mithoeren = false
         fertigGemeldet = true
+        nachlaeufeVerwerfen()
         vorabWeg()
         stopIntern()
     }
+    private func nachlaufBeendet(_ nr: Int) {
+        nachlaeufe[nr] = nil
+        guard auslaeufe.remove(nr) != nil else { return }
+        if pruefungAngefordert, nutzerStop, grundrauschen.contains(nr), wartenderTon.enthaelt(nr) {
+            // Leisen Ton erst nach dem Finale einreihen. Bei bestätigter
+            // Stille ist das Stück bereits entfernt.
+            zurPruefung.insert(nr, at: 0)
+            naechstenTonPruefen()
+        }
+        offen -= 1
+        if schliesst && offen == 0 { fertigMelden() }
+    }
     private func hubaiAntwort(_ l: Int, _ nr: Int, _ t: String?) {
-        guard l == lauf else { return }
+        guard l == lauf, !fertigGemeldet else { return }
+        netzAbbruch[nr] = nil
         offen -= 1
         if let t = t?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty, nr < roh.count {
-            // Hat hubai viel weniger verstanden als das iPhone (leise gesprochen, Aufnahme abgeschnitten), bleibt der iPhone-Text
-            let woerterHubai = t.split(separator: " ").count
-            let woerterIphone = roh[nr].split(separator: " ").count
-            // Nach einem Unterbrechen kann am Anfang der Aufnahme noch Hubais Stimme liegen: Hört hubai viel mehr als das iPhone, bleibt der iPhone-Text
-            let echoVerdacht = unterbrochenNr.contains(nr) && woerterHubai > woerterIphone * 2 + 3
-            let passt = pauseBeendet ? (woerterIphone < 8 || woerterHubai * 5 >= woerterIphone * 2)
-                : DiktatAbschnitt.vollstaendig(t, fuer: roh[nr])
-            if !echoVerdacht && passt { genau[nr] = t }
+            vorschlaege[nr] = t
+            abgleichen(nr)
         }
         guard !fertigGemeldet else { return }
+        if nachpruefung == nr {
+            nachpruefung = nil
+            naechstenTonPruefen()
+        }
         if schliesst {
             if offen <= 0 { fertigMelden() }
+            else if fristAbgelaufen && nachpruefung == nil { fertigMelden() }
+            else if lokaleFristVorbei && offen == auslaeufe.count { fertigMelden() }
         } else {
             text = gesamt()
             melden(["art": "mic", "text": text, "fertig": false, "genau": true])
         }
     }
     /// Mikrofon aus; die Nachricht ist fertig, sobald hubai alle Abschnitte geprüft hat (oder nach kurzer Wartezeit mit dem iPhone-Text)
+    private func letztesFinaleAbwarten() {
+        let l = lauf
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+            guard let self, self.lauf == l, !self.schliesst, !self.fertigGemeldet else { return }
+            self.unterbrochen = true
+            self.abschliessen()
+        }
+    }
+    private func lokaleFristStarten() {
+        // Erst beim Abschließen wie den letzten Abschnitt nachprüfen.
+        // Frühere Sprache geht auch bei ausgebliebenem Apple-Finale mit.
+        // Ein niedriger Pegel allein bestätigt keine Stille. Nur ein
+        // erfolgreiches leeres Finale hat den Eintrag bereits entfernt.
+        if pruefungAngefordert {
+            zurPruefung = wartenderTon.nummern.filter { !grundrauschen.contains($0) || !auslaeufe.contains($0) }
+        } else if wartenderTon.nummern.contains(where: { !auslaeufe.contains($0) && roh[$0].isEmpty }) {
+            unterbrochen = true
+        }
+        naechstenTonPruefen()
+        let l = lauf
+        // Eine lange Serverfrist nur für tatsächlich offene Serverantworten
+        // verwenden. Ohne Apple-Finale bleibt das Diktat als Entwurf erhalten.
+        if !auslaeufe.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+                guard let s = self, s.lauf == l, !s.fertigGemeldet else { return }
+                s.lokaleFristVorbei = true
+                for nr in s.auslaeufe.filter({ s.grundrauschen.contains($0) && s.wartenderTon.enthaelt($0) }) {
+                    s.unterbrochen = true
+                    s.nachlaeufe[nr]?.cancel()
+                    s.nachlaufBeendet(nr)
+                }
+                if s.schliesst && s.offen == s.auslaeufe.count { s.fertigMelden() }
+            }
+        }
+    }
     private func abschliessen() {
         guard !fertigGemeldet, !schliesst else { return }
+        if let wav = stillerRest, let nr = stoppNr {
+            stillerRest = nil
+            if pruefungAngefordert { hubaiFragen(nr, wav) }
+        }
         if stoppNr == nil { abschnittAbgeben() }
         schliesst = true
         stopIntern()
         if offen <= 0 { return fertigMelden() }
+        // Die lokale Frist kann schon vor dem letzten Apple-Auftrag ablaufen.
+        if lokaleFristVorbei && offen == auslaeufe.count { return fertigMelden() }
         melden(["art": "mic", "text": gesamt(), "fertig": false, "genau": true, "prueft": true])
-        let l = lauf
+        serverFristStarten()
+    }
+    private func serverFristStarten() {
+        fristAbgelaufen = false
+        fristNr += 1
+        let l = lauf, frist = fristNr
         DispatchQueue.main.asyncAfter(deadline: .now() + warten) { [weak self] in
-            guard let s = self, s.lauf == l else { return }
+            guard let s = self, s.lauf == l, !s.fertigGemeldet, s.fristNr == frist else { return }
+            if s.nachpruefung != nil {
+                // Die Netzwerkanfrage hat eine eigene Zeitgrenze. Erst nach
+                // ihrer Antwort den nächsten Abschnitt aus dem Speicher holen.
+                s.unterbrochen = true
+                s.fristAbgelaufen = true
+                return
+            }
             s.fertigMelden()
         }
     }
@@ -2244,6 +2762,8 @@ final class Sprache {
         webAufnahme = nil
         text = gesamt()
         var d: [String: Any] = ["art": "mic", "text": text, "fertig": true, "genau": true]
+        if !auslaeufe.isEmpty { unterbrochen = true }
+        nachlaeufeVerwerfen()
         if unterbrochen { d["unterbrochen"] = true }
         melden(d)
     }
@@ -2265,16 +2785,45 @@ final class Sprache {
         motor.stop()
         motor.inputNode.removeTap(onBus: 0)
         anfrage?.endAudio()
+        lokaleFristStarten()
         // Die Aufnahme ist jetzt vollständig: Der letzte Abschnitt geht sofort an hubai, das iPhone liefert seinen Text nach
-        if stoppNr == nil, let wav = aufnahme.schneiden() {
+        if stoppNr == nil, let wav = aufnahme.schneiden(kurzBehalten: nachSchnitt) {
             roh.append(teilText)
             stoppNr = roh.count - 1
+            if nachSchnitt, teilText.isEmpty, wav.count > 44, wav.dropFirst(44).allSatisfy({ $0 == 0 }) {
+                // Keine Sprache seit dem Wechsel. Keine leere Datei übertragen.
+                vorabWeg()
+                abschliessen()
+                return
+            }
+            if !pauseBeendet && !pruefungAngefordert {
+                // Keine weitere Übertragung nach automatischem Stopp, auch
+                // dann nicht, wenn Apple schon eine Vorschau geliefert hat.
+                if nurGrundrauschen(wav) { stillerRest = wav }
+                vorabWeg()
+                letztesFinaleAbwarten()
+                return
+            }
+            if nachSchnitt, teilText.isEmpty, nurGrundrauschen(wav) {
+                stillerRest = wav
+                vorabWeg()
+                letztesFinaleAbwarten()
+                return
+            }
             if vorlauf > 0 { unterbrochenNr.insert(roh.count - 1) }
             // Seit der Vorab-Erkennung kam nichts mehr dazu: Ihr Ergebnis zählt
             let v = vorab.flatMap { $0.zeit >= letzteSprache ? $0.aufgabe : nil }
             if v == nil { vorabWeg() } else { vorab = nil }
             hubaiFragen(roh.count - 1, wav, vorab: v)
         }
+        if nachSchnitt && stoppNr == nil && teilText.isEmpty {
+            // Zwischen dem Wechsel und dem ersten Puffer ist kein Ton verloren.
+            abschliessen()
+            return
+        }
+        // Auch längere Reststücke können ohne verwertbare Serverantwort
+        // bleiben. Nach einem Schnitt immer auf das lokale Finale achten.
+        if nachSchnitt { letztesFinaleAbwarten(); return }
         // Falls das Endergebnis vom iPhone ausbleibt: nach 1,5 s mit dem bisherigen Text abschließen
         let l = lauf
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
@@ -2284,6 +2833,8 @@ final class Sprache {
     private func stopIntern() {
         wach(false)
         if motor.isRunning { motor.stop(); motor.inputNode.removeTap(onBus: 0) }
+        naechsteAnfrage = nil
+        aufnahme.verbinden(nil)
         anfrage?.endAudio(); anfrage = nil
         aufgabe?.cancel(); aufgabe = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)

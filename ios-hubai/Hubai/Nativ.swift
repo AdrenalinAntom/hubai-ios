@@ -2712,7 +2712,7 @@ struct ChatAnsicht: View {
         if umgebung.neu && mic.hoert {
             HStack {
                 verwerfenKnopf.foregroundColor(.white).background(.black.opacity(0.75), in: Capsule())
-                Button { mic.stop() } label: {
+                Button { mic.stop(pruefen: true) } label: {
                     diktatTaste(Label(mic.prueft ? "Prüfe Diktat" : "Aufnahme stoppen", systemImage: mic.prueft ? "hourglass" : "stop.circle.fill"))
                         .foregroundColor(.white).background(.red, in: Capsule())
                 }.disabled(mic.prueft)
@@ -3481,7 +3481,15 @@ struct ChatAnsicht: View {
                         Label(n.spracheTitel, systemImage: "mic.fill")
                             .font(.caption2.weight(.semibold)).monospacedDigit().foregroundColor(zart)
                     }
-                    if n.sende == .mitschrift { SprachWelle(ruhig: systemRuhe || stil.wenigBewegung, farbe: zart) }
+                    if n.sende == .mitschrift, let k = n.kennung {
+                        Button { holtZurueck = k } label: {
+                            SprachWelle(ruhig: systemRuhe || stil.wenigBewegung, farbe: zart)
+                                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Mitschrift als Entwurf behalten")
+                        .disabled(holtZurueck == k)
+                    }
                     if !text.isEmpty {
                         // Codezaun, eingerückte Zeile oder Inline-Code: auch Links im Original zeigen.
                         let codeMuster = #"(?m)^ {0,3}(?:```|~~~)|^(?: {4}| {0,3}\t)[ \t]*\S|`[^`]+`"#
@@ -3511,7 +3519,12 @@ struct ChatAnsicht: View {
                     } header: { nachrichtZeit(n) }
                 }
             }
-            if let z = n.sende, let k = n.kennung { sendeLeiste(z, k) }
+            if let z = n.sende, let k = n.kennung {
+                if z == .mitschrift {
+                    // Die Welle in der Blase zeigt den Nachlauf bereits an.
+                    if holtZurueck == k { Text("Entwurf wird gesichert …").font(.caption).foregroundColor(stil.leise) }
+                } else { sendeLeiste(z, k) }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, schriftstufe.isAccessibilitySize ? 12 : umgebung.neu ? 64 : 48)
@@ -3540,11 +3553,6 @@ struct ChatAnsicht: View {
     }
 
     @ViewBuilder private func sendeKnoepfe(_ z: SendeZustand, _ k: String) -> some View {
-        if z == .mitschrift {
-            // Erst zu Ende mitschreiben, sonst fehlten die letzten Worte. Zurück ins Feld bringt sie diktatFertig.
-            Button { holtZurueck = k } label: { sendeText(holtZurueck == k ? "Kommt gleich zurück …" : "Zurück ins Feld") }
-                .disabled(holtZurueck == k)
-        }
         if z.kannPruefen { Button { Task { await m.sendungPruefen(k) } } label: { sendeText("Status prüfen") } }
         if z.kannErneut { Button { Task { await m.sendungErneut(k) } } label: { sendeText("Erneut senden") } }
         if z.kannZurueck { Button { Task { await m.sendungZurueck(k) } } label: { sendeText("Zurück ins Feld") } }
@@ -4382,7 +4390,7 @@ struct ChatAnsicht: View {
                         mic.stop()
                     }
                     else { mic.halten = false }
-                } else if mic.hoert { mic.stop() }
+                } else if mic.hoert { mic.stop(pruefen: true) }
             })
         .onChange(of: mikroBeruehrt) { aktiv in
             // Bei einer Systemunterbrechung kann onEnded ausbleiben.
@@ -4400,7 +4408,7 @@ struct ChatAnsicht: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityAction {
             guard !druck.aktiv, !mikroBeruehrt, !mic.prueft, !verlassen else { return }
-            if mic.hoert { mic.stop() }
+            if mic.hoert { mic.stop(pruefen: true) }
             else if !m.belegt && (!m.sendet || mic.abgegeben) {
                 diktatStarten()
                 mic.halten = false
@@ -5515,7 +5523,7 @@ final class ChatMikro: ObservableObject {
             f?(text, d["fehler"] as? String ?? ab ?? hinweis)
         }
     }
-    func stop() {
+    func stop(pruefen: Bool = false) {
         guard hoert, !prueft else { return }
         // Der ausstehende Abschluss oder startErsetzt liefert den Entwurf zurück.
         guard hatMikro else { sendenNachStopp = false; return }
@@ -5527,7 +5535,8 @@ final class ChatMikro: ObservableObject {
         }
         anzeige?.pruefungBeginnen()
         prueft = true
-        Sprache.shared.stop()
+        if pruefen || sendenNachStopp { Sprache.shared.zumPruefenStoppen() }
+        else { Sprache.shared.stop() }
     }
 
     var abgebbar: Bool { hoert && bereit && !prueft && hatMikro }
@@ -5540,7 +5549,7 @@ final class ChatMikro: ObservableObject {
         self.fertig = fertig
         abgegeben = true
         hoert = false; bereit = false; pegel = 0
-        Sprache.shared.stop()
+        Sprache.shared.zumPruefenStoppen()
     }
 
     /// Nur für ausdrückliches Verwerfen und das Schließen des Chats: Ein laufender Abschluss ist damit weg.

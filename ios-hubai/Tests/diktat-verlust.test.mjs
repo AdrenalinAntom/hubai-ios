@@ -163,14 +163,15 @@ test('Nur Stopp, der Pfeil und ausdrückliches Verwerfen beenden ein Diktat in d
 test('Die Erkennung in HubaiApp.swift rechnet so wie das Modell', () => {
   assert.match(abschnittQuelle, /if ende > 0 && ab > ende && bis > ab \{\s+davor = text\s+grenze = ende\s+\} else if !davor\.isEmpty && ab <= grenze \{[\s\S]*?guard Self\.vollstaendig\(neu, fuer: text\) else \{ return text \}\s+davor = ""\s+grenze = 0\s+\} else \{[\s\S]+guard Self\.vollstaendig\(vergleich\(neu\), fuer: vergleich\(aktuell\)\)[\s\S]*Self\.vollstaendig\(alt, fuer: jetzt\) \{ return text \}\s+\}\s+\}\s+aktuell = neu\s+ende = max\(ende, bis\)\s+return text/);
   const auftrag = block(sprache, 'private func neueAufgabe()');
-  assert.match(auftrag, /!self\.fertigGemeldet, !self\.schliesst else \{ return \}/);
+  assert.match(auftrag, /!self\.fertigGemeldet else \{ return \}\s+if let nr = auslauf[\s\S]+guard !self\.schliesst else \{ return \}/);
   assert.match(auftrag, /ab: transkript\.segments\.first\?\.timestamp \?\? 0,\s+bis: transkript\.segments\.last\.map \{ \$0\.timestamp \+ \$0\.duration \} \?\? 0\)/);
-  assert.match(auftrag, /self\.roh\[nr\] = self\.teilText[\s\S]*?!DiktatAbschnitt\.vollstaendig\(t, fuer: self\.teilText\) \{\s+self\.genau\[nr\] = nil/);
-  assert.match(auftrag, /if self\.nutzerStop \|\| [^\n]+\{\s+self\.abschliessen\(\)\s+\} else \{\s+(?:\/\/[^\n]+\s+)?self\.abschnittAbgeben\(\)\s+self\.anfrage\?\.endAudio\(\)\s+self\.neueAufgabe\(\)/);
+  assert.match(auftrag, /self\.roh\[nr\] = self\.teilText[\s\S]*?if !self\.pauseBeendet \{ self\.abgleichen\(nr\) \}/);
+  assert.match(auftrag, /if self\.nutzerStop \|\| [^\n]+\{\s+self\.abschliessen\(\)\s+\} else \{\s+(?:\/\/[^\n]+\s+)?self\.abschnittWechseln\(\)/);
   assert.match(block(sprache, 'private func gesamt()'), /for i in 0\.\.<roh\.count \{ teile\.append\(genau\[i\] \?\? roh\[i\]\) \}\s+if stoppNr == nil && !schliesst \{ teile\.append\(teilText\) \}/);
-  assert.match(block(sprache, 'private func abschnittAbgeben()'), /let wav = aufnahme\.schneiden\(\)\s+guard stoppNr == nil else \{ return \}\s+let t = teilText\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\s+teilText = ""\s+vorabWeg\(\)\s+guard !t\.isEmpty else \{ return \}\s+roh\.append\(t\)/);
-  assert.match(block(sprache, 'private func hubaiAntwort('), /: DiktatAbschnitt\.vollstaendig\(t, fuer: roh\[nr\]\)\s+if !echoVerdacht && passt \{ genau\[nr\] = t \}\s+\}\s+guard !fertigGemeldet else \{ return \}\s+if schliesst \{\s+if offen <= 0 \{ fertigMelden\(\) \}/);
-  assert.match(block(sprache, 'func stop()'), /if stoppNr == nil, let wav = aufnahme\.schneiden\(\) \{\s+roh\.append\(teilText\)\s+stoppNr = roh\.count - 1[\s\S]*asyncAfter\(deadline: \.now\(\) \+ 1\.5\) \{\s+if self\.lauf == l \{ self\.abschliessen\(\) \}/);
+  assert.match(block(sprache, 'private func abschnittAbgeben()'), /let wav = aufnahme\.schneiden\(weiter: naechsteAnfrage, kurzBehalten: nachSchnitt\)\s+guard stoppNr == nil else \{ return \}\s+let t = teilText\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\s+teilText = ""\s+vorabWeg\(\)[\s\S]*?wav\.dropFirst\(44\)\.allSatisfy[\s\S]+if unklar \{ unterbrochen = true \}[\s\S]+guard !t\.isEmpty \|\| [^\n]+ else \{ return \}[\s\S]+roh\.append\(t\)/);
+  assert.match(block(sprache, 'private func abgleichen('), /: DiktatAbschnitt\.vollstaendig\(t, fuer: roh\[nr\]\)\s+genau\[nr\] = !echoVerdacht && passt \? t : nil/);
+  assert.match(block(sprache, 'private func hubaiAntwort('), /vorschlaege\[nr\] = t\s+abgleichen\(nr\)\s+\}\s+guard !fertigGemeldet else \{ return \}\s+if nachpruefung == nr \{[\s\S]+naechstenTonPruefen\(\)\s+\}\s+if schliesst \{\s+if offen <= 0 \{ fertigMelden\(\) \}/);
+  assert.match(block(sprache, 'func stop()'), /if stoppNr == nil, let wav = aufnahme\.schneiden\(kurzBehalten: nachSchnitt\) \{\s+roh\.append\(teilText\)\s+stoppNr = roh\.count - 1[\s\S]*asyncAfter\(deadline: \.now\(\) \+ 1\.5\) \{\s+if self\.lauf == l \{ self\.abschliessen\(\) \}/);
   assert.match(block(sprache, 'private func abschliessen()'), /if stoppNr == nil \{ abschnittAbgeben\(\) \}\s+schliesst = true\s+stopIntern\(\)\s+if offen <= 0 \{ return fertigMelden\(\) \}/);
 });
 

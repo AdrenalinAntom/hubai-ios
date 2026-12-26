@@ -184,7 +184,7 @@ test('Nur wirklich abgespielte Puffer der aktuellen Wiedergabe beenden den Sprec
 test('Neues Diktat bleibt beim Loslassen aktiv, Stopp übernimmt, nur der Pfeil sendet', () => {
   const ende = swift.slice(swift.indexOf('guard druck.loslassen()'),swift.indexOf('private func micFertig'));
   assert.match(ende,/if !umgebung\.neu && mic\.hoert && Date\(\)\.timeIntervalSince\(druckStart\) > 0\.45 \{\s+mic\.sendenNachStopp = true\s+mic\.stop\(\)\s+\}\s+else \{ mic\.halten = false \}/);
-  assert.match(ende,/else if mic\.hoert \{ mic\.stop\(\) \}/);
+  assert.match(ende,/else if mic\.hoert \{ mic\.stop\(pruefen: true\) \}/);
   assert.match(swift,/if umgebung\.neu \|\| !mic\.halten \{ return "Pfeil sendet/);
   assert.match(swift,/if umgebung\.neu \{ WeicherRand\(farbe: stil\.bg, oben: false\)\.padding\(\.top, -14\)\.ignoresSafeArea\(edges: \.bottom\) \}/);
 });

@@ -90,7 +90,7 @@ struct BauStandKnopf: View {
         } label: {
             HStack(spacing: 7) {
                 Image(systemName: "list.clipboard")
-                if !kompakt { Text("Baustand") }
+                if !kompakt { Text("Prüfverlauf") }
             }
             .font(.subheadline.weight(.medium)).foregroundColor(stil.text)
             .padding(.horizontal, kompakt ? 0 : 14).frame(minWidth: 44, minHeight: 44)
@@ -98,7 +98,7 @@ struct BauStandKnopf: View {
             .overlay(Capsule().stroke(stil.rand, lineWidth: 0.5))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Baustand und Prüfungen anzeigen")
+        .accessibilityLabel("Prüfungen und Auslieferungen anzeigen")
         .sheet(isPresented: $offen) {
             NavigationStack {
                 let meldungen = modell.frischerStand(am: Date())?.bauStand ?? []

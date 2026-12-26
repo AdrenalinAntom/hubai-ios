@@ -23,8 +23,13 @@ struct BereichsListe {
     }
     let haupt: (id: String, name: String)?
     let bereiche: [Bereich]
-    let aktiv: [Ziel]
-    let zuletzt: [Ziel]
+    struct Eintrag: Identifiable {
+        let id: String
+        let bereich: Bereich?
+        let aktiv: Bool
+        let zeit: Double
+    }
+    let eintraege: [Eintrag]
 
     static func neuere(_ a: Ziel, _ b: Ziel) -> Bool {
         if a.marken.laeuft != b.marken.laeuft { return a.marken.laeuft }
@@ -53,7 +58,7 @@ struct BereichsListe {
             }
         }
         haupt = (j["hauptprojekt"] as? [String: Any]).flatMap(projekt)
-        var alle = zeilen(j, pid, j["name"] as? String ?? "Projekt")
+        let direkt = zeilen(j, pid, j["name"] as? String ?? "Projekt")
         var gruppen: [Bereich] = []
         var bekannt = Set<String>()
         for x in kinder where haupt == nil {
@@ -62,17 +67,20 @@ struct BereichsListe {
             let koord = Ziel(id: "projekt:" + p.id, titel: p.name, ort: "Bereichskoordinator",
                              zeit: zeit(k), marken: Marken(k["marken"]), istKoordinator: true)
             let threads = zeilen(x, p.id, p.name).sorted(by: Self.neuere)
-            gruppen.append(Bereich(id: p.id, name: p.name, marken: Marken(x["marken"]),
-                                    koordinator: koord, threads: threads, zeit: zeit(x)))
-            alle.append(koord)
-            alle += threads
+            var marken = Marken(x["marken"])
+            marken.laeuft = marken.laeuft || koord.marken.laeuft || threads.contains { $0.marken.laeuft }
+            let stand = max(zeit(x), koord.zeit, threads.map { $0.zeit }.max() ?? 0)
+            gruppen.append(Bereich(id: p.id, name: p.name, marken: marken,
+                                    koordinator: koord, threads: threads, zeit: stand))
         }
-        bereiche = gruppen.sorted { a,b in
-            if a.marken.laeuft != b.marken.laeuft { return a.marken.laeuft }
-            return a.zeit == b.zeit ? a.id < b.id : a.zeit > b.zeit
+        let ordner = gruppen.map { Eintrag(id: "projekt:" + $0.id, bereich: $0, aktiv: $0.marken.laeuft, zeit: $0.zeit) }
+        let chats = direkt.map { Eintrag(id: $0.id, bereich: nil, aktiv: $0.marken.laeuft, zeit: $0.zeit) }
+        let sortiert = (ordner + chats).sorted { a, b in
+            if a.aktiv != b.aktiv { return a.aktiv }
+            return a.zeit > b.zeit
         }
-        aktiv = alle.filter { $0.marken.laeuft }.sorted(by: Self.neuere)
-        zuletzt = alle.filter { !$0.marken.laeuft && $0.zeit > 0 }.sorted(by: Self.neuere)
+        eintraege = sortiert
+        bereiche = sortiert.compactMap { $0.bereich }
     }
 }
 
@@ -80,48 +88,34 @@ struct BereichsListe {
 import SwiftUI
 
 struct Hauptziel: View {
-    let liste: BereichsListe
+    let liste: BereichsListe?
     let pid, name: String
     let marken: Marken
     let aktuell: String
     let stil: ChatStil
     let waehlen: (String, String) -> Void
-    let schliessen, nachOben: () -> Void
+    let schliessen: () -> Void
 
     var body: some View {
-        let id = "projekt:" + (liste.haupt?.id ?? pid)
-        let anzahl = liste.aktiv.count + (marken.laeuft ? 1 : 0)
-        HStack(spacing: 0) {
-            ListenZeile(titel: "Hauptkoordinator", marken: liste.haupt == nil ? marken : Marken(),
-                        stil: stil, hier: aktuell == id, fund: liste.haupt?.name) {
-                if aktuell == id { schliessen() } else { waehlen(id, liste.haupt?.name ?? name) }
-            }
-            Button(action: nachOben) {
-                HStack(spacing: 4) {
-                    if anzahl > 0 { Text(String(anzahl)).monospacedDigit() }
-                    Image(systemName: "arrow.up.to.line")
-                }.font(.subheadline.weight(.semibold)).foregroundColor(stil.akzent)
-                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-            }
-            .accessibilityLabel("Zur aktuellen Arbeit")
-            .accessibilityValue(Text(verbatim: String(anzahl) + " aktiv"))
-        }.padding(.horizontal, 8)
+        let id = "projekt:" + (liste?.haupt?.id ?? pid)
+        ListenZeile(titel: "Hauptkoordinator", marken: liste != nil && liste?.haupt == nil ? marken : Marken(),
+                    stil: stil, hier: liste != nil && aktuell == id, fund: liste?.haupt?.name) {
+            guard let liste else { return }
+            if aktuell == id { schliessen() } else { waehlen(id, liste.haupt?.name ?? name) }
+        }
+        .disabled(liste == nil)
+        .padding(.horizontal, 8)
     }
 }
 
-struct BereichsZeilen: View {
+struct BereichsZeilen<Direkt: View>: View {
     let liste: BereichsListe
+    let direkt: (String, Int) -> Direkt
     let aktuell: String
     let stil: ChatStil
     let waehlen: (String, String) -> Void
     @State private var offen = Set<String>()
-    @State private var letzteAnzahl = 2
     @State private var sichtbar: [String: Int] = [:]
-
-    private func titel(_ name: String) -> some View {
-        Text(verbatim: name).font(.subheadline.weight(.semibold)).foregroundColor(stil.leise)
-            .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 3).accessibilityAddTraits(.isHeader)
-    }
 
     private func ziel(_ z: BereichsListe.Ziel, innen: Bool = false) -> some View {
         let beschriftung = innen && z.istKoordinator ? "Bereichskoordinator" : z.titel
@@ -154,25 +148,8 @@ struct BereichsZeilen: View {
     }
 
     var body: some View {
-        if !liste.aktiv.isEmpty {
-            titel("Läuft gerade")
-            ForEach(liste.aktiv) { z in ziel(z) }
-        }
-        if !liste.zuletzt.isEmpty {
-            titel("Zuletzt")
-            ForEach(Array(liste.zuletzt.prefix(letzteAnzahl))) { z in ziel(z) }
-            HStack {
-                if liste.zuletzt.count > letzteAnzahl {
-                    Button("Weitere anzeigen") { letzteAnzahl += 10 }.frame(minHeight: 44)
-                }
-                if letzteAnzahl > 2 {
-                    Button("Weniger") { letzteAnzahl = 2 }.frame(minHeight: 44)
-                }
-            }.font(.footnote.weight(.medium)).foregroundColor(stil.akzent).padding(.horizontal, 14)
-        }
-        if !liste.bereiche.isEmpty {
-            titel("Bereiche")
-            ForEach(liste.bereiche) { b in
+        ForEach(Array(liste.eintraege.enumerated()), id: \.element.id) { nr, e in
+            if let b = e.bereich {
                 gruppe(b)
                 if offen.contains(b.id) {
                     let anzahl = sichtbar[b.id] ?? 5
@@ -185,6 +162,8 @@ struct BereichsZeilen: View {
                             .accessibilityHint(Text(verbatim: b.name))
                     }
                 }
+            } else {
+                direkt(e.id, nr)
             }
         }
     }

@@ -19,7 +19,7 @@ test('Nur beim Öffnen gleiten höchstens acht Zeilen herein, nicht bei Suche, S
   assert.match(seite, /\.task \{\s+if threads == nil \{ await liste\.laden\(\) \}[^}]*Task\.sleep\(nanoseconds: 700_000_000\)\s+aufgetreten = true/);
   assert.match(seite, /\.onChange\(of: suchlauf\) \{ _ in aufgetreten = true \}/);
   assert.doesNotMatch(seite, /aufgetreten = false\s*\}/);
-  assert.equal(seite.match(/gleitend\(/g).length, 3, 'Threads, Projekte, Chats');
+  assert.equal(seite.match(/gleitend\(/g).length, 4, 'Hauptkoordinator, Threads, Projekte, Chats');
 });
 
 test('Was läuft, trägt eine kleine pulsierende Kugel am Eintrag, keinen eigenen Bereich', () => {

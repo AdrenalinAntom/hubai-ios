@@ -9,15 +9,24 @@ const bereiche = readFileSync(new URL('../Hubai/BereichsListe.swift',import.meta
 const orte = readFileSync(new URL('../Gemeinsam/Sendestatus.swift',import.meta.url),'utf8');
 const zielTyp = orte.slice(orte.indexOf('struct ChatOrt:'),orte.indexOf('\n}',orte.indexOf('struct ChatOrt:'))+2);
 
-test('Threadliste zeigt auch Meldungen ohne zugeordneten Thread. Kein zweiter Abruf und kein Start.', () => {
+test('Die Leiste öffnet mit dem Hauptkoordinator und je einem Eintrag für jede Arbeit.', () => {
   const modell = ui.slice(ui.indexOf('func threadStandLeeren'),ui.indexOf('func threadsGesehen'));
   assert.equal(modell.match(/HubaiAPI\.post/g).length,1);
   assert.match(modell,/"nurAufgaben": true, "mitBaustand": true/);
   assert.match(modell,/guard nr == threadAbruf, !Task\.isCancelled/);
   assert.match(modell,/j\["id"\] as\? String == pid/);
   assert.match(modell,/threadStandLeeren\(\)\s+ladeFehler = true/);
-  assert.match(modell,/bauMeldungen = \[\][\s\S]+m\.laeuft = false/);
-  assert.match(ui,/if appAktiv, let letzte = liste\.bauMeldungen.first/);
+  assert.match(modell,/m\.laeuft = false/);
+  const threads = ui.slice(ui.indexOf('private func threadZeilen('),ui.indexOf('private var projektZeilen:'));
+  assert.doesNotMatch(threads,/ListenZeile\(titel: "Koordinator"/);
+  assert.match(threads,/if let blick = liste\.bereichsListe \{\s+if blick\.haupt != nil/);
+  assert.doesNotMatch(ui,/bauMeldungen|Label\("Baustand"/);
+  assert.doesNotMatch(bereiche,/arrow\.up\.to\.line|nachOben|titel\("Zuletzt"/);
+  assert.match(ui,/if neu, let threads \{\s+gleitend\(Hauptziel/);
+  assert.match(bereiche,/liste != nil && liste\?\.haupt == nil \? marken : Marken\(\)/);
+  assert.match(bereiche,/\.disabled\(liste == nil\)/);
+  assert.match(bereiche,/ForEach\(Array\(liste\.eintraege\.enumerated\(\)\)/);
+  assert.match(ui,/direkteZeile[\s\S]+modifier\(SymbolMenue/);
   assert.match(ui,/UIApplication\.willResignActiveNotification[\s\S]+appAktiv = false\s+if threads != nil \{ liste\.threadStandLeeren\(\) \}/);
   assert.match(ui,/fund: t.hinweis/);
 });
@@ -72,7 +81,6 @@ ${ziel}
   var threads: [ThreadEintrag]?, threadAbruf = 0, threadsStand = 0.0, geladen = false, ladeFehler = false
   var bereichsListe: BereichsListe?
   var projekteFehler = false, projektName = "", koordinator = Marken(), chatsMarken = Marken(), projekteMarken = Marken()
-  var bauMeldungen: [ProjektStand.Meldung] = []
   func zeichenStand(_ j: [String:Any]) {}
   func laden() async { fatalError() }
   ${abruf}
@@ -95,7 +103,7 @@ ${ziel}
     offen.cancel()
     await offen.value
     precondition(HubaiAPI.aufrufe == 2 && l.threads?.count == 111 && l.threads?.last?.titel == "Thread 110")
-    precondition(l.bereichsListe?.aktiv.count == 111)
+    precondition(l.bereichsListe?.eintraege.filter { $0.aktiv }.count == 111)
     HubaiAPI.fremd = true
     await l.threadsLaden(a.ziel!)
     precondition(l.ladeFehler && l.threads?.count == 111 && l.threads?.first?.marken.laeuft == false)
@@ -133,12 +141,18 @@ struct Marken {
     precondition(BereichsListe(j,pid:"q") == nil)
     let l = BereichsListe(j,pid:"p")!
     precondition(l.haupt == nil && l.bereiche.map{$0.id} == ["b","c"] && l.bereiche[0].threads.count == 2)
-    precondition(l.aktiv.map{$0.id} == ["projekt:b","projekt:p/x","projekt:b/x"])
-    precondition(l.zuletzt.map{$0.id} == ["projekt:c/z","projekt:p/u","projekt:b/y","projekt:p/o"])
-    precondition(l.zuletzt.first?.ort == "C" && l.aktiv.first?.istKoordinator == true)
+    precondition(l.eintraege.map{$0.id} == ["projekt:b","projekt:p/x","projekt:c","projekt:p/u","projekt:p/o","projekt:p/v"])
+    precondition(l.bereiche[0].threads.map{$0.id} == ["projekt:b/x","projekt:b/y"])
+    var neu = c
+    neu["threads"] = [thread("z",58,true)]
+    var k = j
+    k["bereiche"] = [b,neu]
+    let m = BereichsListe(k,pid:"p")!
+    precondition(m.eintraege.first?.id == "projekt:c" && m.eintraege.first?.aktiv == true)
+    precondition(m.eintraege.first?.zeit == 58)
     j["hauptprojekt"] = ["id":"oben","name":"Oben"]
     let teil = BereichsListe(j,pid:"p")!
-    precondition(teil.haupt?.id == "oben" && teil.bereiche.isEmpty && teil.aktiv.count == 1)
+    precondition(teil.haupt?.id == "oben" && teil.bereiche.isEmpty && teil.eintraege.filter { $0.aktiv }.count == 1)
   }
 }`});
   if (!r) return t.skip('Kein Swift-Übersetzer');

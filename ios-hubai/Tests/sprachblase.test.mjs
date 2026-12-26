@@ -33,7 +33,7 @@ test('Ein Text aus Aufnahme und Entwurf, eine Kennung, ein Versand', () => {
 
 test('Ohne vollständigen Text geht nichts raus, alles kommt zurück', () => {
   const fertig = block(nativ, 'private func diktatFertig(');
-  assert.match(fertig, /let grund = fehler \?\? \(leer \?[\s\S]*if let grund \{[\s\S]*?return m\.diktatZurueck\([\s\S]*Task \{ await m\.diktatSenden/);
+  assert.match(fertig, /let grund = fehler \?\? \(leer \?[\s\S]*if let grund \{[\s\S]*?return m\.diktatZurueck\([\s\S]*Task \{ @MainActor in[\s\S]*await m\.diktatSenden/);
   const zurueck = block(modell, 'func diktatZurueck(');
   assert.match(zurueck, /vorgaenge\[i\]\.auftrag = a\s+let v = vorgaenge\.remove\(at: i\)\s+if hier \{ zurueckInsFeld\(v, grund: grund, sprache: gesprochen\) \}/);
   // Nichts verstanden: Ein getippter Entwurf bleibt getippt, schon Gesprochenes bleibt gesprochen.
@@ -45,7 +45,11 @@ test('Ohne vollständigen Text geht nichts raus, alles kommt zurück', () => {
   assert.match(block(modell, 'private func zurueckInsFeld('), /text: v\.geteilt\.ohneLinks\(a\.text\), anhaenge: a\.anhaenge, grund: grund, sprache: sprache \?\? a\.sprache, geteilt: v\.geteilt\)\s+geteiltesDazu\(v\.geteilt\)/);
   assert.match(zurueck, /else \{\s+vorgaenge\[i\]\.auftrag = a\s+vorgaenge\[i\]\.zustand = \.wiederholbar/);
   assert.doesNotMatch(zurueck, /ausfuehren|HubaiAPI/);
-  assert.match(block(nativ, 'private func sendeKnoepfe('), /if z == \.mitschrift \{\s+Button \{\s+mic\.abbrechen\(auchAbgabe: true\)\s+m\.diktatZurueck\(k\)/);
+  // „Zurück ins Feld“ bricht das Mitschreiben nicht ab, sonst fehlten die letzten Worte. Der fertige Text geht nur woandershin.
+  const knoepfe = block(nativ, 'private func sendeKnoepfe(');
+  assert.match(knoepfe, /if z == \.mitschrift \{\s+\/\/[^\n]+\s+Button \{ holtZurueck = k \} label: [^\n]+\s+\.disabled\(holtZurueck == k\)\s+\}/);
+  assert.doesNotMatch(knoepfe, /abbrechen/);
+  assert.match(fertig, /if let grund \{[^\n]+\}\s+\/\/[^\n]+\s+Task \{ @MainActor in\s+if holtZurueck == kennung \{ return m\.diktatZurueck\(kennung, text: text\) \}\s+await m\.diktatSenden\(kennung, text\)\s+\}/);
 });
 
 test('Nachlauf nach dem Verlassen der App: einmal an, in jedem Ausgang wieder aus', () => {

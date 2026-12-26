@@ -183,7 +183,7 @@ test('Idempotenter Versand im Einzelchat: feste Kennung, ehrliche Zustände, nie
 test('Eine unbestätigte Nachricht geht beim Schließen oder Seitenwechsel nicht ohne Rückfrage verloren', () => {
   assert.match(swift, /interactiveDismissDisabled\(m\.loescht \|\| m\.ungeklaert \|\|/);
   assert.match(swift, /if m\.rueckweg\.isEmpty \? entwurfAktiv \|\| m\.ungeklaert : entwurfAktiv \{ verlassen = true; return \}/);
-  assert.match(swift, /private func weggehen\(\) \{\s+if m\.rueckweg\.isEmpty \{ umgebung\.schliessen\(\); return \}/);
+  assert.match(swift, /private func weggehen\(\) \{\s+mic\.abbrechen\(\)\s+if m\.rueckweg\.isEmpty \{ umgebung\.schliessen\(\); return \}/);
   assert.equal(swift.match(/umgebung\.schliessen\(\)/g).length, 1, 'nur weggehen schließt den Chat');
   assert.match(swift, /func seiteOeffnen[^\n]+\s+guard !m\.ungeklaert else \{[^\n]+return \}\s+umgebung\.gehe\(z\)/);
   assert.equal(swift.match(/umgebung\.gehe\(/g).length, 1, 'nur seiteOeffnen');

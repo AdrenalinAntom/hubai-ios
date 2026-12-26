@@ -11,7 +11,10 @@ test('Einzelchat – ein überholter Stopp oder Abbruch lässt die neue Aufnahme
   assert.match(methode('start'),/Sprache\.shared\.start\([\s\S]+mikroStart = Sprache\.shared\.startNr/);
   assert.match(methode('stop'),/guard hatMikro else \{ sendenNachStopp = false; return \}\s+guard bereit else[\s\S]+Sprache\.shared\.stop\(\)/);
   assert.match(methode('abbrechen'),/let meine = hatMikro[\s\S]+aufnahme = UUID\(\)[\s\S]+if meine \{ Sprache\.shared\.abbrechen\(\) \}/);
-  assert.match(nativ,/\.onDisappear \{[^}]+mic\.abbrechen\(\)/);
+  // Nur verdeckt: Neu kommt das Gesagte ins Feld, die alte Ansicht bricht ab, auch einen ausstehenden Versand.
+  // Geschlossen oder gesperrt: Alles endet.
+  assert.match(nativ,/\.onDisappear \{[^}]+\sif !umgebung\.neu \{ mic\.abbrechen\(\) \}\s+else if [^{}]+\{ mic\.stop\(\) \}\s+\}/);
+  assert.match(methode('abbrechen'),/fertig = nil[\s\S]+sendenNachStopp = false/);
   assert.match(nativ,/modell\.sperren\(\); mikro\.abbrechen\(auchAbgabe: true\)/);
 });
 

@@ -1,0 +1,302 @@
+// Geht beim langen Diktat etwas verloren? Er „spricht“ markierte Abschnitte (A1 A2 A3, B1 …), iPhone und hubai melden sie in
+// verschiedener Reihenfolge, und am Ende muss jede Marke genau einmal dastehen: nichts fehlt, nichts ist doppelt, nichts erfunden.
+// Alles rechnet ein Modell (diktat-modell.mjs), das der Quelltext und, wo ein Übersetzer da ist, der echte Swift-Code bestätigen.
+// Kein Mikrofon, kein Netz, kein Versand, kein Gerätetest.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Abschnitt, Chat, Erkennung, block, hintenSchreiben, lies } from './diktat-modell.mjs';
+import { swiftLauf } from './uebersetzen.mjs';
+
+const nativ = lies('Hubai/Nativ.swift'), app = lies('Hubai/HubaiApp.swift');
+const sprache = app.slice(app.indexOf('final class Sprache {'));
+const abschnittQuelle = block(app, 'private struct DiktatAbschnitt');
+const [A, B, C, D] = ['A', 'B', 'C', 'D'].map(marke => [1, 2, 3].map(n => marke + n).join(' '));
+
+// Ein Diktat vom Tipp aufs Mikrofon an
+const diktat = (entwurf = '', bilder = []) => {
+  const c = new Chat(entwurf, bilder);
+  const e = new Erkennung((text, fertig) => fertig ? c.fertig(text) : c.meldung(text));
+  let gesagt = [];   // im laufenden Erkennungsauftrag
+  c.starten();
+  const d = {
+    c, e,
+    // Der Rekorder nimmt alles auf. Das iPhone meldet nach jedem Wort den ganzen Auftrag, oder es hängt noch hinterher.
+    spricht(text, erkannt = true) {
+      for (const wort of text.split(' ')) {
+        e.ton.push(wort);
+        gesagt.push(wort);
+        if (erkannt) d.erkennt();
+      }
+    },
+    erkennt() { e.iphone(gesagt.join(' '), 0.2, gesagt.length); },
+    pause() { e.auftragEnde(); gesagt = []; },
+    stopp() { c.stopp(); e.stopp(); },
+    pfeil() { c.pfeil(); e.stopp(); },
+  };
+  return d;
+};
+
+test('Während der Aufnahme und über Pausen: Bei jeder Meldung steht alles Gesagte da, egal wann hubai antwortet', () => {
+  for (const reihe of [[0, 1, 2], [2, 1, 0], [1, 2, 0]]) {
+    for (const ohneNetz of [[], [1], [0, 1, 2]]) {
+      const d = diktat('Notiz:', ['Foto.jpg']), bisher = [];
+      const steht = () => assert.equal(d.c.feld, 'Notiz: ' + bisher.join(' '), JSON.stringify({ reihe, ohneNetz }));
+      for (const text of [A, B, C]) {
+        for (const wort of text.split(' ')) { bisher.push(wort); d.spricht(wort); steht(); }
+        d.pause();
+        steht();
+      }
+      bisher.push(D);
+      d.spricht(D);
+      for (const nr of reihe) { d.e.hubai(nr, ohneNetz.includes(nr) ? null : undefined); steht(); }
+      assert.deepEqual([d.c.eingabe, d.c.bilder, d.c.hoert], ['Notiz:', ['Foto.jpg'], true], 'Zwischenstände stehen nie im Entwurf');
+    }
+  }
+});
+
+test('Stopp: Worte, die beim Tippen noch niemand erkannt hatte, kommen vom iPhone oder von hubai nach', () => {
+  const nachlauf = {
+    'das iPhone liefert nach, hubai fehlt': d => { d.erkennt(); d.e.auftragEnde(); d.e.hubai(1, null); },
+    'das iPhone bleibt stumm, hubai hat sie gehört': d => { d.e.abschliessen(); d.e.hubai(1); },
+    'hubai antwortet ohne sie, dann kommt das iPhone': d => { d.e.hubai(1, B); d.erkennt(); d.e.auftragEnde(); },
+  };
+  for (const [fall, weiter] of Object.entries(nachlauf)) {
+    const d = diktat('Notiz:', ['Foto.jpg']);
+    d.spricht(A);
+    d.pause();
+    d.e.hubai(0);
+    d.spricht(B);
+    d.spricht(C, false);
+    d.stopp();
+    assert.equal(d.c.feld, `Notiz: ${A} ${B}`, fall);
+    weiter(d);
+    assert.deepEqual([d.c.eingabe, d.c.bilder, d.c.gesendet], [`Notiz: ${A} ${B} ${C}`, ['Foto.jpg'], []], fall);
+  }
+});
+
+test('Späte Korrektur: hubais Fassung ersetzt nur das Diktat, und Tippen hält sie nicht auf', () => {
+  const d = diktat('Notiz:', ['Foto.jpg']);
+  d.spricht(A);
+  d.pause();
+  d.spricht(B);
+  d.stopp();
+  hintenSchreiben(d.c, ' Gruß');
+  d.c.tippen(`Notiz: ${A} neu`);   // mitten hinein
+  assert.deepEqual([d.c.feld, d.c.hoert, d.c.prueft], [`Notiz: ${A} ${B} Gruß`, true, true], 'die Prüfung läuft weiter');
+  d.e.auftragEnde();
+  d.e.hubai(1, 'B1, B2: B3!');
+  d.e.hubai(0, 'A1, A2 und A3.');
+  assert.deepEqual([d.c.eingabe, d.c.bilder, d.c.gesendet], ['Notiz: A1, A2 und A3. B1, B2: B3! Gruß', ['Foto.jpg'], []]);
+});
+
+test('Nach dem Versand schreibt die Blase bis zum letzten Wort mit, das Feld gehört schon der nächsten Nachricht', () => {
+  const d = diktat('Notiz:', ['Foto.jpg']);
+  d.spricht(A);
+  d.pause();
+  d.spricht(B);
+  d.spricht(C, false);
+  d.pfeil();   // schnell gesendet: C hat noch niemand erkannt
+  assert.deepEqual([d.c.feld, d.c.blase.text, d.c.gesendet], ['', `Notiz: ${A} ${B}`, []]);
+  hintenSchreiben(d.c, 'Nächste');
+  d.erkennt();
+  assert.equal(d.c.blase.text, `Notiz: ${A} ${B} ${C}`);
+  d.e.auftragEnde();
+  d.e.hubai(0);
+  d.e.hubai(1);
+  const nachricht = { text: `Notiz: ${A} ${B} ${C}`, bilder: ['Foto.jpg'] };
+  assert.deepEqual(d.c.gesendet, [nachricht]);
+  d.erkennt();              // Nachzügler
+  d.e.hubai(0, 'A9');
+  assert.deepEqual([d.c.feld, d.c.gesendet], ['Nächste', [nachricht]]);
+});
+
+test('„Zurück ins Feld“ gleich nach dem Pfeil bringt auch die Worte mit, die noch niemand erkannt hatte', () => {
+  for (const weiter of [d => { d.erkennt(); d.e.auftragEnde(); d.e.hubai(0, null); }, d => { d.e.abschliessen(); d.e.hubai(0); }]) {
+    const d = diktat('Notiz:', ['Foto.jpg']);
+    d.spricht(A);
+    d.spricht(B, false);
+    d.pfeil();
+    hintenSchreiben(d.c, 'Nächste');
+    d.c.zurueck();
+    assert.equal(d.c.blase.text, `Notiz: ${A}`, 'nur so viel bliebe, wenn der Tipp das Mitschreiben abbräche');
+    weiter(d);
+    assert.deepEqual([d.c.eingabe, d.c.bilder, d.c.gesendet, d.c.blase], [`Notiz: ${A} ${B}\nNächste`, ['Foto.jpg'], [], null]);
+  }
+});
+
+test('Verbindungsabbruch: Es gilt der Text vom iPhone, auch wenn hubai mittendrin wegbleibt oder zu spät antwortet', () => {
+  const abbruch = [
+    d => { for (const nr of [0, 1, 2]) d.e.hubai(nr, null); },
+    d => { d.e.hubai(1); d.e.fertigMelden(); d.e.hubai(0); d.e.hubai(2); },   // Die Wartezeit ist um.
+  ];
+  for (const antworten of abbruch) {
+    for (const weg of ['stopp', 'pfeil']) {
+      const d = diktat();
+      d.spricht(A);
+      d.pause();
+      d.spricht(B);
+      d.pause();
+      d.spricht(C);
+      d[weg]();
+      d.e.auftragEnde();
+      antworten(d);
+      assert.deepEqual([d.c.eingabe, d.c.gesendet.map(n => n.text)], weg === 'stopp' ? [`${A} ${B} ${C}`, []] : ['', [`${A} ${B} ${C}`]]);
+    }
+  }
+});
+
+test('Nur Stopp, der Pfeil und ausdrückliches Verwerfen beenden ein Diktat in der Ansicht, in der alten auch das Verdecken', () => {
+  const abbrueche = text => (text.match(/\bmic\.abbrechen\(/g) ?? []).length;
+  const verdeckt = '.onDisappear {\n            fokusFolge';
+  // weggehen() kommt mit laufendem Diktat erst nach der Rückfrage. Im Mikrofonknopf: zweimal Wischen nach links und die leere Berührung.
+  const orte = { 'private func weggehen()': 1, 'private var verwerfenKnopf:': 1, 'private var micKnopf:': 3, 'private func diktatVerwerfen()': 1, [verdeckt]: 1 };
+  for (const [ort, zahl] of Object.entries(orte)) assert.equal(abbrueche(block(nativ, ort)), zahl, ort);
+  assert.equal(abbrueche(nativ), 7);
+  assert.match(nativ, /if m\.rueckweg\.isEmpty \? entwurfAktiv \|\| m\.ungeklaert : entwurfAktiv \{ verlassen = true; return \}/);
+  assert.match(nativ, /private var entwurfAktiv: Bool \{[^}]*\|\| mic\.hoert \|\| mic\.prueft\s+\}/);
+  // Nimmt das System die Berührung weg oder verdeckt ein anderer Bildschirm den Chat, bleibt Gesagtes in der neuen Ansicht erhalten.
+  assert.match(nativ, /if druckStartetMic && umgebung\.neu && mic\.text\.isEmpty \{ mic\.abbrechen\(\) \}/);
+  // Die alte bricht verdeckt immer ab, auch hinter Fotos, Dateien und Kamera: Sonst ginge ein ausstehender Versand noch hinaus.
+  assert.match(block(nativ, verdeckt), /\sif !umgebung\.neu \{ mic\.abbrechen\(\) \}\s+else if !\(fotosAuf \|\| dateienAuf \|\| kameraAuf\) \{ mic\.stop\(\) \}\s+\}$/);
+});
+
+test('Die Erkennung in HubaiApp.swift rechnet so wie das Modell', () => {
+  assert.match(abschnittQuelle, /if ende > 0 && ab > ende && bis > ab \{\s+davor = text\s+grenze = ende\s+\} else if !davor\.isEmpty && ab <= grenze \{[\s\S]*?guard Self\.vollstaendig\(neu, fuer: text\) else \{ return text \}\s+davor = ""\s+grenze = 0\s+\} else if neu\.split\([^\n]+\.count < aktuell\.split\([^\n]+\.count \{\s+return text\s+\}\s+aktuell = neu\s+ende = max\(ende, bis\)\s+return text/);
+  const auftrag = block(sprache, 'private func neueAufgabe()');
+  assert.match(auftrag, /!self\.fertigGemeldet, !self\.schliesst else \{ return \}/);
+  assert.match(auftrag, /ab: transkript\.segments\.first\?\.timestamp \?\? 0,\s+bis: transkript\.segments\.last\.map \{ \$0\.timestamp \+ \$0\.duration \} \?\? 0\)/);
+  assert.match(auftrag, /self\.roh\[nr\] = self\.teilText[\s\S]*?!DiktatAbschnitt\.vollstaendig\(t, fuer: self\.teilText\) \{\s+self\.genau\[nr\] = nil/);
+  assert.match(auftrag, /if self\.nutzerStop \|\| [^\n]+\{\s+self\.abschliessen\(\)\s+\} else \{\s+(?:\/\/[^\n]+\s+)?self\.abschnittAbgeben\(\)\s+self\.anfrage\?\.endAudio\(\)\s+self\.neueAufgabe\(\)/);
+  assert.match(block(sprache, 'private func gesamt()'), /for i in 0\.\.<roh\.count \{ teile\.append\(genau\[i\] \?\? roh\[i\]\) \}\s+if stoppNr == nil && !schliesst \{ teile\.append\(teilText\) \}/);
+  assert.match(block(sprache, 'private func abschnittAbgeben()'), /let wav = aufnahme\.schneiden\(\)\s+guard stoppNr == nil else \{ return \}\s+let t = teilText\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\s+teilText = ""\s+vorabWeg\(\)\s+guard !t\.isEmpty else \{ return \}\s+roh\.append\(t\)/);
+  assert.match(block(sprache, 'private func hubaiAntwort('), /: DiktatAbschnitt\.vollstaendig\(t, fuer: roh\[nr\]\)\s+if !echoVerdacht && passt \{ genau\[nr\] = t \}\s+\}\s+guard !fertigGemeldet else \{ return \}\s+if schliesst \{\s+if offen <= 0 \{ fertigMelden\(\) \}/);
+  assert.match(block(sprache, 'func stop()'), /if stoppNr == nil, let wav = aufnahme\.schneiden\(\) \{\s+roh\.append\(teilText\)\s+stoppNr = roh\.count - 1[\s\S]*asyncAfter\(deadline: \.now\(\) \+ 1\.5\) \{\s+if self\.lauf == l \{ self\.abschliessen\(\) \}/);
+  assert.match(block(sprache, 'private func abschliessen()'), /if stoppNr == nil \{ abschnittAbgeben\(\) \}\s+schliesst = true\s+stopIntern\(\)\s+if offen <= 0 \{ return fertigMelden\(\) \}/);
+});
+
+// Meldungen des iPhones zu einem Erkennungsauftrag: [Text, Beginn, Ende] in Sekunden
+const folgen = [
+  [[A, 0, 0], [B, 0, 0]],
+  [[A, 0.2, 4], [B, 3.9, 6]],
+  [[A, 0.2, 4], [B, 4.5, 6], [`${A} ${B} C1`, 0.2, 7]],
+  [[A, 0, 0], ['B1 B2', 0, 0]],
+  [['A1 A2', 0, 2], ['B1 B2', 4, 6], ['A1 X2 B1 B2 C1 C2', 0, 9], ['a1, a2. B1 B2 C1', 0, 9]],
+  [['', 0, 0], [' Ä1  Ä2 ', 0, 1], ['ä1 Ä2 3', 0, 2], ['4', 3, 4], ['Ä1', 0, 1]],
+];
+const gewuerfelt = (() => {
+  let z = 1;
+  const wurf = n => (z = z * 48271 % 2147483647) % n;
+  const worte = ['A1', 'A2', 'a2,', 'B1', 'B2.', 'Ä1'];
+  return Array.from({ length: 500 }, () => Array.from({ length: 2 + wurf(5) }, () => {
+    const ab = wurf(8) / 2;
+    return [Array.from({ length: wurf(5) }, () => worte[wurf(worte.length)]).join(' '), ab, ab + wurf(6) / 2];
+  }));
+})();
+
+test('DiktatAbschnitt im echten Swift-Code rechnet wie das Modell', { timeout: 300_000 }, t => {
+  const alle = [...folgen, ...gewuerfelt].map(folge => {
+    const abschnitt = new Abschnitt();
+    return folge.map(([text, ab, bis]) => ({ text, ab, bis, danach: abschnitt.uebernehmen(text, ab, bis) }));
+  });
+  const r = swiftLauf({
+    'Abschnitt.swift': 'import Foundation\n' + abschnittQuelle.replace('private struct', 'struct'),
+    'folgen.json': JSON.stringify(alle),
+    'Lauf.swift': String.raw`import Foundation
+struct Meldung: Decodable {
+    let text, danach: String
+    let ab, bis: Double
+}
+@main struct Lauf {
+    static func main() throws {
+        let folgen = try JSONDecoder().decode([[Meldung]].self, from: Data(contentsOf: URL(fileURLWithPath: "folgen.json")))
+        for folge in folgen {
+            var abschnitt = DiktatAbschnitt()
+            for m in folge {
+                let ist = abschnitt.uebernehmen(m.text, ab: m.ab, bis: m.bis)
+                precondition(ist == m.danach, "\(ist) bei \(m) in \(folge)")
+            }
+        }
+        print("DiktatAbschnitt ok, \(folgen.count) Folgen")
+    }
+}
+`,
+  });
+  if (!r) return t.skip('Kein Swift-Übersetzer');
+  assert.equal(r.code, 0, r.aus.slice(-3000)); assert.match(r.aus, /DiktatAbschnitt ok/);
+});
+
+// Ab hier: Verluste in der Erkennung selbst. Sie ist für diesen Auftrag gesperrt (5c26627578), darum halten die Tests nur fest,
+// was heute fehlt. Wird sie nach einer Freigabe berichtigt, schlagen sie an, und ihre Erwartungen gehören umgedreht.
+
+test('Befund 1, nur gemeldet: Liefert das iPhone nach einer Pause nur das Neue ohne klar spätere Zeit, verschwindet der Text davor', () => {
+  const nachPause = (zeitA, zeitB, hubai) => {
+    const d = diktat();
+    d.e.ton.push(A);
+    d.e.iphone(A, ...zeitA);
+    d.e.ton.push(B);
+    d.e.iphone(B, ...zeitB);
+    const imFeld = d.c.feld;
+    d.stopp();
+    d.e.auftragEnde();
+    d.e.hubai(0, hubai);
+    return [imFeld, d.c.eingabe];
+  };
+  assert.deepEqual(nachPause([0.2, 4], [4.5, 6], null), [`${A} ${B}`, `${A} ${B}`], 'klar getrennte Zeiten: alles da');
+  for (const [zeitA, zeitB] of [[[0, 0], [0, 0]], [[0.2, 4], [3.9, 6]]]) {   // ohne Zeitangaben, dann knapp überlappend
+    assert.deepEqual(nachPause(zeitA, zeitB, null), [B, B], 'ohne Verbindung fehlt A für immer');
+    assert.deepEqual(nachPause(zeitA, zeitB, `${A} B1 X2 B3`), [B, B], 'mit Verbindung auch, sobald hubai ein Wort anders hört (Befund 4)');
+    assert.deepEqual(nachPause(zeitA, zeitB), [B, `${A} ${B}`], 'nur wenn hubai jedes Wort gleich hört, kommt A am Ende zurück');
+  }
+});
+
+test('Befund 2, nur gemeldet: Ändert das iPhone nach einer Pause ein früheres Wort, fehlt alles, was er danach sagt', () => {
+  const d = diktat();
+  d.e.iphone('A1 A2', 0, 2);
+  d.e.iphone('B1 B2', 4, 6);
+  assert.equal(d.c.feld, 'A1 A2 B1 B2');
+  d.e.iphone('A1 X2 B1 B2 C1 C2', 0, 9);
+  d.e.iphone('A1 X2 B1 B2 C1 C2 D1 D2', 0, 12);
+  assert.equal(d.c.feld, 'A1 A2 B1 B2', 'C und D meldet das iPhone, sie werden aber abgewiesen');
+});
+
+test('Befund 3, nur gemeldet: Erkennt das iPhone bis zu einer Pause nichts, wird auch die Aufnahme davon weggeworfen', () => {
+  const d = diktat();
+  d.spricht(A, false);
+  d.pause();
+  d.spricht(B);
+  d.stopp();
+  d.e.auftragEnde();
+  d.e.hubai(0);
+  assert.deepEqual([d.c.eingabe, d.e.anHubai], [B, [B]], 'hubai bekommt A nie zu hören');
+  const amStopp = diktat();
+  amStopp.spricht(A, false);
+  amStopp.stopp();
+  amStopp.e.abschliessen();
+  amStopp.e.hubai(0);
+  assert.equal(amStopp.c.eingabe, A, 'direkt vor Stopp geht dieselbe Aufnahme noch an hubai');
+});
+
+test('Befund 4, nur gemeldet: Hört hubai ein Wort anders als das iPhone, zählt sein ganzer Abschnitt nicht', () => {
+  const abschnitt = hubai => {
+    const d = diktat();
+    d.e.ton.push(A, B, C);
+    d.e.iphone(`${A} ${C}`, 0.2, 9);   // B ist dem iPhone entgangen
+    d.stopp();
+    d.e.auftragEnde();
+    d.e.hubai(0, hubai);
+    return d.c.eingabe;
+  };
+  assert.equal(abschnitt(), `${A} ${B} ${C}`);
+  assert.equal(abschnitt(`A1 X2 A3 ${B} ${C}`), `${A} ${C}`, 'B hat hubai gehört, es kommt trotzdem nicht an');
+});
+
+test('Befund 5, nur gemeldet: Vom iPhone zählt nach Stopp nur, was in 1,5 Sekunden kommt. Ohne Verbindung fehlt der Rest', () => {
+  const d = diktat();
+  d.spricht(A);
+  d.spricht(B, false);
+  d.stopp();
+  d.e.abschliessen();   // 1,5 Sekunden sind um.
+  d.erkennt();
+  d.e.hubai(0, null);
+  assert.equal(d.c.eingabe, A);
+});

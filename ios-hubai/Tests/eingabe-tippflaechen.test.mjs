@@ -33,7 +33,7 @@ test('Kamera steht im Plus-Menü, ein einziges stabiles Schreibfeld in einer ode
   assert.ok(feld);
   // Vier feste Teile: Der Wechsel zwischen einer und zwei Zeilen ordnet nur um, das Feld behält Fokus und Entwurf.
   assert.equal(feld.match(/^ {24}\S/gm).filter(z => !z.trim().startsWith('.')).length, 4);
-  assert.match(feld, /TextField\("Frag Hubai", text: \$eingabe, axis: \.vertical\)[^]*\.focused\(\$fokus\)[^]*anhangMenue\s+ZStack\(alignment: \.leading\) \{ if !eng \{ kiKnopf[^\n]*\s+eingabeAktionen/);
+  assert.match(feld, /TextField\(mic\.hoert \? hoerHinweis : "Frag Hubai", text: feldText, axis: \.vertical\)[^]*\.focused\(\$fokus\)[^]*anhangMenue\s+ZStack\(alignment: \.leading\) \{ if !eng \{ kiKnopf[^\n]*\s+eingabeAktionen/);
   assert.match(bausteine, /struct EingabeAnordnung: Layout[^]*guard subviews\.count == 4/);
   assert.doesNotMatch(bereich, /kameraAuf/);
   assert.match(bereich, /private var kameraFrei: Bool \{\s*!mikroBeruehrt && !druck\.aktiv && !mic\.hoert && !mic\.prueft && !mic\.sendenNachStopp\s*\}/);
@@ -52,15 +52,15 @@ test('Kamera steht im Plus-Menü, ein einziges stabiles Schreibfeld in einer ode
   }
 });
 
-test('Schreibfläche – kurze Ansicht bei Diktat, Tastatur und großer Schrift behält alle Eingaben', () => {
+test('Schreibfläche – das Diktat bekommt dieselben Zeilen wie das Schreiben, kurz nur mit Tastatur, Anhang und Fehler', () => {
   const zeilen = swift.split('private var zeilenImEntwurf: Int {')[1]?.split('\n    }')[0] ?? '';
-  assert.match(zeilen, /schriftstufe\.isAccessibilitySize \{\s*let eng = mic\.hoert \|\| !anhangEntwuerfe\.isEmpty \|\| entwurfFehler != nil\s*return fokus && eng \? 1 : 2/);
-  assert.match(zeilen, /mic\.hoert \{ return fokus \? 2 : 4 \}/);
-  assert.match(zeilen, /return 6/);
-  assert.match(bereich, /TextField\("Frag Hubai", text: \$eingabe, axis: \.vertical\)\s*\.lineLimit\(1\.\.\.zeilenImEntwurf\)/);
+  assert.match(zeilen, /let eng = fokus && \(!anhangEntwuerfe\.isEmpty \|\| entwurfFehler != nil\)\s*if schriftstufe\.isAccessibilitySize \{ return eng \? 1 : 2 \}\s*return eng \? 3 : 6\s*$/);
+  // Kürzer war es beim Diktat nur, weil Aufnahmezeile und Vorschau darüber Platz brauchten.
+  assert.doesNotMatch(zeilen, /mic\./);
+  assert.match(bereich, /TextField\(mic\.hoert \? hoerHinweis : "Frag Hubai", text: feldText, axis: \.vertical\)\s*\.lineLimit\(1\.\.\.zeilenImEntwurf\)/);
   assert.doesNotMatch(bereich, /eingabe\s*=|eingabe\.prefix|mic\.text\s*=/);
-  assert.match(bereich, /if diktatKompakt[\s\S]*Text\(verbatim: mic\.text\)[\s\S]*\.truncationMode\(\.head\)/);
-  assert.match(bereich, /if !diktatKompakt && mic\.hoert && !mic\.text\.isEmpty/);
+  assert.match(bereich, /if mic\.hoert && !umgebung\.neu \{[\s\S]*?if !mic\.text\.isEmpty \{\s*Text\(mic\.text\)[^\n]*\.truncationMode\(\.head\)/);
+  assert.equal(bereich.match(/Text\((?:verbatim: )?mic\.text\)/g).length, 1, 'gekürzt nur noch in der alten Ansicht');
   assert.match(bereich, /ScrollView\(\.vertical\) \{\s*eingabeFehler\.frame\(maxWidth: \.infinity, alignment: \.leading\)\s*\}\s*\.frame\(height: 56\)/);
 });
 

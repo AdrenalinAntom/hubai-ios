@@ -2001,11 +2001,11 @@ final class ChatModell: ObservableObject {
         }
     }
 
-    /// Mindestens so lange, wie man zum Lesen braucht
-    func melden(_ t: String, _ mindestens: Double = 1.8) {
+    /// Mindestens so lange, wie man zum Lesen braucht. stumm: ohne Ansage, denn sie käme mit in eine laufende Aufnahme.
+    func melden(_ t: String, _ mindestens: Double = 1.8, stumm: Bool = false) {
         let sekunden = max(mindestens, min(8, Double(t.count) * 0.06))
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { hinweis = t }
-        Ansage.sagen(t)
+        if !stumm { Ansage.sagen(t) }
         let jetzt = t
         DispatchQueue.main.asyncAfter(deadline: .now() + sekunden) { [weak self] in if self?.hinweis == jetzt { withAnimation(.easeOut(duration: 0.25)) { self?.hinweis = nil } } }
     }
@@ -2340,12 +2340,16 @@ struct ChatAnsicht: View {
     @State private var ausSprache = false
     @ObservedObject private var mic: ChatMikro
     @ObservedObject private var vorleser = Vorleser.shared
-    // Im neuen Chat beendet nur ein eigener Tipp auf Stopp oder den Pfeil das Diktat.
+    // Im neuen Chat beendet nur er selbst das Diktat: mit Stopp, mit dem Pfeil oder mit „Verwerfen“, nie durch Tippen.
     @GestureState private var mikroBeruehrt = false
     @State private var druck = MikroDruck()
     @State private var druckStart = Date()
     @State private var druckStartetMic = false
     @State private var diktatVergleich: DiktatStand?
+    @State private var diktatOrt = DiktatFeld.Ort()
+    @State private var abgewiesen: String?     // Änderung an den erkannten Wörtern, nur für einen Durchgang (feldText)
+    @State private var abweisungen = 0         // zählt sie, damit auch zweimal dieselbe wieder verschwindet
+    @State private var holtZurueck: String?    // Sprachnachricht, die fertig mitgeschrieben ins Feld kommt statt hinauszugehen
     @FocusState private var fokus: Bool
     @State private var seitenleiste = false
     @State private var threadsAuf = false   // die Leiste zeigt die Threads dieses Projekts und kommt von rechts
@@ -2685,7 +2689,10 @@ struct ChatAnsicht: View {
             fokusFolge &+= 1
             sprungFolge &+= 1
             m.stopp()
-            if !umgebung.neu || !(fotosAuf || dateienAuf || kameraAuf) { mic.abbrechen() }
+            // Verdeckt ist nicht verworfen: Das Gesagte kommt ins Feld. Schließt der Chat, beendet ChatController alles.
+            // Nur die alte Ansicht bricht wie bisher ab, sonst ginge nach langem Druck ein ausstehender Versand noch hinaus.
+            if !umgebung.neu { mic.abbrechen() }
+            else if !(fotosAuf || dateienAuf || kameraAuf) { mic.stop() }
         }
     }
 
@@ -2810,13 +2817,13 @@ struct ChatAnsicht: View {
         weggehen()
     }
     private func weggehen() {
+        mic.abbrechen()
         if m.rueckweg.isEmpty { umgebung.schliessen(); return }
         Vorleser.shared.stopp()
         entwurfVerwerfen()
         withAnimation(.easeOut(duration: 0.2)) { _ = m.zurueck() }
     }
     private func entwurfVerwerfen() {
-        mic.abbrechen()
         for laeuft in anhangLeser.values { laeuft.cancel() }
         eingabe = ""; anhangEntwuerfe = []; links = []; entwurfFehler = nil; ausSprache = false
     }
@@ -3526,10 +3533,9 @@ struct ChatAnsicht: View {
 
     @ViewBuilder private func sendeKnoepfe(_ z: SendeZustand, _ k: String) -> some View {
         if z == .mitschrift {
-            Button {
-                mic.abbrechen(auchAbgabe: true)
-                m.diktatZurueck(k)
-            } label: { sendeText("Zurück ins Feld") }
+            // Erst zu Ende mitschreiben, sonst fehlten die letzten Worte. Zurück ins Feld bringt sie diktatFertig.
+            Button { holtZurueck = k } label: { sendeText(holtZurueck == k ? "Kommt gleich zurück …" : "Zurück ins Feld") }
+                .disabled(holtZurueck == k)
         }
         if z.kannPruefen { Button { Task { await m.sendungPruefen(k) } } label: { sendeText("Status prüfen") } }
         if z.kannErneut { Button { Task { await m.sendungErneut(k) } } label: { sendeText("Erneut senden") } }
@@ -3971,32 +3977,17 @@ struct ChatAnsicht: View {
                 }
                 if geteiltDabei, !anhangEntwuerfe.isEmpty || !links.isEmpty { geteilteZeilen }
                 else if !anhangEntwuerfe.isEmpty || (!umgebung.neu && hochladend > 0) { anhangStreifen }
-                if mic.hoert {
+                // Nur die alte Ansicht hat eine Aufnahmezeile mit Vorschau. Im neuen Aussehen steht das Diktat gleich im Feld.
+                if mic.hoert && !umgebung.neu {
                     HStack(spacing: 6) {
                         Image(systemName: "waveform").font(.system(size: 16)).foregroundColor(.red).scaleEffect(1 + CGFloat(mic.pegel) * 0.4).animation(.easeOut(duration: 0.1), value: mic.pegel)
                             .accessibilityHidden(true)
-                        if diktatKompakt && !mic.text.isEmpty {
-                            if mic.prueft {
-                                Text("Prüfung").font(.caption).foregroundColor(stil.leise)
-                                    .layoutPriority(1).accessibilityHidden(true)
-                            }
-                            Text(verbatim: mic.text).font(.caption).foregroundColor(stil.leise)
-                                .lineLimit(1).truncationMode(.head)
-                                .accessibilityLabel(aufnahmeHinweis).accessibilityValue(Text(verbatim: mic.text))
-                        } else {
-                            Text(aufnahmeStatus).font(.caption).foregroundColor(stil.leise)
-                                .accessibilityLabel(aufnahmeHinweis)
-                        }
-                        if umgebung.neu {
-                            Spacer(minLength: 0)
-                            verwerfenKnopf.foregroundColor(.red)
-                        }
+                        Text(aufnahmeHinweis).font(.caption).foregroundColor(stil.leise)
                     }
                     .padding(.horizontal, 4)
-                }
-                // Eine späte Teilmeldung darf keine Tastatureingabe ersetzen.
-                if !diktatKompakt && mic.hoert && !mic.text.isEmpty {
-                    Text(mic.text).font(.footnote).lineLimit(2).truncationMode(.head).foregroundColor(stil.leise)
+                    if !mic.text.isEmpty {
+                        Text(mic.text).font(.footnote).lineLimit(2).truncationMode(.head).foregroundColor(stil.leise)
+                    }
                 }
                 if umgebung.neu {
                     // Eine Zeile, solange nichts passiert. Beim Schreiben rückt das Feld nach oben und die KI kommt dazu (Vorbild Claude-App).
@@ -4004,17 +3995,20 @@ struct ChatAnsicht: View {
                     let eng = eingabeEng
                     let anordnung = EingabeAnordnung(eng: eng)
                     anordnung {
-                        TextField("Frag Hubai", text: $eingabe, axis: .vertical)
+                        TextField(mic.hoert ? hoerHinweis : "Frag Hubai", text: feldText, axis: .vertical)
                             .lineLimit(1...zeilenImEntwurf).multilineTextAlignment(.leading)
                             .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
                             .focused($fokus).foregroundColor(stil.text)
+                            .accessibilityHint(mic.hoert ? aufnahmeHinweis : "")
+                            .onChange(of: abweisungen) { _ in abgewiesen = nil }
+                            .background { FeldEnde(diktat: mic.hoert ? mic.text : nil) }
                             .padding(.horizontal, 8).padding(.vertical, 4)
                         anhangMenue
                         ZStack(alignment: .leading) { if !eng { kiKnopf.transition(.opacity) } }
                         eingabeAktionen
                     }
                 } else {
-                    TextField(mic.hoert ? (mic.bereit && !mic.prueft ? "Ich höre zu …" : aufnahmeHinweis) : "Nachricht an Hubai", text: $eingabe, axis: .vertical)
+                    TextField(mic.hoert ? hoerHinweis : "Nachricht an Hubai", text: $eingabe, axis: .vertical)
                         .lineLimit(1...8)
                         .focused($fokus)
                         .foregroundColor(stil.text)
@@ -4082,24 +4076,16 @@ struct ChatAnsicht: View {
     }
 
     // Nur die sichtbare Höhe des scrollbaren Felds ändern. Fokus und Entwurf bleiben am selben Feld.
+    // Beim Diktat gilt dasselbe wie beim Schreiben, denn darüber steht nichts Eigenes mehr.
     private var zeilenImEntwurf: Int {
-        if schriftstufe.isAccessibilitySize {
-            let eng = mic.hoert || !anhangEntwuerfe.isEmpty || entwurfFehler != nil
-            return fokus && eng ? 1 : 2
-        }
-        if mic.hoert { return fokus ? 2 : 4 }
-        if fokus && (!anhangEntwuerfe.isEmpty || entwurfFehler != nil) { return 3 }
-        return 6
+        let eng = fokus && (!anhangEntwuerfe.isEmpty || entwurfFehler != nil)
+        if schriftstufe.isAccessibilitySize { return eng ? 1 : 2 }
+        return eng ? 3 : 6
     }
 
-    private var diktatKompakt: Bool {
-        umgebung.neu && fokus && mic.hoert && mic.bereit
-    }
-
-    private var aufnahmeStatus: String {
-        guard umgebung.neu, schriftstufe > .large else { return aufnahmeHinweis }
-        if mic.prueft { return "Prüfung" }
-        return mic.bereit ? "Aufnahme" : "Startet …"
+    /// Im leeren Feld während der Aufnahme: Ab wann er sprechen kann
+    private var hoerHinweis: String {
+        mic.bereit && !mic.prueft ? "Ich höre zu …" : aufnahmeHinweis
     }
 
     // Auch vor Aufnahmebeginn und zwischen Stopp und Rückmeldung schützen.
@@ -4138,6 +4124,9 @@ struct ChatAnsicht: View {
             Button { if hatAnhangplatz() { dateienAuf = true } } label: { Label("Dateien", systemImage: "folder") }
             // Solange das Feld eine Zeile ist, steht die KI-Wahl nur hier.
             if umgebung.neu { Section { Menu { kiAuswahl(m.menueStand) } label: { Label("KI: \(kiName)", systemImage: "cpu") } } }
+            if umgebung.neu && mic.hoert {
+                Section { Button(role: .destructive) { diktatVerwerfen() } label: { Label("Diktat verwerfen", systemImage: "trash") } }
+            }
         } label: {
             Image(systemName: hochladend > 0 ? "hourglass" : "plus")
                 .font(.system(size: 17, weight: .semibold))
@@ -4252,7 +4241,11 @@ struct ChatAnsicht: View {
         let grund = fehler ?? (leer ? "Ich habe nichts verstanden. Dein Entwurf bleibt erhalten." :
             text.utf16.count > 20000 ? "Bitte höchstens 20.000 Zeichen pro Nachricht senden." : nil)
         if let grund { return m.diktatZurueck(kennung, text: text, grund: grund) }
-        Task { await m.diktatSenden(kennung, text) }
+        // Der Rücknahmetipp kann noch zwischen Abschluss und Task-Start eintreffen.
+        Task { @MainActor in
+            if holtZurueck == kennung { return m.diktatZurueck(kennung, text: text) }
+            await m.diktatSenden(kennung, text)
+        }
     }
 
     private var sendenKnopf: some View {
@@ -4351,7 +4344,8 @@ struct ChatAnsicht: View {
             // Bei einer Systemunterbrechung kann onEnded ausbleiben.
             guard !aktiv, druck.aktiv else { return }
             druck = MikroDruck()
-            if druckStartetMic && umgebung.neu { mic.abbrechen() }
+            // Hat er schon etwas gesagt, läuft die Aufnahme weiter wie nach dem Loslassen.
+            if druckStartetMic && umgebung.neu && mic.text.isEmpty { mic.abbrechen() }
         }
         // Beim Prüfen die laufende Geste erhalten, auch wenn ein zweiter
         // Finger den Pfeil gedrückt hat. stop() ignoriert weitere Stopps.
@@ -4368,6 +4362,12 @@ struct ChatAnsicht: View {
                 mic.halten = false
             }
         }
+        // Für VoiceOver, was sonst das Wischen nach links macht
+        .accessibilityActions {
+            if umgebung.neu && mic.hoert { Button("Diktat verwerfen") { diktatVerwerfen() } }
+        }
+        // Erst nach dem Stopp, sonst käme die Ansage mit in die Aufnahme.
+        .onChange(of: mic.prueft) { an in if an && umgebung.neu { Ansage.sagen("Diktat wird geprüft") } }
         .transition(tastenWechsel)
     }
 
@@ -4375,16 +4375,149 @@ struct ChatAnsicht: View {
         guard !mic.abgegeben else { m.melden(ChatModell.mitschriftHinweis); return }
         // In der alten Ansicht kann schon das Loslassen den Versand auslösen.
         diktatVergleich = umgebung.neu ? nil : diktatStand
+        diktatOrt = DiktatFeld.Ort()
         fokus = false
         Vorleser.shared.stopp()
         mic.start { text, fehler in micFertig(text, fehler: fehler) }
     }
 
+    /// Nur das Gesprochene geht weg. Der Entwurf von vorher steht noch da, denn Zwischenstände kommen nie hinein.
+    private func diktatVerwerfen() {
+        guard mic.hoert else { return }   // Im offenen Menü kann der Abschluss schon da sein, dann ist nichts mehr zu verwerfen.
+        druck.verwerfen()
+        mic.abbrechen()
+        Ansage.sagen("Diktat verworfen")
+    }
+
     // Den Entwurf und das gelieferte Diktat unverändert verbinden.
     private func mitDiktat(_ text: String, nach entwurf: String) -> String {
-        guard let letztes = entwurf.last, let erstes = text.first else { return entwurf + text }
-        let trennen = !letztes.isWhitespace && !erstes.isWhitespace && !",.;:!?…)".contains(erstes)
-        return entwurf + (trennen ? " " : "") + text
+        DiktatFeld(entwurf: entwurf, ort: diktatOrt, diktat: text).text
+    }
+
+    /// Entwurf und laufendes Diktat, wie sie zusammen im Eingabefeld stehen. Das Diktat ist darin ein eigener Abschnitt:
+    /// Jede neue Meldung ersetzt genau ihn, was er selbst davor oder dahinter schreibt, bleibt.
+    private struct DiktatFeld: Equatable {
+        /// Wo es im Entwurf steht. Vom Ende her gezählt, denn eine zurückgenommene Nachricht kommt vorn dazu.
+        struct Ort: Equatable {
+            var hinten = 0        // so viele Zeichen des Entwurfs stehen hinter dem Diktat
+            var buendig = false   // er hat direkt davor geschrieben, dann kommt kein Leerzeichen von selbst dazu
+            // Beim Tippen in den automatisch erzeugten Zwischenraum gehört
+            // höchstens der letzte Abstand zur Anzeige. Innere Wortgrenzen
+            // sind immer Teil des eingegebenen Texts.
+            var anzeigeAbstand: Bool?
+        }
+        var entwurf: String
+        var ort = Ort()
+        var diktat = ""
+
+        private var davor: String { String(entwurf.dropLast(ort.hinten)) }
+        private var danach: String { String(entwurf.suffix(ort.hinten)) }
+        private var bisDiktat: String {
+            if let abstand = ort.anzeigeAbstand {
+                return davor + (abstand && !diktat.isEmpty ? " " : "") + diktat
+            }
+            return ort.buendig ? davor + diktat : Self.verbinden(davor, diktat)
+        }
+        var text: String { bisDiktat + danach }
+
+        static func verbinden(_ entwurf: String, _ text: String) -> String {
+            guard let letztes = entwurf.last, let erstes = text.first else { return entwurf + text }
+            let trennen = !letztes.isWhitespace && !erstes.isWhitespace && !",.;:!?…)".contains(erstes)
+            return entwurf + (trennen ? " " : "") + text
+        }
+
+        // Ausschließlich den Abstand unmittelbar vor der Erkennung ausblenden.
+        // So bleiben die Wörter im Entwurf auch nach Abbruch getrennt, egal
+        // in wie vielen Änderungen die Tastatur den Text geschickt hat.
+        private func vorDemDiktat(_ vorn: String) -> DiktatFeld {
+            var direkt = DiktatFeld(entwurf: vorn + danach, ort: Ort(hinten: ort.hinten, buendig: true), diktat: diktat)
+            guard ort.anzeigeAbstand != nil || bisDiktat != davor + diktat else { return direkt }
+            guard vorn.last == " " else {
+                // Er hat den Abstand gelöscht oder tippt direkt vor das erste
+                // erkannte Wort. Ein späterer Abstand darf nur im zweiten Fall
+                // wieder zum Diktat gehören.
+                if vorn != davor { direkt.ort.anzeigeAbstand = false }
+                return direkt
+            }
+            var feld = DiktatFeld(entwurf: String(vorn.dropLast()) + danach, ort: Ort(hinten: ort.hinten), diktat: diktat)
+            if feld.bisDiktat != vorn + diktat {
+                // Alle weiteren Leerzeichen sind ausdrücklich eingegeben.
+                feld.ort.buendig = true
+                feld.ort.anzeigeAbstand = true
+            }
+            return feld
+        }
+
+        /// Übernimmt, was er vor oder hinter das Diktat getippt hat. Danach ist `text` genau das.
+        /// false: Er hat die erkannten Wörter selbst geändert. Dann bleibt hier alles, wie es war.
+        mutating func tippen(_ neu: String) -> Bool {
+            guard !diktat.isEmpty else { self = DiktatFeld(entwurf: neu); return true }
+            let alt = text
+            if neu == alt { return true }
+            let kuerzer = neu.count < alt.count
+            let dahinter = String(neu.dropFirst(bisDiktat.count)), vorn = String(neu.dropLast((diktat + danach).count))
+            var hinten = DiktatFeld(entwurf: davor + dahinter, ort: ort, diktat: diktat)
+            hinten.ort.hinten = dahinter.count
+            let vorne = vorDemDiktat(vorn)
+            // Bei Wiederholungen kann derselbe Text zu zwei Positionen passen.
+            // Ohne Cursorposition keine davon als Diktat überschreiben.
+            if hinten.text == neu {
+                guard vorne.text != neu || hinten.ort.hinten == vorne.ort.hinten else { return false }
+                // Beim Kürzen könnte die Tastatur auch einen Teil des Diktats
+                // entfernt haben. Bleibt der alte Schluss bis hinein ins Diktat
+                // gleich, ist nicht klar, welche Zeichen wirklich weg sollten.
+                let schluss = dahinter.count + 1
+                if kuerzer && alt.suffix(schluss) == neu.suffix(schluss) { return false }
+                self = hinten
+            } else if vorne.text == neu {
+                // Spiegelbildlich am Anfang, z. B. „Nein Nein“ wird zu „Nein“.
+                // Ohne die Auswahl im Feld lässt sich die Löschung nicht zuordnen.
+                let anfang = vorn.count + 1
+                if kuerzer && alt.prefix(anfang) == neu.prefix(anfang) { return false }
+                self = vorne
+            } else { return false }
+            return true
+        }
+    }
+
+    private var diktatFeld: DiktatFeld { DiktatFeld(entwurf: eingabe, ort: diktatOrt, diktat: mic.hoert ? mic.text : "") }
+
+    /// Was im neuen Eingabefeld steht. Zwischenstände sind nur Anzeige, in den Entwurf kommt erst der Abschluss (micFertig).
+    private var feldText: Binding<String> {
+        guard mic.hoert else { return $eingabe }
+        // Er tippt in das, was er sieht. Bis der Buchstabe ankommt, kann schon die nächste Meldung da sein.
+        let gezeigt = diktatFeld
+        // Abgewiesenes steht für einen Durchgang im Wert und geht dann wieder. Ohne diesen Wechsel ließe SwiftUI es im Feld stehen.
+        let versuch = abgewiesen
+        return Binding(get: { versuch ?? diktatFeld.text }, set: { feldAendern($0, gezeigt: gezeigt) })
+    }
+
+    /// Davor und dahinter schreibt er frei. Die erkannten Wörter ändert bis zum Abschluss nur die Erkennung, denn die nächste
+    /// Meldung würde seine Fassung überschreiben. Tippt er hinein, läuft das Diktat weiter und ein Hinweis sagt, wie es geht.
+    private func feldAendern(_ neu: String, gezeigt: DiktatFeld) {
+        guard neu != gezeigt.text else { return }
+        var stand = gezeigt
+        let daneben = stand.tippen(neu)
+        guard mic.hoert else {
+            // Eben fertig geworden, das Feld zeigte noch den Stand davor: Der fertige Text gilt, sein Buchstabe kommt dazu.
+            // Schon abgeschickt oder verworfen: Von dort kommt nichts zurück.
+            var fertig = gezeigt
+            fertig.diktat = mic.text
+            if eingabe == gezeigt.text { eingabe = neu }
+            else if daneben, eingabe == fertig.text { stand.diktat = mic.text; eingabe = stand.text }
+            return
+        }
+        // Ein überholter Feldwert darf zwischenzeitlich eingetippten oder
+        // zurückgeholten Text nicht ersetzen. Die Erkennung selbst darf weiterlaufen.
+        guard daneben, eingabe == gezeigt.entwurf, diktatOrt == gezeigt.ort else {
+            abgewiesen = neu
+            abweisungen += 1
+            fokus = false   // Der Cursor steht danach am Ende, die nächsten Buchstaben landeten sonst hinter dem Diktat.
+            m.melden(aufnahmeHinweis, stumm: !mic.prueft)
+            return
+        }
+        eingabe = stand.entwurf
+        diktatOrt = stand.ort
     }
 
     private struct DiktatStand {
@@ -4418,6 +4551,7 @@ struct ChatAnsicht: View {
         }
         if umgebung.neu {
             entwurfFehler = fehler ?? (hatText ? nil : "Ich habe nichts verstanden. Dein Entwurf bleibt erhalten.")
+            if fehler == nil, hatText, !direkt { Ansage.sagen("Diktat steht im Eingabefeld") }
         } else if let fehler {
             m.fehler = fehler
         }
@@ -4844,6 +4978,66 @@ private struct PegelRing: View {
     }
 }
 
+/// Hält beim Diktieren das Ende im Eingabefeld sichtbar. SwiftUI kann ein Textfeld nicht selbst blättern, darum sucht diese
+/// leere Ansicht dahinter das UITextView davor. Findet sie es nicht, steht trotzdem alles im Feld und er blättert von Hand.
+private struct FeldEnde: UIViewRepresentable {
+    /// nil: kein Diktat. Auch dieser Wechsel zählt, denn dann steht der fertige Text im Feld.
+    let diktat: String?
+
+    func makeUIView(context: Context) -> Marke {
+        let marke = Marke()
+        marke.isUserInteractionEnabled = false
+        return marke
+    }
+
+    func updateUIView(_ marke: Marke, context: Context) {
+        guard marke.diktat != diktat else { return }
+        marke.diktat = diktat
+        marke.faellig = true
+        // Gleich beim Umbruch, damit nichts springt, und einmal danach, falls das Feld seinen Text erst dann hat.
+        marke.setNeedsLayout()
+        DispatchQueue.main.async { marke.blaettern(); marke.faellig = false }
+    }
+
+    final class Marke: UIView {
+        var diktat: String?
+        var faellig = false
+        private weak var gefunden: UITextView?
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if faellig || diktat != nil { blaettern() }
+        }
+
+        func blaettern() {
+            guard let feld = textfeld, !feld.isTracking, !feld.isDecelerating else { return }
+            feld.layoutIfNeeded()
+            let laenge = feld.text.utf16.count
+            // Schreibt er gerade selbst, bleibt sein Cursor im Blick, sonst das Ende.
+            let stelle = feld.isFirstResponder ? feld.selectedRange : NSRange(location: max(0, laenge - 1), length: min(1, laenge))
+            UIView.performWithoutAnimation { feld.scrollRangeToVisible(stelle) }
+        }
+
+        private var textfeld: UITextView? {
+            if let gefunden, gefunden.window != nil { return gefunden }
+            // Nur im eigenen Bildschirm: Im selben Fenster können Blätter mit fremden Feldern darüber liegen.
+            var halter: UIResponder? = self
+            while let h = halter, !(h is UIViewController) { halter = h.next }
+            guard let bildschirm = (halter as? UIViewController)?.viewIfLoaded else { return nil }
+            var offen: [UIView] = [bildschirm]
+            while let v = offen.popLast() {
+                if let t = v as? UITextView, t.isEditable, t.convert(t.bounds, to: self).intersects(bounds) {
+                    gefunden = t
+                    return t
+                }
+                // In einer Blätterfläche steht es nie, dort liegt der womöglich lange Verlauf.
+                if !(v is UIScrollView) { offen += v.subviews }
+            }
+            return nil
+        }
+    }
+}
+
 /// Sprechen im nativen Chat: nutzt dieselbe Spracherkennung wie die Seite (Sprache.shared)
 @MainActor
 final class ChatMikro: ObservableObject {
@@ -4945,7 +5139,8 @@ final class ChatMikro: ObservableObject {
         Sprache.shared.stop()
     }
 
-    /// Ein schon abgegebenes Diktat läuft weiter, außer der Chat wird geschlossen oder er holt es zurück ins Feld.
+    /// Nur für ausdrückliches Verwerfen und das Schließen des Chats: Ein laufender Abschluss ist damit weg.
+    /// Ein schon abgegebenes Diktat läuft weiter, außer der Chat wird geschlossen.
     func abbrechen(auchAbgabe: Bool = false) {
         guard hoert || (auchAbgabe && abgegeben) else { return }
         let meine = hatMikro

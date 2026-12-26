@@ -17,11 +17,12 @@ test('Einzelchat sendet den Originaltext und behandelt nur reine Leerraum-Eingab
 });
 
 const mikro = swift.slice(swift.indexOf('private var micKnopf:'),swift.indexOf('private func abschicken(sprache:'));
-test('Vorläufige Sprache bleibt in beiden Ansichten außerhalb des Entwurfs',()=>{
+test('Vorläufige Sprache steht neu im Feld und alt darüber, in beiden Ansichten aber nie im Entwurf',()=>{
   assert.doesNotMatch(swift,/\.onChange\(of: mic\.text\)|micVorher/);
-  assert.match(swift,/if !diktatKompakt && mic\.hoert && !mic\.text\.isEmpty \{\s*Text\(mic\.text\).*lineLimit\(2\)\.truncationMode\(\.head\)[^\n]*\s*\}\s*if umgebung\.neu/);
-  assert.match(swift,/private var diktatKompakt: Bool \{\s*umgebung\.neu && fokus && mic\.hoert && mic\.bereit\s*\}/);
-  assert.match(swift,/if diktatKompakt && !mic\.text\.isEmpty \{[\s\S]*Text\(verbatim: mic\.text\)[\s\S]*?\.accessibilityValue\(Text\(verbatim: mic\.text\)\)/);
+  assert.match(swift,/if mic\.hoert && !umgebung\.neu \{[\s\S]*?if !mic\.text\.isEmpty \{\s*Text\(mic\.text\).*lineLimit\(2\)\.truncationMode\(\.head\)[^\n]*\s*\}\s*\}\s*if umgebung\.neu/);
+  // Das neue Feld zeigt Entwurf und Zwischenstand zusammen an, ohne den Zwischenstand zu speichern (diktat-feld.test.mjs).
+  assert.match(mikro,/private var feldText: Binding<String> \{\s*guard mic\.hoert else \{ return \$eingabe \}[\s\S]*?return Binding\(get: \{ versuch \?\? diktatFeld\.text \}, set: \{ feldAendern\(\$0, gezeigt: gezeigt\) \}\)/);
+  assert.equal((mikro.match(/\beingabe = /g)||[]).length,4,'beim Tippen (drei Stellen) und beim Abschluss');
   assert.match(mikro,/if hatText \{\s*eingabe = mitDiktat\(text, nach: eingabe\)/);
   assert.doesNotMatch(mikro,/let diktat = text\.trimming|eingabe = ""/);
 });

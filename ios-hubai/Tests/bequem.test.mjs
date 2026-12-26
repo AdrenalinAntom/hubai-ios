@@ -12,7 +12,8 @@ test('Ansagen gehen nur über Ansage.swift, also hintereinander und nur mit Voic
   assert.match(ansage, /guard UIAccessibility\.isVoiceOverRunning, !text\.isEmpty/);
   assert.match(ansage, /accessibilitySpeechQueueAnnouncement: true/);
   for (const [name, s] of Object.entries({ nativ, extras, app, inhalt, koppeln: lies('Koppeln.swift') })) assert.doesNotMatch(s, /UIAccessibility\.post\(notification: \.announcement/, name);
-  assert.match(nativ, /func melden\([^]*?hinweis = t \}\s+Ansage\.sagen\(t\)/);
+  assert.match(nativ, /func melden\(_ t: String, _ mindestens: Double = 1\.8, stumm: Bool = false\) \{[^]*?hinweis = t \}\s+if !stumm \{ Ansage\.sagen\(t\) \}/);
+  assert.equal(nativ.match(/, stumm: /g).length, 2, 'stumm bleibt nur ein Hinweis, der sonst mit in die Aufnahme käme');
   assert.match(nativ, /\.onChange\(of: entwurfFehler\) \{ if let f = \$0 \{ Ansage\.sagen\(f\) \} \}/);
   assert.match(nativ, /vorgaenge\[i\]\.meldung = e\.meldung\s+if hier \{ Ansage\.sagen\(e\.zustand\.text\) \}/);
 });

@@ -1,0 +1,246 @@
+// Modelle für die Diktat-Tests: Feld und Chat rechnen wie Nativ.swift, Abschnitt und Erkennung wie HubaiApp.swift.
+// Ob der Swift-Code dasselbe rechnet, prüfen diktat-feld.test.mjs und diktat-verlust.test.mjs. Kein Mikrofon, kein Netz, kein Versand.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+export const lies = pfad => readFileSync(new URL('../' + pfad, import.meta.url), 'utf8');
+export const block = (text, von) => {
+  const a = text.indexOf(von);
+  assert.ok(a >= 0, von);
+  for (let i = text.indexOf('{', a), t = 0; i < text.length; i++) {
+    if (text[i] === '{') t++;
+    if (text[i] === '}' && !--t) return text.slice(a, i + 1);
+  }
+};
+
+// Ein Zeichen wie Character in Swift, also auch 👨‍👩‍👧
+export const zeichen = s => [...new Intl.Segmenter('de', { granularity: 'grapheme' }).segment(s)].map(z => z.segment);
+const ohneAnfang = (s, n) => zeichen(s).slice(n).join('');
+const ohneEnde = (s, n) => { const z = zeichen(s); return z.slice(0, Math.max(0, z.length - n)).join(''); };
+const amEnde = (s, n) => { const z = zeichen(s); return z.slice(Math.max(0, z.length - n)).join(''); };
+const verbinden = (vor, wort) => vor + (/\S$/u.test(vor) && /^[^\s,.;:!?…)]/u.test(wort) ? ' ' : '') + wort;
+export const amSchluss = { hinten: 0, buendig: false };
+
+// DiktatFeld
+export class Feld {
+  constructor(entwurf, diktat = '', ort = amSchluss) { Object.assign(this, { entwurf, diktat, ort }); }
+  get davor() { return ohneEnde(this.entwurf, this.ort.hinten); }
+  get danach() { return amEnde(this.entwurf, this.ort.hinten); }
+  get bisDiktat() {
+    const abstand = this.ort.anzeigeAbstand;
+    if (abstand != null) return this.davor + (abstand && this.diktat ? ' ' : '') + this.diktat;
+    return this.ort.buendig ? this.davor + this.diktat : verbinden(this.davor, this.diktat);
+  }
+  vorne(vorn) {
+    const { davor, danach, diktat, ort } = this;
+    const direkt = new Feld(vorn + danach, diktat, { hinten: ort.hinten, buendig: true });
+    if (ort.anzeigeAbstand == null && this.bisDiktat === davor + diktat) return direkt;
+    if (!vorn.endsWith(' ')) {
+      if (vorn !== davor) direkt.ort.anzeigeAbstand = false;
+      return direkt;
+    }
+    const rein = vorn.slice(0, -1);
+    const normal = new Feld(rein + danach, diktat, { hinten: ort.hinten, buendig: false });
+    if (normal.bisDiktat === vorn + diktat) return normal;
+    return new Feld(rein + danach, diktat, { hinten: ort.hinten, buendig: true, anzeigeAbstand: true });
+  }
+  get text() { return this.bisDiktat + this.danach; }
+  // [Hat er nur davor oder dahinter geschrieben?, neuer Stand]
+  tippen(neu) {
+    const { davor, danach, diktat, bisDiktat, ort } = this;
+    if (!diktat) return [true, new Feld(neu)];
+    if (neu === this.text) return [true, this];
+    const dahinter = ohneAnfang(neu, zeichen(bisDiktat).length), vorn = ohneEnde(neu, zeichen(diktat + danach).length);
+    const kandidaten = [new Feld(davor + dahinter, diktat, { ...ort, hinten: zeichen(dahinter).length }), this.vorne(vorn)].filter(s => s.text.normalize() === neu.normalize());
+    const [stand, andere] = kandidaten;
+    if (andere && stand.ort.hinten !== andere.ort.hinten) return [false, this];
+    if (!stand) return [false, this];
+    const alt = zeichen(this.text), neuZ = zeichen(neu);
+    if (neuZ.length >= alt.length) return [true, stand];
+    const delta = neuZ.length - alt.length;
+    if (stand.ort.hinten !== ort.hinten || neu.startsWith(bisDiktat)) {
+      const n = Math.min(ort.hinten, stand.ort.hinten) + 1;
+      if (alt.slice(-n).join('') === neuZ.slice(-n).join('')) return [false, this];
+    } else {
+      const n = zeichen(bisDiktat).length - zeichen(diktat).length + delta + 1;
+      if (alt.slice(0, n).join('') === neuZ.slice(0, n).join('')) return [false, this];
+    }
+    return [true, stand];
+  }
+}
+
+// ChatMikro, das Eingabefeld und die Blase nach dem Pfeil
+export class Chat {
+  constructor(eingabe = '', bilder = []) {
+    Object.assign(this, { eingabe, bilder, ort: amSchluss, hoert: false, prueft: false, text: '', ausSprache: false, tastatur: false, fehler: null, hinweise: [], blase: null, gesendet: [] });
+  }
+  get diktatFeld() { return new Feld(this.eingabe, this.hoert ? this.text : '', this.ort); }
+  get feld() { return this.hoert ? this.diktatFeld.text : this.eingabe; }
+  starten() { if (!this.blase) Object.assign(this, { ort: amSchluss, text: '', hoert: true, prueft: false }); }
+  stopp() { if (this.hoert) this.prueft = true; }
+  abbrechen() { this.hoert = this.prueft = false; }
+  meldung(text) {
+    if (!this.hoert && !this.blase) return;
+    this.text = text;
+    if (this.blase) this.blase.text = new Feld(this.blase.davor, text, this.ort).text;
+  }
+  fertig(text, fehler = null) {
+    if (!this.hoert && !this.blase) return;
+    if (!fehler) this.text = text;
+    const hatText = this.text.trim() !== '', grund = fehler ?? (hatText ? null : 'nichts verstanden');
+    if (this.blase) { this.blaseFertig(grund); return; }
+    this.abbrechen();
+    if (hatText) { this.eingabe = new Feld(this.eingabe, this.text, this.ort).text; this.ausSprache = true; }
+    this.fehler = grund;
+  }
+  tippen(neu, gezeigt = this.diktatFeld) {
+    if (neu === gezeigt.text) return;
+    const [daneben, stand] = gezeigt.tippen(neu);
+    if (!this.hoert) {
+      if (this.eingabe === gezeigt.text) this.eingabe = neu;
+      else if (daneben && this.eingabe === new Feld(gezeigt.entwurf, this.text, gezeigt.ort).text) this.eingabe = new Feld(stand.entwurf, this.text, stand.ort).text;
+      return;
+    }
+    if (!daneben || this.eingabe !== gezeigt.entwurf || this.ort.hinten !== gezeigt.ort.hinten || this.ort.buendig !== gezeigt.ort.buendig || this.ort.anzeigeAbstand !== gezeigt.ort.anzeigeAbstand) {
+      this.tastatur = false;
+      this.hinweise.push(this.prueft ? 'Diktat wird geprüft' : 'Stopp zum Bearbeiten');
+      return;
+    }
+    this.eingabe = stand.entwurf;
+    this.ort = stand.ort;
+  }
+  // Pfeil während der Aufnahme: Das Feld ist frei, die Blase schreibt noch mit. Hinaus geht sie erst mit dem fertigen Text.
+  pfeil() {
+    this.blase = { davor: this.eingabe, text: this.feld, bilder: this.bilder, holen: false };
+    Object.assign(this, { eingabe: '', bilder: [], hoert: false, ausSprache: false });
+  }
+  // „Zurück ins Feld“ an dieser Blase
+  zurueck() { if (this.blase) this.blase.holen = true; }
+  blaseFertig(grund) {
+    const { davor, bilder, holen } = this.blase, text = new Feld(davor, this.text, this.ort).text;
+    this.blase = null;
+    if (!grund && !holen) { this.gesendet.push({ text, bilder }); return; }
+    this.eingabe = [text, this.eingabe].filter(Boolean).join('\n');
+    this.bilder = [...bilder, ...this.bilder];
+    this.fehler = grund;
+  }
+}
+// Buchstabe für Buchstabe, wie es die Tastatur tut
+export const schreiben = (c, stelle, text) => zeichen(text).forEach((b, i) => {
+  const z = zeichen(c.feld);
+  z.splice(stelle + i, 0, b);
+  c.tippen(z.join(''));
+});
+export const hintenSchreiben = (c, text) => schreiben(c, zeichen(c.feld).length, text);
+
+// DiktatAbschnitt.vollstaendig: Jedes Wort des Originals steht in derselben Reihenfolge im Vorschlag
+const woerter = s => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+const vollstaendig = (vorschlag, original) => {
+  const rest = woerter(vorschlag);
+  let ab = 0;
+  return woerter(original).every(wort => (ab = rest.indexOf(wort, ab) + 1) > 0);
+};
+
+// DiktatAbschnitt: was das iPhone in einem Erkennungsauftrag meldet
+export class Abschnitt {
+  davor = '';
+  aktuell = '';
+  ende = 0;
+  grenze = 0;
+  get text() { return this.davor ? this.davor + ' ' + this.aktuell : this.aktuell; }
+  uebernehmen(roh, ab, bis) {
+    const neu = roh.trim(), zahl = s => s.split(/\s+/u).filter(Boolean).length;
+    if (!neu) return this.text;
+    if (this.ende > 0 && ab > this.ende && bis > ab) {
+      this.davor = this.text;
+      this.grenze = this.ende;
+    } else if (this.davor && ab <= this.grenze) {
+      if (!vollstaendig(neu, this.text)) return this.text;
+      this.davor = '';
+      this.grenze = 0;
+    } else if (zahl(neu) < zahl(this.aktuell)) return this.text;
+    this.aktuell = neu;
+    this.ende = Math.max(this.ende, bis);
+    return this.text;
+  }
+}
+
+// Sprache, soweit es den Text eines Diktats angeht. melden(text, fertig) geht an den Chat.
+export class Erkennung {
+  roh = [];           // Text vom iPhone je Abschnitt
+  genau = {};         // Text von hubai je Abschnitt
+  teil = '';          // Text vom iPhone im laufenden Auftrag
+  ton = [];           // was der Rekorder seit dem letzten Schnitt aufgenommen hat
+  anHubai = [];       // was auf der Aufnahme ist, die hubai je Abschnitt bekommt
+  offen = 0;
+  stoppNr = null;
+  gestoppt = false;
+  schliesst = false;
+  fertig = false;
+  auftrag = new Abschnitt();
+  constructor(melden) { this.melden = melden; }
+  get gesamt() {
+    const teile = this.roh.map((text, nr) => this.genau[nr] ?? text);
+    if (this.stoppNr === null && !this.schliesst) teile.push(this.teil);
+    return teile.map(t => t.trim()).filter(Boolean).join(' ');
+  }
+  iphone(text, ab, bis) {
+    if (this.schliesst || this.fertig) return;
+    this.teil = this.auftrag.uebernehmen(text, ab, bis);
+    const nr = this.stoppNr;
+    if (nr !== null) {
+      this.roh[nr] = this.teil;
+      if (this.genau[nr] && !vollstaendig(this.genau[nr], this.teil)) delete this.genau[nr];
+    }
+    this.melden(this.gesamt, false);
+  }
+  // Das iPhone beendet seinen Auftrag: in einer Pause von selbst, sonst nach Stopp
+  auftragEnde() {
+    if (this.schliesst || this.fertig) return;
+    if (this.gestoppt) { this.abschliessen(); return; }
+    this.abgeben();
+    this.auftrag = new Abschnitt();
+  }
+  abgeben() {
+    const ton = this.schneiden();
+    if (this.stoppNr !== null) return;
+    const t = this.teil.trim();
+    this.teil = '';
+    if (!t) return;
+    this.roh.push(t);
+    if (ton) this.fragen(ton);
+  }
+  schneiden() { return this.ton.splice(0).join(' '); }
+  fragen(ton) { this.offen++; this.anHubai[this.roh.length - 1] = ton; }
+  // hubai antwortet. Ohne Angabe hat es jedes Wort der Aufnahme gehört, null heißt: keine Verbindung.
+  hubai(nr, text = this.anHubai[nr]) {
+    this.offen--;
+    if (text && vollstaendig(text, this.roh[nr])) this.genau[nr] = text;
+    if (this.fertig) return;
+    if (!this.schliesst) this.melden(this.gesamt, false);
+    else if (this.offen <= 0) this.fertigMelden();
+  }
+  stopp() {
+    this.gestoppt = true;
+    if (this.stoppNr !== null) return;
+    const ton = this.schneiden();
+    if (!ton) return;
+    this.roh.push(this.teil);
+    this.stoppNr = this.roh.length - 1;
+    this.fragen(ton);
+  }
+  // Das iPhone ist fertig, oder 1,5 Sekunden nach Stopp
+  abschliessen() {
+    if (this.schliesst || this.fertig) return;
+    if (this.stoppNr === null) this.abgeben();
+    this.schliesst = true;
+    if (this.offen <= 0) this.fertigMelden();
+    else this.melden(this.gesamt, false);
+  }
+  // Alle Antworten sind da, oder die Wartezeit auf hubai ist um
+  fertigMelden() {
+    if (this.fertig) return;
+    this.fertig = true;
+    this.melden(this.gesamt, true);
+  }
+}

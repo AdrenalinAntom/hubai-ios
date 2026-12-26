@@ -8,13 +8,18 @@ const lies = (n) => readFileSync(new URL('../' + n, import.meta.url), 'utf8');
 const nativ = lies('Hubai/Nativ.swift'), inhalt = lies('Hubai/ChatInhalt.swift'), app = lies('Hubai/HubaiApp.swift');
 const teil = (s, von, bis) => { const i = s.indexOf(von); assert.ok(i >= 0, von); return s.slice(i, s.indexOf(bis, i)); };
 
-test('Aktive Threads und gemeldete Prüfstände bleiben getrennt über der Eingabe', () => {
+test('Nur Aktivität bleibt über der Eingabe, der Prüfverlauf ist im Projektmenü', () => {
   const status = teil(nativ, 'private var projektArbeit:', 'private func threadsOeffnen');
-  assert.match(status, /m\.ort\.koordinator[\s\S]*m\.frischerStand[\s\S]*if !stand\.bauStand\.isEmpty[\s\S]*BauStandKnopf/);
+  assert.match(status, /m\.ort\.koordinator[\s\S]*m\.frischerStand/);
+  assert.doesNotMatch(status,/bauStand|Pruefverlauf|BauStandKnopf/);
+  assert.match(teil(nativ,'private var kopfMenue:', 'private func chatMenue'),/pruefverlaufAuf = true[\s\S]*"Prüfverlauf"/);
+  assert.match(nativ,/\.sheet\(isPresented: \$pruefverlaufAuf\) \{ PruefverlaufBlatt/);
   assert.match(status, /threadsOeffnen\(liste, in: "ende"\)[\s\S]*Arbeitspunkte/);
   assert.match(teil(nativ, 'private var eingabeBereich:', 'if geteiltDabei'), /projektArbeit/);
-  const blatt = teil(lies('Hubai/ChatProjekt.swift'), 'struct BauStandKnopf:', 'struct ThreadSchritteBlatt:');
+  const blatt = teil(lies('Hubai/ChatProjekt.swift'), 'struct PruefverlaufBlatt:', 'struct ThreadSchritteBlatt:');
   assert.match(blatt, /Zuletzt gemeldet/);
+  assert.ok(blatt.includes('if meldungen.isEmpty'));
+  assert.ok(nativ.includes('guard menuePasst(stand), m.frischerStand(am: Date())?.bauStand.isEmpty == false'));
   assert.match(blatt, /meldung\.zeit\.formatted\(date: \.abbreviated, time: \.shortened\)/);
   assert.doesNotMatch(blatt, /Arbeitspunkte|ProgressView|HubaiAPI|senden\(|oeffnen\(/);
 });

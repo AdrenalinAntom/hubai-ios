@@ -44,7 +44,7 @@ test('Titel einzeilig, darunter nichts, bei großer Schrift zwei Zeilen', () => 
 test('Menüs: höchstens sechs Einträge mit ein bis zwei Wörtern, Löschen zuletzt und rot', () => {
   const eintraege = t => [...t.matchAll(/Label\((?:"([^"]+)"|\w+ \? "([^"]+)" : "([^"]+)")|projektSeite\("([^"]+)"|(umbenennenKnopf)\(/g)].map(m => m[1] ?? m[2] ?? m[4] ?? 'Umbenennen');
   const koordinator = eintraege(menue.slice(menue.indexOf('koordinator {'), menue.indexOf('} else if m.ort.tid')));
-  assert.deepEqual(koordinator, ['Notizen', 'Dateien', 'Einstellungen']);
+  assert.deepEqual(koordinator, ['Notizen', 'Dateien', 'Prüfverlauf', 'Einstellungen']);
   const einzel = eintraege(menue.slice(menue.indexOf('} else {'), menue.indexOf('} header:'))).concat(eintraege(chat), 'Löschen');
   assert.deepEqual(einzel, ['Alle Chats', 'Umbenennen', 'Anheften', 'Teilen', 'Löschen']);
   const faden = eintraege(thread);

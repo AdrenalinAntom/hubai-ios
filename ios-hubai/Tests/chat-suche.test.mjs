@@ -13,7 +13,7 @@ const zeile=bausteine.slice(bausteine.indexOf('struct ListenZeile:'),bausteine.i
 
 test('Bei Chats nur Chats, bei Projekten nur Projekte, Threads sehen genauso aus',()=>{
   assert.match(neueListe,/if let threads \{ threadZeilen\(threads\) \}\s+else if zeigtProjekte \{ projektZeilen \}\s+else \{ chatZeilen \}/);
-  assert.equal(neueListe.match(/ListenZeile\(/g).length,4,'Bereichskoordinator, Thread, Projekt, Chat. Hauptkoordinator steht einmal im Kopf');
+  assert.equal(neueListe.match(/ListenZeile\(/g).length,4,'Bereichsthread, Thread, Projekt, Chat. Hauptkoordinator steht einmal im Kopf');
   assert.match(neueListe,/waehlen\("projekt:" \+ pid \+ "\/" \+ t\.id, t\.titel\)/);
   assert.match(neueListe,/waehlen\("projekt:" \+ p\.id, p\.name\)/);
   assert.match(neueListe,/waehlen\(c\.id, c\.titel\)/);
@@ -134,6 +134,6 @@ test('Ablaufmodell für vertauschte Antworten, Leeren, Abbruch, Ausfall und neue
   assert.deepEqual(anzeige,['Plan neu']);
 });
 test('Wer die Threadliste schließt, hat ihre Zahlen gesehen',()=>{
-  assert.match(sicht,/\.onDisappear \{ if let threads \{ liste\.threadsGesehen\(threads\) \} \}/);
+  assert.match(sicht,/\.onDisappear \{[\s\S]+if let threads, !neu \|\| liste\.bereichsListe\?\.vollstaendig\(threads, bis: threadAnzahl, aktuell: aktuell\) != false \{\s+liste\.threadsGesehen\(threads\)/);
   assert.match(modell,/func threadsGesehen\(_ pid: String\) \{\s+guard threads != nil, threadsStand > 0 else \{ return \}\s+let bis = threadsStand[^\n]*\s+Task \{ _ = try\? await HubaiAPI\.post\("projekt", \["pid": pid, "nurAufgaben": true, "threadsGesehen": bis\]\) \}/);
 });

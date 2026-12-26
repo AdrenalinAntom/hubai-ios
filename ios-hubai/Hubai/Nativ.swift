@@ -2373,6 +2373,7 @@ struct ChatAnsicht: View {
     @State private var loeschZiel: ChatStand?
     @State private var checklisteAuf = false
     @State private var schritteAuf = false
+    @State private var pruefverlaufAuf = false
     @State private var antippZeit = Date.distantPast
     @State private var angetippt: String?       // Antwort, unter der gerade die Knöpfe stehen
     @ObservedObject private var bewertungen = ChatBewertungen.gemeinsam
@@ -2651,6 +2652,7 @@ struct ChatAnsicht: View {
             // Eigene Ebene: Mehr Blätter an derselben Ansicht überfordern den Übersetzer.
             Color.clear
                 .sheet(isPresented: $checklisteAuf) { ChecklisteBlatt(modell: m).modifier(BlattGrund(stil: stil)) }
+                .sheet(isPresented: $pruefverlaufAuf) { PruefverlaufBlatt(modell: m, stil: stil) }
                 .sheet(isPresented: $schritteAuf) { ThreadSchritteBlatt(modell: m).modifier(BlattGrund(stil: stil)) }
         }
         .alert("Umbenennen", isPresented: $umbenennenAuf, presenting: nameZiel) { ziel in
@@ -2869,6 +2871,12 @@ struct ChatAnsicht: View {
             if m.ort.koordinator {
                 projektSeite("Notizen", "note.text", ["teil": "notizen"])
                 projektSeite("Dateien", "folder", ["teil": "dateien"])
+                if m.frischerStand(am: Date())?.bauStand.isEmpty == false {
+                    Button {
+                        guard menuePasst(stand), m.frischerStand(am: Date())?.bauStand.isEmpty == false else { return }
+                        pruefverlaufAuf = true
+                    } label: { Label("Prüfverlauf", systemImage: "list.clipboard") }
+                }
                 projektSeite("Einstellungen", "gearshape", ["teil": "threads", "einst": 1])
             } else if m.ort.tid != nil {
                 threadMenue(stand)
@@ -3117,19 +3125,11 @@ struct ChatAnsicht: View {
     }
 
     @ViewBuilder private var projektArbeit: some View {
-        if m.ort.koordinator, let team = m.team, !team.aktiveThreads.isEmpty || !team.bauStand.isEmpty {
+        if m.ort.koordinator, let team = m.team, !team.aktiveThreads.isEmpty {
             TimelineView(.periodic(from: .now, by: 1)) { zeit in
-                if let stand = m.frischerStand(am: zeit.date) {
-                    HStack(spacing: 8) {
-                        if let erster = stand.aktiveThreads.first {
-                            threadArbeit(stand.aktiveThreads, erster: erster)
-                        }
-                        if !stand.bauStand.isEmpty {
-                            BauStandKnopf(modell: m, stil: stil, kompakt: !stand.aktiveThreads.isEmpty)
-                                .id(m.id).layoutPriority(1)
-                        }
-                    }
-                    .padding(.horizontal, 14)
+                if let stand = m.frischerStand(am: zeit.date), let erster = stand.aktiveThreads.first {
+                    threadArbeit(stand.aktiveThreads, erster: erster)
+                        .padding(.horizontal, 14)
                 }
             }
         }

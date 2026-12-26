@@ -109,6 +109,7 @@ struct ListenZeile: View {
     let stil: ChatStil
     var hier = false
     var fund: String? = nil          // Textstelle aus der Suche
+    var ganzeHerkunft = false
     var zeichen: Zeichen? = nil
     var mitZeichen = false           // In dieser Liste haben Einträge ein Symbol: Dann stehen alle Titel auf einer Linie.
     var trenner = false              // feine Linie zur nächsten Zeile, ab dem Titel
@@ -127,7 +128,12 @@ struct ListenZeile: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(verbatim: titel).font(.body.weight(marken.eine == nil ? .regular : .medium)).foregroundColor(stil.text)
                         .lineLimit(schrift.isAccessibilitySize ? 2 : 1).truncationMode(.tail).multilineTextAlignment(.leading)
-                    if let fund, !fund.isEmpty { Text(verbatim: fund).font(.footnote).foregroundColor(stil.leise).lineLimit(1) }
+                    if let fund, !fund.isEmpty {
+                        Text(verbatim: fund).font(.footnote).foregroundColor(stil.leise)
+                            .lineLimit(ganzeHerkunft ? nil : 1)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: ganzeHerkunft)
+                    }
                     if let p = marken.prozent { DuennerBalken(prozent: p, stil: stil).frame(maxWidth: 160) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

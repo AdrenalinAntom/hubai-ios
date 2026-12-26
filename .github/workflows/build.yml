@@ -100,6 +100,19 @@ jobs:
             brew install xcodegen; XG=xcodegen
           fi
           cd ios-hubai && "$XG" generate
+      - name: iPhone und Erweiterungen vor dem Upload für den Simulator prüfen
+        working-directory: ios-hubai
+        run: |
+          set -euo pipefail
+          xcodebuild -project Hubai.xcodeproj -scheme Hubai -configuration Release \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/HubaiSimulator" \
+            CODE_SIGNING_ALLOWED=NO -quiet build
+          APP="$RUNNER_TEMP/HubaiSimulator/Build/Products/Release-iphonesimulator/Hubai.app"
+          test -x "$APP/Hubai"
+          for ziel in HubaiWidgets HubaiPush HubaiTeilen; do
+            test -d "$APP/PlugIns/$ziel.appex"
+          done
       - name: Bauen und zu TestFlight hochladen
         id: archiv
         working-directory: ios-hubai

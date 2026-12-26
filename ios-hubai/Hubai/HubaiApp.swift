@@ -1719,6 +1719,7 @@ final class SprachAufnahme {
 /// Je Erkennungsauftrag. Nach einer Pause liefert die Erkennung teils nur das
 /// neue Zeitfenster, teils wieder den gesamten Text. Nur getrennte Zeiten verbinden.
 private struct DiktatAbschnitt {
+    var mitVergleich = false
     private var davor = ""
     private var aktuell = ""
     private var ende: TimeInterval = 0
@@ -1736,8 +1737,26 @@ private struct DiktatAbschnitt {
             guard Self.vollstaendig(neu, fuer: text) else { return text }
             davor = ""
             grenze = 0
-        } else if neu.split(whereSeparator: { $0.isWhitespace }).count < aktuell.split(whereSeparator: { $0.isWhitespace }).count {
-            return text
+        } else {
+            // Bei einer kürzeren Rohfassung müssen die Wörter des bisherigen
+            // Texts noch vorhanden sein. App-Namen und Satzzeichen dürfen die
+            // Schreibweise wechseln. Ziffernänderungen sieht die DiktatAnzeige.
+            func anzahl(_ s: String) -> Int { s.split(whereSeparator: { $0.isWhitespace }).count }
+            func verbunden(_ s: String) -> String {
+                s.lowercased().replacingOccurrences(of: #"\bhub\s+ai\b"#, with: "hubai", options: .regularExpression)
+                    .replacingOccurrences(of: #"\btest\s+flight\b"#, with: "testflight", options: .regularExpression)
+            }
+            if anzahl(neu) < anzahl(aktuell) {
+                guard mitVergleich else { return text }
+                func vergleich(_ s: String) -> String {
+                    verbunden(s).replacingOccurrences(of: #"\d+"#, with: "0", options: .regularExpression)
+                }
+                guard Self.vollstaendig(vergleich(neu), fuer: vergleich(aktuell)) else { return text }
+            } else if mitVergleich && anzahl(neu) == anzahl(aktuell) {
+                // Ein getrennter Name darf keine Lücke an anderer Stelle verdecken.
+                let alt = verbunden(aktuell), jetzt = verbunden(neu)
+                if anzahl(jetzt) < anzahl(alt) && Self.vollstaendig(alt, fuer: jetzt) { return text }
+            }
         }
         aktuell = neu
         ende = max(ende, bis)
@@ -1854,6 +1873,7 @@ final class Sprache {
     private var unterbrochenNr: Set<Int> = []   // Abschnitte, die mit einem Unterbrechen begannen (Echo am Anfang möglich)
     private(set) var startNr = 0            // zählt die Starts: Ein abgebrochener Start schaltet das Mikrofon nicht mehr ein
     // Vor der Erlaubnis gibt es noch keine Erkennungsanfrage, die fertigMelden abschließen kann.
+    private var mitVergleich = false
     private var startErsetzt: (() -> Void)?
     static let stoppWoerter: Set<String> = ["stopp", "stop", "halt", "warte", "moment", "hubai", "pause", "abbrechen", "genug", "reicht", "ruhe"]
 
@@ -1917,7 +1937,7 @@ final class Sprache {
     /// Für den nativen Chat: melden bekommt ["art": "mic"|"pegel", …] wie die Seite
     /// echo: Echo-Unterdrückung an (Sprachmodus). mithoeren: Hubai spricht gerade und nennt hier seinen Text; gemeldet wird
     /// dann nur ["art": "unterbrochen"], sobald Antonius dazwischenredet, und ab da läuft die Aufnahme normal weiter.
-    func start(melden: @escaping ([String: Any]) -> Void, bereit: @escaping () -> Void = {}, scheitern: @escaping (String) -> Void = { _ in }, pauseBeendet: Bool = false, echo: Bool = false, mithoeren: (() -> String)? = nil, startErsetzt: (() -> Void)? = nil) {
+    func start(melden: @escaping ([String: Any]) -> Void, bereit: @escaping () -> Void = {}, scheitern: @escaping (String) -> Void = { _ in }, pauseBeendet: Bool = false, echo: Bool = false, mithoeren: (() -> String)? = nil, mitVergleich: Bool = false, startErsetzt: (() -> Void)? = nil) {
         webTrennen()
         self.startErsetzt?()
         self.startErsetzt = startErsetzt
@@ -1928,6 +1948,7 @@ final class Sprache {
             if nurMitgehoert { fertigGemeldet = true } else { fertigMelden() }
         }
         lauf += 1
+        self.mitVergleich = mitVergleich
         self.melden = melden; self.bereit = bereit; self.scheitern = scheitern; self.pauseBeendet = pauseBeendet
         echoGewuenscht = echo
         self.mithoeren = mithoeren != nil
@@ -2011,9 +2032,11 @@ final class Sprache {
         if erkenner.supportsOnDeviceRecognition { a.requiresOnDeviceRecognition = true }
         a.addsPunctuation = true
         a.taskHint = .dictation
+        if mitVergleich { a.contextualStrings = ["Hubai", "Codex", "TestFlight"] }
         anfrage = a
         var abschnittFertig = false
         var diktat = DiktatAbschnitt()
+        diktat.mitVergleich = mitVergleich
         let l = lauf
         // Neuer Abschnitt: Beim Mithören beginnt die Aufnahme mit ihm neu, damit die Zeiten der Wörter zur Aufnahme passen
         vorlauf = 0; fremdZuvor = 0

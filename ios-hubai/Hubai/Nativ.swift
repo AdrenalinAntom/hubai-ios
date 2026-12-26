@@ -2336,6 +2336,7 @@ struct ChatAnsicht: View {
     @ScaledMetric(relativeTo: .body) private var zeilenHoehe: CGFloat = 56
     @State private var verlassen = false
     @State private var entwurfFehler: String?
+    @State private var vergleichAuf = false
     @State private var hochladend = 0
     @State private var ausSprache = false
     @ObservedObject private var mic: ChatMikro
@@ -2467,6 +2468,7 @@ struct ChatAnsicht: View {
         geteiltDabei ? m.sendet || m.schreibtMit || mic.hoert || mic.prueft : wechselGesperrt
     }
     private func schicken(auf: Bool) {
+        if auf && !mic.fassungen.isEmpty { vergleichAuf = true; return }
         fokus = false
         withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) { schickenAuf = auf }
     }
@@ -2688,7 +2690,7 @@ struct ChatAnsicht: View {
         .onChange(of: vollbild?.id) { id in
             if umgebung.neu && id != nil { fokus = false }
         }
-        .interactiveDismissDisabled(m.loescht || m.ungeklaert || (umgebung.neu && entwurfAktiv))
+        .interactiveDismissDisabled(m.loescht || m.ungeklaert || !mic.fassungen.isEmpty || (umgebung.neu && entwurfAktiv))
         .onDisappear {
             fokusFolge &+= 1
             sprungFolge &+= 1
@@ -2731,7 +2733,7 @@ struct ChatAnsicht: View {
     }
 
     private var wechselGesperrt: Bool {
-        umgebung.neu && (m.sendet || entwurfAktiv) || mic.hoert || mic.prueft
+        umgebung.neu && (m.sendet || entwurfAktiv) || mic.hoert || mic.prueft || !mic.fassungen.isEmpty
     }
 
     // MARK: Aktionen für die Karten
@@ -2810,6 +2812,7 @@ struct ChatAnsicht: View {
 
     /// Aus einem Thread zurück zum Koordinator, sonst aus dem Chat. Offene Nachrichten bleiben im Thread stehen.
     private func zurueckTippen() {
+        guard mic.fassungen.isEmpty else { vergleichAuf = true; return }
         // Geteiltes zieht mit zurück, es gehört noch zu keinem Chat.
         if geteiltDabei, !m.rueckweg.isEmpty, !umzugGesperrt {
             Vorleser.shared.stopp()
@@ -2828,6 +2831,7 @@ struct ChatAnsicht: View {
         withAnimation(.easeOut(duration: 0.2)) { _ = m.zurueck() }
     }
     private func entwurfVerwerfen() {
+        mic.vergleichBeenden()
         for laeuft in anhangLeser.values { laeuft.cancel() }
         eingabe = ""; anhangEntwuerfe = []; links = []; entwurfFehler = nil; ausSprache = false
     }
@@ -3967,6 +3971,17 @@ struct ChatAnsicht: View {
                 }
             }
             projektArbeit
+            if umgebung.neu && mic.hoert && mic.vergleichVorgemerkt {
+                Text("Diktat geändert. Nach Stopp kannst du die Fassungen vergleichen.")
+                    .font(.footnote).padding(.horizontal, 16)
+            }
+            if umgebung.neu && !mic.fassungen.isEmpty {
+                Button { vergleichAuf = true } label: {
+                    Label("Diktatfassungen vergleichen", systemImage: "doc.on.doc")
+                }
+                .padding(.horizontal, 16)
+                .sheet(isPresented: $vergleichAuf) { diktatVergleichBlatt }
+            }
             if geteiltDabei {
                 SchickenAnKnopf(name: kopfName, stil: stil) { schicken(auf: true) }
                     .disabled(umzugGesperrt).padding(.horizontal, 16)
@@ -4063,6 +4078,31 @@ struct ChatAnsicht: View {
     @ViewBuilder private var eingabeGrund: some View {
         if umgebung.neu { WeicherRand(farbe: stil.bg, oben: false).padding(.top, -14).ignoresSafeArea(edges: .bottom) }
         else { stil.bg.opacity(0.96).ignoresSafeArea(edges: .bottom) }
+    }
+
+    private var diktatVergleichBlatt: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Die Fassungen unterscheiden sich. Du kannst Text markieren, kopieren und den Entwurf danach bearbeiten.")
+                    ForEach(Array(mic.fassungen.enumerated()), id: \.offset) { i, fassung in
+                        Text(i == 0 ? "Bisherige Fassung" : "Weitere Fassung").font(.headline)
+                        Text(verbatim: fassung).textSelection(.enabled)
+                    }
+                    Button("Vergleich beenden und nur den Entwurf behalten") {
+                        vergleichAuf = false
+                        if entwurfFehler == DiktatAnzeige.vergleichHinweis { entwurfFehler = nil }
+                        mic.vergleichBeenden()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+            }
+            .navigationTitle("Diktat prüfen")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Zurück") { vergleichAuf = false } }
+        }
     }
 
     private var eingabeFehler: some View {
@@ -4377,12 +4417,13 @@ struct ChatAnsicht: View {
 
     private func diktatStarten() {
         guard !mic.abgegeben else { m.melden(ChatModell.mitschriftHinweis); return }
+        guard mic.fassungen.isEmpty else { vergleichAuf = true; return }
         // In der alten Ansicht kann schon das Loslassen den Versand auslösen.
         diktatVergleich = umgebung.neu ? nil : diktatStand
         diktatOrt = DiktatFeld.Ort()
         fokus = false
         Vorleser.shared.stopp()
-        mic.start { text, fehler in micFertig(text, fehler: fehler) }
+        mic.start(eingabefeld: umgebung.neu) { text, fehler in micFertig(text, fehler: fehler) }
     }
 
     /// Nur das Gesprochene geht weg. Der Entwurf von vorher steht noch da, denn Zwischenstände kommen nie hinein.
@@ -4575,6 +4616,7 @@ struct ChatAnsicht: View {
         }
         let t = mitLinks(eingabe)
         let mit = anhaenge
+        guard mic.fassungen.isEmpty else { vergleichAuf = true; return }
         guard !(t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && mit.isEmpty), hochladend == 0 else { return }
         if let grund = m.kiSperrhinweis { m.melden(grund); return }
         if umgebung.neu {
@@ -5042,6 +5084,344 @@ private struct FeldEnde: UIViewRepresentable {
     }
 }
 
+/// Sprache.gesamt() liefert für dieselbe Aufnahme jeweils den gesamten Text.
+/// Keine Abschnittsgrenzen aus den Wörtern ableiten und keine Fassungen addieren.
+private struct DiktatAnzeige {
+    private var stand = ""
+    private var original = ""
+    private var unklar = false
+    private var liveKonflikt = false
+    private var abweichendeVorschau: String?
+    // Nach dem Stoppen kommen häufig der Satzpunkt oder die letzten Wörter
+    // nach. Nur einen eindeutigen Abschluss zulassen, nie eine Ersetzung.
+    private func sauberErgaenzt(_ ende: String) -> Bool {
+        guard !liveKonflikt, abweichendeVorschau == nil, !unklar, let basis = pruefBasis, !basis.isEmpty else { return false }
+        let alt = basis.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ende.hasPrefix(alt) else { return false }
+        let rest = ende.dropFirst(alt.count)
+        guard rest == "." || rest.first?.isWhitespace == true else { return false }
+        if rest != "." {
+            guard !Self.kritisch(alt, ende) else { return false }
+            for token in rest.split(whereSeparator: { !$0.isLetter }) {
+                let w = token.lowercased()
+                if Self.verneinungen.contains(w) || Self.zahlwort(w) || Self.einheiten.contains(w) { return false }
+            }
+            guard !rest.contains(where: { $0.isNumber || $0.isSymbol }) else { return false }
+        }
+        // Keine abweichende oder abgeschnittene Prüfvorschau verwerfen.
+        return fassungen.allSatisfy { Self.passt($0, zwischen: alt, und: ende) }
+    }
+    private static func passt(_ fassung: String, zwischen basis: String, und ende: String) -> Bool {
+        func ganz(_ anfang: String, in text: String) -> Bool {
+            guard text.hasPrefix(anfang) else { return false }
+            let rest = text.dropFirst(anfang.count)
+            return rest.isEmpty || rest == "." || rest.first?.isWhitespace == true
+        }
+        let teil = fassung.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ganz(basis.trimmingCharacters(in: .whitespacesAndNewlines), in: teil)
+            && ganz(teil, in: ende.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+    private var pruefBasis: String?
+    // Nur vor dem Stopp filtern. Gewöhnliche Wortkorrekturen laufen still mit.
+    private static let verneinungen: Set<String> = [
+        "nicht", "nichts", "nie", "niemals", "nein", "ohne", "niemand", "weder", "keinesfalls",
+        "kein", "keine", "keinen", "keinem", "keiner", "keines"
+    ]
+    // Nur ein Erkennungshinweis. Aus Zahlwörtern nie selbst Werte ableiten.
+    private static let zahlEnden = [
+        "null", "eins", "zwei", "zwo", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun",
+        "zehn", "elf", "zwölf", "zwanzig", "dreißig", "dreissig", "vierzig", "fünfzig", "sechzig",
+        "siebzig", "achtzig", "neunzig", "hundert", "tausend", "million", "millionen", "milliarde",
+        "milliarden", "billion", "billionen"
+    ]
+    private static let einheiten: Set<String> = [
+        "g", "mg", "kg", "µg", "ml", "cl", "l", "mm", "cm", "km", "m", "h", "min", "sek",
+        "gramm", "milligramm", "mikrogramm", "kilogramm", "kilo", "liter", "milliliter",
+        "meter", "zentimeter", "millimeter", "kilometer", "prozent", "stunde", "stunden",
+        "minute", "minuten", "sekunde", "sekunden", "euro", "euros", "eur", "cent", "cents",
+        "dollar", "franken", "pfund", "usd", "gbp", "chf", "yen"
+    ]
+    private static let artikel: Set<String> = ["ein", "eine", "einen", "einer", "einem", "eines"]
+    private static func zahlwort(_ w: String) -> Bool {
+        if ["halb", "halbe", "halben", "viertel"].contains(w) { return true }
+        guard let ende = zahlEnden.first(where: { w.hasSuffix($0) }) else { return false }
+        let davor = w.dropLast(ende.count)
+        return davor.isEmpty || davor.hasSuffix("und") || davor.hasSuffix("hundert") ||
+            davor.hasSuffix("tausend") || ["hundert", "tausend", "zehn"].contains(ende)
+    }
+    private static func kritisch(_ alt: String, _ neu: String) -> Bool {
+        guard !alt.isEmpty, alt != neu else { return false }
+        let bindung: Set<String> = ["im","am","in","für","die","der","den","das","einem","einer","alle","jeden","jede","jedes"]
+        let zeitraum: Set<String> = ["tag","tage","tagen","woche","wochen","monat","monate","monaten",
+                "quartal","quartale","quartalen","jahr","jahre","jahren","sekunde","sekunden","minute","minuten","stunde","stunden","nacht","nächte","werktag","werktage","werktagen"]
+        let bezuege: Set<String> = ["pro","je","per","stündlich","täglich","wöchentlich",
+                "monatlich","jährlich","jährl","monatl","einmalig","zweimal","dreimal","halbjährlich","vierteljährlich"]
+        // Zuerst Dezimal- und Gruppentrennzeichen an beide Ziffern binden,
+        // sonst könnte die Satzzeichenbereinigung einen Wert verändern.
+        func zahlzeichen(_ text: String) -> String {
+            text.replacingOccurrences(of: #"(?<=\d)\s*([.,])\s*(?=\d)"#, with: "$1", options: .regularExpression)
+        }
+        // Satzzeichen zwischen den Wörtern dürfen beim Weitersprechen
+        // nachrücken. Dezimalstellen und Einheiten bleiben Teil des Wortes.
+        func satz(_ text: String) -> String {
+            text.replacingOccurrences(of: #"[.,!?;:…]+(?=\s|$)"#, with: "", options: .regularExpression)
+        }
+        func norm(_ text: String) -> String {
+            zahlzeichen(text)
+                .replacingOccurrences(of: #"(?i)\bhub\s*ai\b"#, with: "Hubai", options: .regularExpression)
+                .replacingOccurrences(of: #"(?i)\btest\s*flight\b"#, with: "TestFlight", options: .regularExpression)
+                .replacingOccurrences(of: #"\s*[/⁄∕]\s*"#, with: " / ", options: .regularExpression)        }
+        let links = norm(alt), rechts = norm(neu)
+        let direkt = rechts.hasPrefix(links) && rechts.dropFirst(links.count).first?.isWhitespace == true
+        let vorher = direkt ? links : satz(links)
+        let jetzt = direkt ? rechts : satz(rechts)
+        if vorher == jetzt { return false }
+        if !vorher.isEmpty, jetzt.hasPrefix(vorher), jetzt.dropFirst(vorher.count).first?.isWhitespace == true {
+            let beginn = vorher.lastIndex(where: { $0.isWhitespace }).map { vorher.index(after: $0) } ?? vorher.startIndex
+            let ende = vorher[beginn...]
+            // Ein neuer Satz bezieht sich nicht automatisch auf frühere Zahlen.
+            let grenze = rechts.dropFirst(vorher.count)
+            if grenze.first.map({ ".!?…".contains($0) }) == true,
+               grenze.dropFirst().first?.isWhitespace == true { return false }
+            if direkt && alt.last.map({ ".!?…".contains($0) }) == true { return false }
+            let zusatzText = jetzt.dropFirst(vorher.count)
+            let neueWorte = zusatzText.split(whereSeparator: { $0.isWhitespace })
+            guard let zusatz = neueWorte.first else { return false }
+            // Der Bezug kann auf mehrere Teilmeldungen verteilt sein. Mehrere
+            // neue Wörter und den Übergang zum bisherigen Satz einbeziehen.
+            let einheit = einheiten.contains(wort(ende)) || ende.contains(where: { $0.isNumber || "€$£¥%".contains($0) })
+            let grenzen = neueWorte.map(wort)
+            let rate = bezuege.contains(wort(zusatz)) || zusatz.first == "/" ||
+                (grenzen.prefix(3).contains { zeitraum.contains($0) } &&
+                    (bindung.contains(wort(ende)) || bindung.contains(wort(zusatz))))
+            let anteil = grenzen.first.map { ["prozent","prozente","promille","prozentpunkte"].contains($0) } == true ||
+                zusatz.first == "%" || zusatz.first == "‰"
+            if rate || anteil {
+                if einheit || zahlwort(wort(ende)) { return true }
+                // Ein mehrteiliger Bezug darf im vorherigen Teilergebnis beginnen.
+                if bindung.contains(wort(ende)) {
+                    let davor = vorher[..<beginn].split(whereSeparator: { $0.isWhitespace }).last
+                    if let davor, einheiten.contains(wort(davor)) || davor.contains(where: { $0.isNumber || "€$£¥%".contains($0) }) { return true }
+                }
+            }
+            guard ende.contains(where: { $0.isNumber }) || zahlwort(wort(ende)) || artikel.contains(wort(ende)) else { return false }
+            return zusatz.contains(where: { $0.isNumber }) || zahlwort(wort(zusatz)) ||
+                zusatz.first.map { ",.:/%+-−".contains($0) } == true || ["komma", "punkt"].contains(wort(zusatz))
+        }
+        func merkmale(_ text: String) -> [String] {
+            let normal = text
+            let teile = normal.split(whereSeparator: { $0.isWhitespace })
+            var signatur: [String] = []
+            // Nur die Angabe mit Einheit und möglichem Bezug vergleichen.
+            // Eine Korrektur im restlichen Satz verändert die Menge nicht.
+            let bezug: Set<String> = ["/","pro","je","per","am","im","alle","jeden","jede","jedes","in","für"]
+            let worte = teile.map(wort)
+            for (i, teil) in teile.enumerated() {
+                let w = worte[i]
+                let istEinheit = einheiten.contains(w) || w == "uhr" || w == "promille"
+                let menge = teil.contains(where: { $0.isNumber || "€$£¥%‰".contains($0) }) ||
+                    zahlwort(w) || (istEinheit && i > 0 && artikel.contains(worte[i-1]))
+                if menge {
+                    var start = i
+                    if i > 0 && (["-", "−", "+", "minus", "plus"].contains(worte[i-1]) || (istEinheit && artikel.contains(worte[i-1]))) {
+                        start -= 1
+                    }
+                    var ende = i + 1
+                    if ende < teile.count, einheiten.contains(worte[ende]) || (ende + 1 < teile.count && worte[ende+1] == "/") || ["uhr","promille","%","€","$","£","¥"].contains(worte[ende]) {
+                        ende += 1
+                    }
+                    if ende < teile.count {
+                        let beginn = worte[ende]
+                        if bezug.contains(beginn) || bindung.contains(beginn) {
+                            // Artikel, Zahlwörter und Einheit gehören zum selben Bezug.
+                            // Hinter der Zeiteinheit beginnt wieder normaler Freitext.
+                            let ab = ende + 1
+                            if let zeit = (ab..<min(ab + 5, worte.count)).first(where: { zeitraum.contains(worte[$0]) }) {
+                                ende = zeit + 1
+                            } else if bezug.contains(beginn) && ab < worte.count {
+                                ende = ab + 1
+                                if ende < teile.count && (artikel.contains(worte[ab]) || ["der", "dem", "die", "den"].contains(worte[ab]) || zahlwort(worte[ab]) || teile[ab].contains(where: { $0.isNumber })) {
+                                    ende += 1
+                                }
+                            }
+                        } else if bezuege.contains(beginn) || zeitraum.contains(beginn) {
+                            ende += 1
+                        }
+                    }
+                    let ausdruck = teile[start..<ende].joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:…"))
+                    signatur.append("Menge " + ausdruck)
+                }
+                for token in teil.split(whereSeparator: { !$0.isLetter }) {
+                    let klein = token.lowercased()
+                    if verneinungen.contains(klein) { signatur.append(klein) }
+                }
+            }
+            return signatur
+        }
+        return merkmale(links) != merkmale(rechts)
+    }
+
+    private static func wort(_ s: Substring) -> String {
+        let w = String(s).trimmingCharacters(in: .punctuationCharacters)
+        return w.isEmpty ? String(s) : w.lowercased()
+    }
+
+    // Nur vollständige Wörter vergleichen. Zeichen innerhalb von Beträgen,
+    // Vorzeichen und Einheiten bleiben unverändert, auch bei Leerzeichen.
+    private func ergaenzt(_ neu: String) -> Bool {
+        if stand.isEmpty { return true }
+        let beide = stand + " " + neu
+        let streng = beide.contains { $0.isNumber || $0.isSymbol } ||
+            beide.split(whereSeparator: { !$0.isLetter }).contains { teil in
+                let klein = teil.lowercased()
+                return Self.zahlwort(klein) || Self.einheiten.contains(klein) || Self.artikel.contains(klein)
+            }
+        func teile(_ s: String) -> [String] {
+            s.split(whereSeparator: { $0.isWhitespace }).map { token in
+                let original = String(token)
+                guard !streng else { return original }
+                let ohneSatzende = original.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?…"))
+                guard !ohneSatzende.isEmpty, ohneSatzende.allSatisfy({ $0.isLetter }) else { return original }
+                return ohneSatzende.lowercased()
+            }
+        }
+        let alt = teile(stand), jetzt = teile(neu)
+        guard jetzt.count > alt.count else { return false }
+        var i = 0
+        for wort in jetzt {
+            if i < alt.count && alt[i] == wort {
+                i += 1
+            } else if streng {
+                // Keine Einheit, Ziffer oder weitere Mengenangabe erraten.
+                guard ["nein", "nicht"].contains(wort.lowercased()) else { return false }
+            } else if !wort.allSatisfy({ $0.isLetter }) {
+                return false
+            }
+        }
+        return i == alt.count
+    }
+
+    // Beide Originale getrennt vom versendbaren Entwurf aufbewahren.
+    // Auch nach einer kompatiblen Ergänzung kann sich der Sinn geändert haben.
+    private(set) var fassungen: [String] = []
+    // Ab Stopp, Pfeil oder erster Prüfvorschau bleibt der Wortlaut vor der
+    // Prüfung fest. Eine leere Aufnahme bekommt die erste gelieferte Fassung.
+    mutating func pruefungBeginnen() {
+        if pruefBasis == nil { pruefBasis = original }
+        if !fassungen.isEmpty && !original.isEmpty { vergleichen(original) }
+    }
+
+    private mutating func vergleichen(_ neu: String) {
+        guard !neu.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let basis = pruefBasis ?? original
+        if basis.isEmpty {
+            pruefBasis = neu
+            return
+        }
+        guard basis != neu || !fassungen.isEmpty else { return }
+        if !fassungen.contains(basis) { fassungen.append(basis) }
+        if !fassungen.contains(neu) { fassungen.append(neu) }
+        // Erste Abweichung und die jüngsten Varianten inklusive Abschluss.
+        // Ein langes Diktat braucht nie für jedes Wort eine vollständige Kopie.
+        while fassungen.count > 6 {
+            // Die Speichergrenze darf einen früheren Widerspruch nicht
+            // aus der Versandentscheidung entfernen.
+            if pruefBasis != nil && abweichendeVorschau == nil {
+                abweichendeVorschau = fassungen.first { !Self.passt($0, zwischen: basis, und: neu) }
+            }
+            guard let i = fassungen.indices.dropFirst(2).first(where: {
+                fassungen[$0] != basis && fassungen[$0] != neu && fassungen[$0] != stand && fassungen[$0] != abweichendeVorschau
+            }) else { break }
+            fassungen.remove(at: i)
+        }
+    }
+
+    mutating func beimWechsel(_ ergebnis: String) -> String {
+        vergleichen(ergebnis)
+        let neu = ergebnis.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !neu.isEmpty && ergaenzt(neu) ? neu : stand
+    }
+
+    mutating func empfangen(_ d: [String: Any]) -> String {
+        let roh = d["text"] as? String ?? ""
+        let neu = roh.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ende = d["fertig"] as? Bool == true
+        let unterbrochen = d["unterbrochen"] as? Bool == true
+        let wartet = d["prueft"] as? Bool == true
+        if wartet { pruefungBeginnen() }
+        guard d["art"] as? String == "mic", !neu.isEmpty else {
+            if ende || unterbrochen || d["fehler"] != nil { unklar = true }
+            return stand
+        }
+        if ende && !unterbrochen && !wartet && d["fehler"] == nil {
+            if sauberErgaenzt(neu) { fassungen = [] }
+            else { vergleichen(roh) }
+            stand = neu
+            return stand
+        }
+        if unterbrochen || ende || d["fehler"] != nil {
+            unklar = true
+            vergleichen(roh)
+            if stand.isEmpty || ((unterbrochen || (wartet && d["fehler"] == nil)) && ergaenzt(neu)) {
+                stand = neu
+            }
+            return stand
+        }
+        // Jede Meldung ist eine Gesamtfassung. Eine Vorschau darf sichtbar
+        // wechseln, ohne den Rückfallstand bei Abbruch zu verbrauchen.
+        if pruefBasis != nil {
+            vergleichen(roh)
+            if ergaenzt(neu) { stand = neu }
+            return neu
+        }
+        if Self.kritisch(stand, neu) { liveKonflikt = true; vergleichen(roh) }
+        original = roh
+        stand = neu
+        return stand
+    }
+
+    // Für jede Blocklänge p liegt im ersten Block mindestens eine Position,
+    // die ein Vielfaches von p ist. Von dort beide Richtungen prüfen.
+    // Auch ein mehrfach vorkommendes Wort im Block verdeckt ihn so nicht.
+    private static func wiederholt(_ w: [String]) -> Bool {
+        var p = 1
+        while p <= w.count / 2 {
+            var i = 0
+            while i + p < w.count {
+                var rechts = 0
+                while rechts < p && i + p + rechts < w.count && w[i + rechts] == w[i + p + rechts] {
+                    rechts += 1
+                }
+                if rechts > 0 {
+                    var links = 0
+                    while links + rechts < p && links < i && w[i - links - 1] == w[i + p - links - 1] {
+                        links += 1
+                    }
+                    if links + rechts == p { return true }
+                }
+                i += p
+            }
+            p += 1
+        }
+        return false
+    }
+
+    static let vergleichHinweis = "Das Diktat hat sich geändert. Bitte vergleiche die Fassungen vor dem Senden."
+    var hinweis: String? {
+        if !fassungen.isEmpty { return Self.vergleichHinweis }
+        if unklar {
+            return "Die letzte Fassung lässt sich nicht sicher zuordnen. Der bisherige Text bleibt zum Bearbeiten im Feld."
+        }
+        // Auch die letzte Rückmeldung kann erstmals eine Wiederholung enthalten.
+        // „Sehr sehr“ kann Absicht sein. Die Wörter bleiben editierbar.
+        let w = stand.split(whereSeparator: { $0.isWhitespace }).map(Self.wort)
+        if Self.wiederholt(w) {
+            return "Im Diktat wiederholt sich etwas. Bitte vor dem Senden prüfen."
+        }
+        return nil
+    }
+}
+
 /// Sprechen im nativen Chat: nutzt dieselbe Spracherkennung wie die Seite (Sprache.shared)
 @MainActor
 final class ChatMikro: ObservableObject {
@@ -5063,7 +5443,13 @@ final class ChatMikro: ObservableObject {
     @Published private(set) var bereit = false
     private var fertig: ((String, String?) -> Void)?
 
-    func start(fertig: @escaping (String, String?) -> Void) {
+    private var anzeige: DiktatAnzeige?
+    var vergleichVorgemerkt: Bool { anzeige?.fassungen.isEmpty == false }
+    @Published private(set) var fassungen: [String] = []
+    func vergleichBeenden() { fassungen = [] }
+
+    func start(eingabefeld: Bool, fertig: @escaping (String, String?) -> Void) {
+        anzeige = eingabefeld ? DiktatAnzeige() : nil
         self.fertig = fertig
         text = ""; pegel = 0; halten = true; sendenNachStopp = false; prueft = false
         bereit = false; seit = nil
@@ -5079,7 +5465,7 @@ final class ChatMikro: ObservableObject {
         }, bereit: { [weak self] in
             guard let self, self.aufnahme == nummer, self.hatMikro else { return }
             self.bereit = true; self.seit = Date()
-        }, startErsetzt: { [weak self] in
+        }, mitVergleich: eingabefeld, startErsetzt: { [weak self] in
             Task { @MainActor in
                 guard let self, self.aufnahme == nummer else { return }
                 self.mikroWechsel()
@@ -5088,8 +5474,14 @@ final class ChatMikro: ObservableObject {
         mikroStart = Sprache.shared.startNr
     }
 
-    private func mikroWechsel() {
+    private func mikroWechsel(_ ergebnis: String = "") {
         guard hoert || abgegeben else { return }
+        // Auch ohne Abschluss aus dem geschützten Stand zurückgeben.
+        // text kann eine unverbindliche Prüfvorschau enthalten.
+        if let stand = anzeige?.beimWechsel(ergebnis) { text = stand }
+        else if !ergebnis.isEmpty { text = ergebnis }
+        fassungen = anzeige?.fassungen ?? []
+        anzeige = nil
         hoert = false; bereit = false; prueft = false
         sendenNachStopp = false; abgegeben = false; zwischenstand = nil
         let f = fertig; fertig = nil
@@ -5099,14 +5491,17 @@ final class ChatMikro: ObservableObject {
     private func empfang(_ d: [String: Any]) {
         guard hoert || abgegeben else { return }
         if !hatMikro {
-            // Ein anderer Start schließt den alten Versuch mit dem bisherigen Text ab.
+            // Ein anderer Start schließt nur den bisherigen Versuch ab.
             guard d["fertig"] as? Bool == true else { return }
-            if let ergebnis = d["text"] as? String, !ergebnis.isEmpty { text = ergebnis }
-            mikroWechsel()
+            mikroWechsel(d["text"] as? String ?? "")
             return
         }
         if d["art"] as? String == "pegel" { pegel = (d["wert"] as? Float).map(Double.init) ?? (d["wert"] as? Double) ?? 0; return }
-        if d["fehler"] == nil { text = d["text"] as? String ?? text }
+        if let stand = anzeige?.empfangen(d) {
+            text = stand
+        } else if d["fehler"] == nil {
+            text = d["text"] as? String ?? text
+        }
         if abgegeben { zwischenstand?(text) }
         else if d["prueft"] as? Bool == true { prueft = true; pegel = 0 }
         if d["fertig"] as? Bool == true {
@@ -5114,7 +5509,10 @@ final class ChatMikro: ObservableObject {
             let f = fertig; fertig = nil
             let ab = d["unterbrochen"] as? Bool == true
                 ? "Die Aufnahme wurde unterbrochen." + (text.isEmpty ? "" : " Dein Text bis dahin steht im Feld.") : nil
-            f?(text, d["fehler"] as? String ?? ab)
+            let hinweis = anzeige?.hinweis
+            fassungen = anzeige?.fassungen ?? []
+            anzeige = nil
+            f?(text, d["fehler"] as? String ?? ab ?? hinweis)
         }
     }
     func stop() {
@@ -5127,6 +5525,7 @@ final class ChatMikro: ObservableObject {
             rueckgabe?("", "Mikrofon war noch nicht bereit. Bitte erneut versuchen.")
             return
         }
+        anzeige?.pruefungBeginnen()
         prueft = true
         Sprache.shared.stop()
     }
@@ -5136,6 +5535,7 @@ final class ChatMikro: ObservableObject {
     /// Aufnahme beenden und die Eingabe sofort freigeben. Zwischenstände und das Ergebnis gehen an die Blase (nur, wenn abgebbar).
     func abgeben(text: @escaping (String) -> Void, fertig: @escaping (String, String?) -> Void) {
         guard abgebbar else { return }
+        anzeige?.pruefungBeginnen()
         zwischenstand = text
         self.fertig = fertig
         abgegeben = true
@@ -5150,6 +5550,7 @@ final class ChatMikro: ObservableObject {
         let meine = hatMikro
         aufnahme = UUID()
         fertig = nil; zwischenstand = nil
+        anzeige = nil
         hoert = false; abgegeben = false
         prueft = false
         sendenNachStopp = false

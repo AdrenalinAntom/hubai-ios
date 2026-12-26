@@ -53,7 +53,7 @@ test('Diktat: Anruf, Hintergrund und andere Kopfhörer beenden es, der Text blei
   assert.doesNotMatch(modus, /\bstop\(\)|abschliessen/);
   assert.match(app, /if unterbrochen \{ d\["unterbrochen"\] = true \}/);
   assert.match(app, /fertigGemeldet = false; unterbrochen = false/);
-  assert.match(nativ, /f\?\(text, d\["fehler"\] as\? String \?\? ab\)/);
+  assert.match(nativ, /f\?\(text, d\["fehler"\] as\? String \?\? ab \?\? hinweis\)/);
 });
 
 test('Der Bildschirm bleibt nur mit Grund an, und die Gründe stören einander nicht', () => {

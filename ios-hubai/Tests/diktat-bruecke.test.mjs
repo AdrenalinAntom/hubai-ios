@@ -30,8 +30,9 @@ test('Einzelchat – bei Wechsel vor der Erlaubnis wird nur der alte Versuch bee
 
 test('Einzelchat – ein verdrängtes Endergebnis geht einmal in den Entwurf und nie direkt in den Versand', () => {
   const eingang = methode('empfang').replace(/\/\/[^\n]*/g, '');
-  assert.match(eingang,/if !hatMikro \{\s+guard d\["fertig"\] as\? Bool == true else \{ return \}[\s\S]*?text = ergebnis[\s\S]*?mikroWechsel\(\)\s+return/);
+  assert.match(eingang,/if !hatMikro \{\s+guard d\["fertig"\] as\? Bool == true else \{ return \}\s+mikroWechsel\(d\["text"\] as\? String \?\? ""\)\s+return/);
   const wechsel = methode('mikroWechsel');
+  assert.match(wechsel,/anzeige\?\.beimWechsel\(ergebnis\) \{ text = stand \}\s+else if !ergebnis\.isEmpty \{ text = ergebnis \}/);
   assert.match(wechsel,/guard hoert \|\| abgegeben else \{ return \}[\s\S]*?sendenNachStopp = false[\s\S]+let f = fertig; fertig = nil\s+f\?\(text, "/);
   assert.doesNotMatch(wechsel,/Sprache\.shared|abschicken\(/);
   assert.match(nativ,/eingabe = mitDiktat\(text, nach: eingabe\)[\s\S]*?guard direkt, fehler == nil, hatText else \{ return \}/);

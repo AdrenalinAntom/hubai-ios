@@ -158,7 +158,12 @@ export class Abschnitt {
       if (!vollstaendig(neu, this.text)) return this.text;
       this.davor = '';
       this.grenze = 0;
-    } else if (zahl(neu) < zahl(this.aktuell)) return this.text;
+    } else {
+      const verbunden = s => s.toLowerCase().replace(/(?<![\p{L}\p{N}_])hub\s+ai(?![\p{L}\p{N}_])/gu,'hubai').replace(/(?<![\p{L}\p{N}_])test\s+flight(?![\p{L}\p{N}_])/gu,'testflight');
+      const vergleich = s => verbunden(s).replace(/\p{Nd}+/gu,'0');
+      if (zahl(neu) < zahl(this.aktuell) && !vollstaendig(vergleich(neu),vergleich(this.aktuell))) return this.text;
+      if (zahl(neu) === zahl(this.aktuell) && zahl(verbunden(neu)) < zahl(verbunden(this.aktuell)) && vollstaendig(verbunden(this.aktuell),verbunden(neu))) return this.text;
+    }
     this.aktuell = neu;
     this.ende = Math.max(this.ende, bis);
     return this.text;

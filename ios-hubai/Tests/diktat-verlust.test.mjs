@@ -161,7 +161,7 @@ test('Nur Stopp, der Pfeil und ausdrückliches Verwerfen beenden ein Diktat in d
 });
 
 test('Die Erkennung in HubaiApp.swift rechnet so wie das Modell', () => {
-  assert.match(abschnittQuelle, /if ende > 0 && ab > ende && bis > ab \{\s+davor = text\s+grenze = ende\s+\} else if !davor\.isEmpty && ab <= grenze \{[\s\S]*?guard Self\.vollstaendig\(neu, fuer: text\) else \{ return text \}\s+davor = ""\s+grenze = 0\s+\} else if neu\.split\([^\n]+\.count < aktuell\.split\([^\n]+\.count \{\s+return text\s+\}\s+aktuell = neu\s+ende = max\(ende, bis\)\s+return text/);
+  assert.match(abschnittQuelle, /if ende > 0 && ab > ende && bis > ab \{\s+davor = text\s+grenze = ende\s+\} else if !davor\.isEmpty && ab <= grenze \{[\s\S]*?guard Self\.vollstaendig\(neu, fuer: text\) else \{ return text \}\s+davor = ""\s+grenze = 0\s+\} else \{[\s\S]+guard Self\.vollstaendig\(vergleich\(neu\), fuer: vergleich\(aktuell\)\)[\s\S]*Self\.vollstaendig\(alt, fuer: jetzt\) \{ return text \}\s+\}\s+\}\s+aktuell = neu\s+ende = max\(ende, bis\)\s+return text/);
   const auftrag = block(sprache, 'private func neueAufgabe()');
   assert.match(auftrag, /!self\.fertigGemeldet, !self\.schliesst else \{ return \}/);
   assert.match(auftrag, /ab: transkript\.segments\.first\?\.timestamp \?\? 0,\s+bis: transkript\.segments\.last\.map \{ \$0\.timestamp \+ \$0\.duration \} \?\? 0\)/);
@@ -175,7 +175,43 @@ test('Die Erkennung in HubaiApp.swift rechnet so wie das Modell', () => {
 });
 
 // Meldungen des iPhones zu einem Erkennungsauftrag: [Text, Beginn, Ende] in Sekunden
+test('Live-Korrektur von App-Namen lässt den Satz und die Verneinung stehen', () => {
+  assert.match(sprache, /a\.shouldReportPartialResults = true[\s\S]+a\.contextualStrings = \["Hubai", "Codex", "TestFlight"\]/);
+  for (const [alt, neu] of [["Öffne Hubai und Test Flut","Öffne Hubai und Test Flight"],["Hubai, Termin um zehn Uhr","Hub AI, Termin um 11:30"],["TestFlight, Termin um zehn Uhr","Test Flight, Termin um 11:30"],["Hub AI, Termin um 10:30","Hubai, Termin um 11:30"],["Test Flight, Termin um 10:30","TestFlight, Termin um 11:30"],["Öffne Hubai","Öffne Hubert"],["Öffne Hub Ei","Öffne Hub AI"],["Öffne Test Flut","Öffne Test Flight"]]) {
+    const d = new Abschnitt();
+    d.uebernehmen(alt,0,3);
+    assert.equal(d.uebernehmen(neu,0,3),neu);
+  }
+  for (const [alt, neu] of [["Bitte Hub AI morgen öffnen","Bitte Hub Ei öffnen"],["Test Flight heute öffnen","Test Flut öffnen"],["Bitte Hub AI morgen per E-Mail informieren","Bitte Hubai per E Mail informieren"]]) {
+    const d = new Abschnitt();
+    d.uebernehmen(alt,0,3);
+    assert.equal(d.uebernehmen(neu,0,3),alt);
+  }
+  const b = new Abschnitt();
+  b.uebernehmen("Bitte Hub AI morgen öffnen",0,3);
+  assert.equal(b.uebernehmen("Bitte Hubai morgen öffnen",0,3),"Bitte Hubai morgen öffnen");
+  assert.equal(b.uebernehmen("Bitte Hub AI öffnen",0,3),"Bitte Hubai morgen öffnen");
+  const a = new Abschnitt();
+  a.uebernehmen("Bitte Hub AI nicht löschen", 0, 3);
+  assert.equal(a.uebernehmen("Bitte Hubai nicht löschen", 0, 3), "Bitte Hubai nicht löschen");
+  assert.equal(a.uebernehmen("Bitte Hubai löschen", 0, 3), "Bitte Hubai nicht löschen");
+});
 const folgen = [
+  [["Bitte Hub AI morgen per E-Mail informieren",0,3],["Bitte Hubai per E Mail informieren",0,3]],
+  [["Bitte Hub AI morgen öffnen",0,3],["Bitte Hub Ei öffnen",0,3]],
+  [["Test Flight heute öffnen",0,3],["Test Flut öffnen",0,3]],
+  [["Hub AI, Termin um 10:30",0,3],["Hubai, Termin um 11:30",0,3]],
+  [["Test Flight, Termin um 10:30",0,3],["TestFlight, Termin um 11:30",0,3]],
+  [["Hubai, Termin um zehn Uhr",0,3],["Hub AI, Termin um 11:30",0,3]],
+  [["TestFlight, Termin um zehn Uhr",0,3],["Test Flight, Termin um 11:30",0,3]],
+  [["Öffne Hubai und Test Flut",0,3],["Öffne Hubai und Test Flight",0,3]],
+  [["Öffne Hubai",0,3],["Öffne Hubert",0,3]],
+  [["Öffne Hub Ei",0,3],["Öffne Hub AI",0,3]],
+  [["Öffne Test Flut",0,3],["Öffne Test Flight",0,3]],
+  [["Bitte Hub AI morgen öffnen",0,3],["Bitte Hubai morgen öffnen",0,3],["Bitte Hub AI öffnen",0,3]],
+  [["Öffne TestFlight morgen",0,3],["Öffne Test Flight",0,3]],
+  [["Bitte Hub AI nicht löschen",0,3],["Bitte Hubai nicht löschen",0,3],["Bitte Hubai löschen",0,3]],
+  [["Öffne Test Flight",0,2],["Öffne TestFlight",0,2]],
   [[A, 0, 0], [B, 0, 0]],
   [[A, 0.2, 4], [B, 3.9, 6]],
   [[A, 0.2, 4], [B, 4.5, 6], [`${A} ${B} C1`, 0.2, 7]],
@@ -211,11 +247,19 @@ struct Meldung: Decodable {
         let folgen = try JSONDecoder().decode([[Meldung]].self, from: Data(contentsOf: URL(fileURLWithPath: "folgen.json")))
         for folge in folgen {
             var abschnitt = DiktatAbschnitt()
+            abschnitt.mitVergleich = true
             for m in folge {
                 let ist = abschnitt.uebernehmen(m.text, ab: m.ab, bis: m.bis)
                 precondition(ist == m.danach, "\(ist) bei \(m) in \(folge)")
             }
         }
+        var alt = DiktatAbschnitt()
+        _ = alt.uebernehmen("Hub AI überweise 100 Euro", ab:0, bis:3)
+        precondition(alt.uebernehmen("Hubai überweise 10 Euro", ab:0, bis:3) == "Hub AI überweise 100 Euro")
+        var neu = DiktatAbschnitt()
+        neu.mitVergleich = true
+        _ = neu.uebernehmen("Hub AI überweise 100 Euro", ab:0, bis:3)
+        precondition(neu.uebernehmen("Hubai überweise 10 Euro", ab:0, bis:3) == "Hubai überweise 10 Euro")
         print("DiktatAbschnitt ok, \(folgen.count) Folgen")
     }
 }

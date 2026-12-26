@@ -50,6 +50,14 @@ test('Ohne klare Antwort sieht die App selbst nach und sendet nie von selbst noc
   assert.equal(erneut.match(/HubaiAPI\.post/g).length, 1);
   const nachsehen = teil(nativ, 'private func nachsehen()', 'var ohneReaktion');
   assert.doesNotMatch(nachsehen, /HubaiAPI\.post/);
+  // Bei identischem oder zurückgestelltem Datum darf der Stand vor dem Tipp nie als Bestätigung dienen.
+  assert.doesNotMatch(nachsehen, /Date\(|geladenUm/);
+  assert.match(nachsehen, /abruf \+= 1[^\n]*\n\s*let vorher = abruf/);
+  assert.match(nachsehen, /let frist = ContinuousClock\.now\.advanced\(by: \.seconds\(15\)\)/);
+  assert.match(nachsehen, /geladenerAbruf <= vorher && ContinuousClock\.now < frist/);
+  assert.match(nachsehen, /return gen == generation && geladenerAbruf > vorher/);
+  const laden = teil(nativ, 'func laden(takt: Bool = false) async', 'func aeltereLaden');
+  assert.equal(laden.match(/geladenerAbruf = nummer/g)?.length, 2, 'voller und unveränderter Stand');
   const freigabe = teil(nativ, 'func freigabe(_ f: ChatFreigabe, ja: Bool)', 'func melden(');
   assert.match(freigabe, /if !offen \{ await laden\(\) \}\s*else if await nachsehen\(\) \{ offen = false;/);
   assert.doesNotMatch(teil(nativ, 'private func unklaresKlaeren()', 'var ohneReaktion'), /HubaiAPI|erneut\(|freigabe\(/);

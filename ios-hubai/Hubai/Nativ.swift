@@ -1102,7 +1102,7 @@ final class ChatModell: ObservableObject {
     /// Je Nachricht, warum es noch nicht weiterging
     @Published private(set) var erneutGrund: [String: String] = [:] { didSet { Ansage.neues(erneutGrund, zuvor: oldValue) } }
     @Published private(set) var freigabeUnterwegs: Set<String> = []
-    private var kartenSeit = Date.distantPast     // seit wann die Ja-Karten so dastehen
+    private var kartenSeit: ContinuousClock.Instant?     // seit wann die Ja-Karten so dastehen
     @Published var laeuft = false
     @Published var schritte: [ChatSchritt] = []
     @Published var laufStart: Double?
@@ -1129,7 +1129,7 @@ final class ChatModell: ObservableObject {
     private(set) var kannReagieren = false         // hubai nimmt Reaktionen an und merkt sie sich für alle Geräte
     private var generation = 0
     var gegriffen = false                          // er hat seit dem Öffnen in den Verlauf gegriffen: Erst dann lädt oben Älteres nach, je Griff ein Stück
-    private var geladenUm = Date.distantPast      // wann hubai zuletzt den Stand geschickt hat
+    private var geladenerAbruf = 0                // letzter übernommener Stand, unabhängig von der Gerätezeit
     private var siehtNach = 0                     // so lange ruht der normale Takt, sonst verwerfen sich beide im langsamen Netz gegenseitig
     private var unklar: Set<String> = []          // Nachrichten und Ja-Karten, zu denen noch keine klare Antwort kam
     var menueStand: ChatStand { ChatStand(id: id, generation: generation) }
@@ -1271,7 +1271,7 @@ final class ChatModell: ObservableObject {
             teamAbfrage = beginn // Auch eine leere Änderungsantwort bestätigt den Stand.
             if let gleich = j["gleich"] as? Bool, gleich, geladen {
                 fehler = nil
-                geladenUm = Date()
+                geladenerAbruf = nummer
                 unklaresKlaeren()
                 return
             }
@@ -1322,7 +1322,7 @@ final class ChatModell: ObservableObject {
             if e != entwurf { entwurf = e }
             let f = (j["freigaben"] as? [[String: Any]] ?? []).map(ChatFreigabe.init)
             if f != freigaben {
-                kartenSeit = Date()
+                kartenSeit = .now
                 // Dauerte es länger als eine Anfrage, etwa mit pushTAN, oder riss sie ab, kam das Ergebnis nicht als Antwort auf sein Ja
                 let laufend = Set(freigaben.filter { $0.status == "ja" || ($0.status == "wartet" && freigabeFehler[$0.id] != nil) }.map(\.id)).subtracting(freigabeUnterwegs)
                 if f.contains(where: { laufend.contains($0.id) && $0.status == "erledigt" && $0.gut }) {
@@ -1348,7 +1348,7 @@ final class ChatModell: ObservableObject {
             if an != angeheftet { angeheftet = an }
             fehler = nil
             geladen = true
-            geladenUm = Date()
+            geladenerAbruf = nummer
             marke = j["marke"] as? String
             unklaresKlaeren()
         } catch {
@@ -1778,11 +1778,13 @@ final class ChatModell: ObservableObject {
     /// Startet Hubai gerade neu oder fehlt kurz das Netz, sieht die App selbst nach, statt gleich noch einmal tippen zu lassen.
     /// true: Ein neuer Stand ist da, er sagt, was wirklich ankam. Nach 15 Sekunden ist Schluss, auch wenn ein Abruf noch hängt.
     private func nachsehen() async -> Bool {
-        let gen = generation, beginn = Date()
+        let gen = generation
+        let frist = ContinuousClock.now.advanced(by: .seconds(15))
         siehtNach += 1
         defer { siehtNach -= 1 }
         abruf += 1 // Eine Abfrage von vorher kennt seinen Tipp noch nicht
-        func offen() -> Bool { gen == generation && geladenUm < beginn && Date().timeIntervalSince(beginn) < 15 }
+        let vorher = abruf
+        func offen() -> Bool { gen == generation && geladenerAbruf <= vorher && ContinuousClock.now < frist }
         Task {
             while offen() {
                 await laden()
@@ -1790,7 +1792,7 @@ final class ChatModell: ObservableObject {
             }
         }
         while offen(), !Task.isCancelled { try? await Task.sleep(nanoseconds: 100_000_000) }
-        return gen == generation && geladenUm >= beginn
+        return gen == generation && geladenerAbruf > vorher
     }
 
     /// Nach jedem gelungenen Abruf: Was bis dahin unklar war, ist es jetzt nicht mehr.
@@ -1942,7 +1944,7 @@ final class ChatModell: ObservableObject {
     func freigabe(_ f: ChatFreigabe, ja: Bool) async {
         guard !gesperrt, !freigabeUnterwegs.contains(f.id) else { return }
         // Gerade ist eine Karte dazugekommen oder verrutscht: Dieser Tipp galt vielleicht noch der anderen
-        if ja, (0..<0.6).contains(Date().timeIntervalSince(kartenSeit)) { return }
+        if ja, let kartenSeit, kartenSeit.duration(to: .now) < .milliseconds(600) { return }
         let gen = generation
         freigabeUnterwegs.insert(f.id)
         defer { freigabeUnterwegs.remove(f.id) }

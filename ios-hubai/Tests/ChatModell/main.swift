@@ -5,14 +5,14 @@ import Dispatch
 func fehler(_ c: Int, _ t: String?, _ art: String = "") -> NSError { NSError(domain: "Hubai", code: c, userInfo: [NSLocalizedDescriptionKey: t ?? "Fehler \(c)", "art": art, "satz": t != nil]) }
 func netz(_ c: Int) -> NSError { NSError(domain: NSURLErrorDomain, code: c, userInfo: [NSLocalizedDescriptionKey: "Netzfehler \(c)"]) }
 func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: Data(s.utf8)) as! [String: Any] }
-@MainActor final class S { var chat = [String: Any](); var post: [[String: Any]] = []; var wirft: NSError?; var danach: (() -> Void)?; var tot = 0; var haengt = 0.0; var langsam = 0.0, dauert = 0.0, apps = 0; var fragen: [[String: Any]] = []; var antwort: [String: Any]? }
+@MainActor final class S { var festhalten = false; var spaeter: CheckedContinuation<Void, Never>?; var chat = [String: Any](); var post: [[String: Any]] = []; var wirft: NSError?; var danach: (() -> Void)?; var tot = 0; var haengt = 0.0; var langsam = 0.0, dauert = 0.0, apps = 0; var fragen: [[String: Any]] = []; var antwort: [String: Any]? }
 @MainActor func warte(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
 @MainActor var gut = 0, schlecht = 0
 @MainActor func p(_ b: Bool, _ t: String) { print(b ? "ok    " : "FEHLER", t); if b { gut += 1 } else { schlecht += 1 } }
 @MainActor func lauf() async {
   let s = S(); let jetzt = Date().timeIntervalSince1970 * 1000
   HubaiAPI.antwort = { t, d in
-    if t == "chat" { s.fragen.append(d); if s.haengt > 0 { try? await Task.sleep(nanoseconds: UInt64(s.haengt * 1e9)); throw netz(-1001) }; if s.tot > 0 { s.tot -= 1; throw netz(-1009) }; let stand = s.chat; if s.langsam > 0 { await warte(s.langsam) }; return stand }
+    if t == "chat" { s.fragen.append(d); if s.haengt > 0 { try? await Task.sleep(nanoseconds: UInt64(s.haengt * 1e9)); throw netz(-1001) }; if s.tot > 0 { s.tot -= 1; throw netz(-1009) }; let stand = s.chat; if s.festhalten { s.festhalten = false; await withCheckedContinuation { s.spaeter = $0 } }; if s.langsam > 0 { await warte(s.langsam) }; return stand }
     if t == "apps" { s.apps += 1; await warte(0.05); if s.tot > 0 { s.tot -= 1; throw netz(-1009) }; return s.chat }
     s.post.append(d.merging(["_": t]) { a, _ in a })
     s.danach?()
@@ -116,7 +116,18 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
   fg("wartet"); m = await modell(); await warte(0.7); s.langsam = 4; m.start(); await warte(0.5); s.wirft = netz(-1005); s.danach = { fg("ja") }; ab = Date(); await m.freigabe(m.freigaben[0], ja: true)
   p(m.freigabeFehler.isEmpty && m.freigaben[0].status == "ja" && Date().timeIntervalSince(ab) < 6, "4 s je Abruf: nach \(Int(Date().timeIntervalSince(ab))) s der wahre Stand"); m.stopp()
   // Ein Abruf von vor dem Tipp kennt sein Ja nicht und zählt nicht
-  fg("wartet"); m = await modell(); await warte(0.7); s.langsam = 1; let alt = Task { await m.laden() }; await warte(0.5); s.wirft = netz(-1005); s.danach = { fg("ja") }; await m.freigabe(m.freigaben[0], ja: true); await alt.value
+  fg("wartet"); m = await modell(); await warte(0.7)
+  s.festhalten = true
+  let alt = Task { await m.laden() }
+  let grenze = ContinuousClock.now.advanced(by: .seconds(3))
+  while s.spaeter == nil, ContinuousClock.now < grenze { await warte(0.01) }
+  s.festhalten = false
+  p(s.spaeter != nil, "Alte Antwort ist vor dem Ja unterwegs")
+  let vorher = s.fragen.count
+  s.wirft = netz(-1005); s.danach = { fg("ja") }
+  await m.freigabe(m.freigaben[0], ja: true)
+  p(s.post.count == 1 && s.fragen.count > vorher && m.freigaben[0].status == "ja", "Nach dem Ja genau ein Versand und ein frischer Stand")
+  s.spaeter?.resume(); s.spaeter = nil; await alt.value
   p(m.freigabeFehler.isEmpty && m.freigaben[0].status == "ja", "Alter Abruf von vor dem Ja zählt nicht")
   // Nach dem Nachsehen läuft der normale Takt weiter
   fg("wartet"); m = await modell(); await warte(0.7); m.start(); await warte(0.3); s.wirft = netz(-1005); await m.freigabe(m.freigaben[0], ja: true); s.wirft = nil; fg("ja"); await warte(2.5)
@@ -128,7 +139,8 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
   p(alle.apps["kasse"].map { [$0.name, $0.symbol, $0.unter] } == ["Kasse", "doc.plaintext.fill", "App öffnen"] && alle.apps["kasse"]?.farbe == 2, "Installierte App")
   p(alle.apps["um"].map { [$0.name, $0.symbol, $0.unter] } == ["Neu", "pawprint.fill", "Neue Fassung ansehen"], "Neue Fassung geht vor")
   p(alle.apps["erst"].map { [$0.symbol, $0.unter] } == ["star.fill", "Vorschau ansehen und installieren"] && alle.apps["erst"]?.farbe == 3, "Erste Vorschau, unbekanntes Zeichen")
-  await warte(3.1); s.tot = 1; await alle.laden(); p(alle.apps.count == 3, "Funkloch: letzter Stand bleibt"); s.chat = j("{\"apps\":[]}"); await alle.laden(); p(s.apps == 3 && alle.apps.isEmpty, "danach wieder frei, entfernte App verschwindet")
+  await alle.laden(); p(s.apps == 1, "Innerhalb des Zeitfensters kein weiterer App-Abruf")
+  await warte(3.1); s.tot = 1; await alle.laden(); p(alle.apps.count == 3 && s.apps == 2, "Funkloch: letzter Stand bleibt"); s.chat = j("{\"apps\":[]}"); await alle.laden(); p(s.apps == 3 && alle.apps.isEmpty, "danach wieder frei, entfernte App verschwindet")
   p(EigeneApp.gueltig("mein-plan2") && !["a", "A1", "1a", "x_y", "a/b"].contains(where: EigeneApp.gueltig), "Nur echte Kennungen")
   p([404, 403, 200].allSatisfy(BildLader.endgueltig) && ![0, 401, 408, 429, 500, 502, 503].contains(where: BildLader.endgueltig), "Fehlendes Bild gilt, Aussetzer nicht")
   // Eine Ansicht für alles (Antonius 25.12.): Koordinator, Thread und neuer Thread im selben Modell

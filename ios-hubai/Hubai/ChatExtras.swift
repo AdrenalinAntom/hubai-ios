@@ -25,6 +25,17 @@ struct ThreadEintrag: Identifiable, Equatable {
     let titel: String
     let marken: Marken
     let zeichen: Zeichen?
+    var meldung: ProjektStand.Meldung? = nil
+
+    var hinweis: String? {
+        if marken.laeuft { return "Thread aktiv" }
+        if let m = meldung {
+            return m.phase + " · " + m.ort + " · " + m.zeit.formatted(date: .omitted, time: .shortened)
+        }
+        if marken.fehler > 0 { return "Fehler" }
+        if marken.frage > 0 { return "Antwort offen" }
+        return nil
+    }
 }
 
 /// Checklisten gehören zum Thread, nicht zum gesamten Projekt oder zum Werkzeugprotokoll.
@@ -128,6 +139,8 @@ final class ChatListe: ObservableObject {
     }
     /// Threads des Projekts, dessen Liste offen ist. nil, solange noch nichts da ist.
     @Published private(set) var threads: [ThreadEintrag]?
+    @Published private(set) var bauMeldungen: [ProjektStand.Meldung] = []
+    private var threadAbruf = 0
     private var threadsStand = 0.0   // von wann dieser Stand ist, nach hubais Uhr
     @Published private(set) var koordinator = Marken()
     @Published private(set) var projektName = ""
@@ -215,11 +228,26 @@ final class ChatListe: ObservableObject {
         if !geladen { geladen = true }
     }
 
+    func threadStandLeeren() {
+        threadAbruf &+= 1
+        bauMeldungen = []
+        koordinator.laeuft = false
+        threads = threads?.map { t in
+            var m = t.marken
+            m.laeuft = false
+            return ThreadEintrag(id: t.id, titel: t.titel, marken: m, zeichen: t.zeichen)
+        }
+    }
+
     func threadsLaden(_ pid: String) async {
-        let j = try? await HubaiAPI.post("projekt", ["pid": pid, "nurAufgaben": true])
+        threadAbruf &+= 1
+        let nr = threadAbruf
+        let j = try? await HubaiAPI.post("projekt", ["pid": pid, "nurAufgaben": true, "mitBaustand": true], frist: 8)
+        guard nr == threadAbruf, !Task.isCancelled else { return }
         if !geladen { geladen = true }
-        guard let j, !Task.isCancelled else {
-            if !Task.isCancelled, threads == nil, !ladeFehler { ladeFehler = true }
+        guard let j, j["id"] as? String == pid, let zeilen = j["threads"] as? [[String: Any]] else {
+            threadStandLeeren()
+            ladeFehler = true
             return
         }
         if ladeFehler { ladeFehler = false }
@@ -228,8 +256,12 @@ final class ChatListe: ObservableObject {
         let wege = Zeichen.wege(j["zeichen_pfade"])
         zeichenStand(j)
         threadsStand = j["standZeit"] as? Double ?? 0
-        threads = (j["threads"] as? [[String: Any]] ?? []).compactMap { t in
-            (t["id"] as? String).map { ThreadEintrag(id: $0, titel: t["titel"] as? String ?? "Thread", marken: Marken(t["marken"]), zeichen: Zeichen(t["zeichen"], wege: wege)) }
+        bauMeldungen = ProjektStand(["bauStand": j["bauStand"] ?? []]).bauStand
+        threads = zeilen.compactMap { t in
+            guard let id = t["id"] as? String else { return nil }
+            let meldung = t["bauStand"].flatMap { ProjektStand(["bauStand": $0]).bauStand.first }
+            return ThreadEintrag(id: id, titel: t["titel"] as? String ?? "Thread", marken: Marken(t["marken"]),
+                                 zeichen: Zeichen(t["zeichen"], wege: wege), meldung: meldung)
         }
     }
 
@@ -242,7 +274,9 @@ final class ChatListe: ObservableObject {
 
     /// Hält Zahlen und Kugeln frisch, solange die Liste offen ist. Läuft irgendwo etwas, öfter. Zurück in der App lädt sie sofort.
     func auffrischen(_ pid: String?) async {
-        var gewartet: UInt64 = geladen ? 20 : 0
+        // Der erste Threadabruf gehört zur aktiven Phase. Auch nach einer
+        // Unterbrechung vor der ersten Antwort sofort wieder laden.
+        var gewartet: UInt64 = pid != nil || geladen ? 20 : 0
         while !Task.isCancelled {
             let laeuft = pid == nil ? chatsMarken.laeuft || projekteMarken.laeuft : threads?.contains { $0.marken.laeuft } == true
             if gewartet >= (ladeFehler || projekteFehler ? 6 : laeuft ? 8 : 20) {
@@ -391,12 +425,17 @@ struct ChatSeitenleiste: View {
         .background(stil.bg.ignoresSafeArea())
         .overlay(Rectangle().fill(stil.rand).frame(width: 0.5).ignoresSafeArea(), alignment: threads == nil ? .trailing : .leading)
         .task {
-            if let threads { await liste.threadsLaden(threads) } else { await liste.laden() }
+            if let threads {
+                if !neu { await liste.threadsLaden(threads) }
+            } else { await liste.laden() }
             // Stehen die ersten Zeilen, gleitet beim Scrollen und Aktualisieren nichts mehr herein.
             try? await Task.sleep(nanoseconds: 700_000_000)
             aufgetreten = true
         }
         .task(id: phase == .active) { if neu, phase == .active { await liste.auffrischen(threads) } }
+        .onChange(of: phase) { p in
+            if threads != nil && p != .active { liste.threadStandLeeren() }
+        }
         .onDisappear { if let threads { liste.threadsGesehen(threads) } }
         .onChange(of: suchlauf) { _ in aufgetreten = true }
         .task(id: laufSichtbar) { if !neu { await liste.laeufeBeobachten(sichtbar: laufSichtbar) } }
@@ -584,12 +623,33 @@ extension ChatSeitenleiste {
 
     @ViewBuilder private func threadZeilen(_ pid: String) -> some View {
         let hier = ChatOrt(aktuell), alle = liste.threads ?? [], symbole = alle.contains { $0.zeichen != nil }
+        if phase == .active, let letzte = liste.bauMeldungen.first {
+            DisclosureGroup {
+                ForEach(Array(liste.bauMeldungen.enumerated()), id: \.offset) { _, m in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: m.titel + " · " + m.phase).font(.subheadline)
+                        Text(verbatim: m.ort + " · " + m.zeit.formatted(date: .abbreviated, time: .shortened))
+                            .font(.caption).foregroundColor(stil.leise)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Label("Baustand", systemImage: "list.bullet.clipboard").font(.subheadline.weight(.semibold))
+                    Text(verbatim: letzte.titel + " · " + letzte.phase + " · " + letzte.zeit.formatted(date: .omitted, time: .shortened))
+                        .font(.caption).foregroundColor(stil.leise).fixedSize(horizontal: false, vertical: true)
+                }.frame(minHeight: 44)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 6)
+            .background(stil.fl2, in: RoundedRectangle(cornerRadius: stil.eckig ? 8 : 16))
+            .foregroundColor(stil.text).tint(stil.akzent)
+        }
         if hier.tid != nil {
             ListenZeile(titel: "Koordinator", marken: liste.koordinator, stil: stil, mitZeichen: symbole) { waehlen("projekt:" + pid, liste.projektName) }
             if !alle.isEmpty { gruppenLinie }
         }
         ForEach(Array(alle.enumerated()), id: \.element.id) { i, t in
-            gleitend(ListenZeile(titel: t.titel, marken: t.marken, stil: stil, hier: hier.tid == t.id, zeichen: t.zeichen, mitZeichen: symbole, trenner: i + 1 < alle.count) { waehlen("projekt:" + pid + "/" + t.id, t.titel) }
+            gleitend(ListenZeile(titel: t.titel, marken: t.marken, stil: stil, hier: hier.tid == t.id, fund: t.hinweis, zeichen: t.zeichen, mitZeichen: symbole, trenner: i + 1 < alle.count) { waehlen("projekt:" + pid + "/" + t.id, t.titel) }
                 .modifier(SymbolMenue(titel: t.titel, da: liste.zeichenAendern) { symbolFuer = SymbolZiel(art: .thread, id: "projekt:" + pid + "/" + t.id, titel: t.titel, zeichen: t.zeichen) }), i)
         }
         if liste.threads?.isEmpty == true { leer("Noch keine Threads") }

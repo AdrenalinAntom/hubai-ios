@@ -36,16 +36,16 @@ struct EigeneApp: Equatable {
 final class EigeneApps: ObservableObject {
     static let shared = EigeneApps()
     @Published private(set) var apps: [String: EigeneApp] = [:]
-    private var geladen = Date.distantPast
+    private var geladen: ContinuousClock.Instant?
     private var abruf: Task<Void, Never>?
 
     /// Mehrere Karten teilen sich einen Abruf. Klappt er nicht, bleibt der letzte Stand, und Tippen geht trotzdem.
     func laden() async {
         if let abruf { return await abruf.value }
-        guard Date().timeIntervalSince(geladen) > 3 else { return }
+        if let geladen, geladen.duration(to: .now) <= .seconds(3) { return }
         let neu = Task {
             if let j = try? await HubaiAPI.post("apps", [:]), let liste = j["apps"] as? [[String: Any]] {
-                geladen = Date()
+                geladen = .now
                 var alle: [String: EigeneApp] = [:]
                 for a in liste { if let id = a["id"] as? String, let app = EigeneApp(a) { alle[id] = app } }
                 if alle != apps { apps = alle }

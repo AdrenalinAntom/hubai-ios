@@ -157,6 +157,24 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
   s.chat = j("{\"laeuft\":false,\"titel\":\"Wohnung\",\"marken\":{\"frage\":1,\"neu\":3,\"laeuft\":true},\"nachrichten\":[{\"id\":\"n1\",\"wer\":\"claude\",\"text\":\"Drei Threads laufen.\",\"zeit\":\(Int(jetzt - 60000))},{\"id\":\"n2\",\"wer\":\"threads\",\"text\":\"\",\"threads\":[{\"tid\":\"t1\",\"titel\":\"Küche\",\"stand\":\"arbeitet\",\"fertig\":3,\"alle\":5},{\"tid\":\"t2\",\"titel\":\"Bad\",\"frage\":true},{\"titel\":\"kaputt\"}]}]}")
   m = ChatModell(id: "projekt:p1", titel: "Wohnung"); m.neuesAussehen = true; await m.laden()
   p(m.ort.koordinator && m.team?.threads.eine?.zahl == 1 && m.team?.threads.eine?.art == .frage && m.team?.threads.laeuft == true && m.zuletzt?.id == "n1", "Koordinator: eine Zahl, die Frage geht vor Erledigtem")
+  p(m.laufendeThreads(am: Date()).isEmpty, "Historische Threadkarte allein ist kein Aktivitätssignal")
+  s.chat["bauStand"] = j("{\"liste\":[{\"titel\":\"Chatbilder\",\"phase\":\"Gegenprüfung\",\"ort\":\"Laptop\",\"zeit\":1700000000000},{\"titel\":\"Defekt\"}]}")["liste"]
+  await m.laden()
+  let bericht = m.frischerStand(am: Date())?.bauStand
+  p(bericht?.count == 1 && bericht?.first?.phase == "Gegenprüfung" && bericht?.first?.zeit.timeIntervalSince1970 == 1700000000, "Externe Prüfung mit dem gemeldeten Datum")
+  p(m.laufendeThreads(am: Date()).isEmpty && !m.laeuft, "Meldung belegt keinen laufenden Thread")
+  s.chat["aktiveThreads"] = [["tid": "t1", "titel": "Küche"], ["tid": "t1"], ["tid": "neu"], ["tid": "x/y"], ["tid": "t2", "frage": true], ["tid": "t3"]]
+  await m.laden()
+  p(m.laufendeThreads(am: Date()).map(\.id) == ["t1", "t3"] && !m.laeuft, "Nur echte, eindeutige Threads unabhängig vom Koordinator")
+  p(m.laufendeThreads(am: Date().addingTimeInterval(10)).isEmpty, "Kein altes Signal bei hängendem Abruf")
+  m.fehler = "Keine Verbindung"
+  p(m.laufendeThreads(am: Date()).isEmpty, "Funkloch stoppt die Anzeige sofort")
+  p(m.frischerStand(am: Date()) == nil, "Bei Verbindungsfehler keine alte Baumeldung anzeigen")
+  s.chat.removeValue(forKey: "bauStand")
+  s.chat.removeValue(forKey: "aktiveThreads")
+  await m.laden()
+  p(m.frischerStand(am: Date())?.bauStand.isEmpty == true, "Ohne Meldungen entfällt der Knopf")
+  p(m.laufendeThreads(am: Date()).isEmpty, "Nach Abschluss bleibt die Anzeige leer")
   p(m.nachrichten.last?.threads.map(\.id) == ["t1", "t2"] && m.nachrichten.last?.threads.map(\.arbeitet) == [true, false], "Gestartete Threads mit Stand, Kaputtes fehlt")
   // hubai hängt unten an, welche Threads auf ihn warten. Das ist keine Nachricht: Eine Antwort davor gilt trotzdem als neu.
   let ohneDran = s.chat, bisher = s.chat["nachrichten"] as! [[String: Any]], unten: [String: Any] = ["id": "threads-dran", "wer": "threads", "text": "", "threads": [["tid": "t3", "titel": "Flur", "stand": "fertig"], ["tid": "t2", "titel": "Bad", "stand": "fehler", "frage": true], ["tid": "t4", "titel": "Keller", "stand": "fehler"]]]

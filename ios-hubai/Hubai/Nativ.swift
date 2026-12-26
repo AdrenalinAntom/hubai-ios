@@ -779,22 +779,41 @@ struct ThreadZeile: Equatable, Identifiable {
 /// Was ein Projekt-Gespräch über die Nachrichten hinaus zeigt: Checkliste und Stand eines Threads, Offenes beim Koordinator.
 struct ProjektStand: Equatable {
     struct Punkt: Equatable { let text: String; let stand: String }
+    struct Meldung: Equatable {
+        let titel: String
+        let phase: String
+        let ort: String
+        let zeit: Date
+    }
+    let bauStand: [Meldung]
     let stand: String
     let punkte: [Punkt]
     let fertig: Int
     let alle: Int
     let threads: Marken     // alle Threads zusammen, am Knopf oben rechts
+    let aktiveThreads: [ThreadZeile]
     let archiv: Bool
     let fest: Bool          // aus Claude übernommen: Der Titel gehört dorthin
 
     init(_ j: [String: Any]) {
         func zahl(_ roh: Any?, _ k: String) -> Int { ChatNachricht.ganz((roh as? [String: Any])?[k]) ?? 0 }
+        bauStand = (j["bauStand"] as? [[String: Any]] ?? []).compactMap { eintrag in
+            guard let titel = eintrag["titel"] as? String, !titel.isEmpty,
+                  let phase = eintrag["phase"] as? String, !phase.isEmpty,
+                  let ort = eintrag["ort"] as? String, !ort.isEmpty,
+                  let ms = eintrag["zeit"] as? Double, ms.isFinite, ms > 0 else { return nil }
+            return Meldung(titel: titel, phase: phase, ort: ort, zeit: Date(timeIntervalSince1970: ms / 1000))
+        }
         stand = j["stand"] as? String ?? ""
         punkte = (j["checkliste"] as? [[String: Any]] ?? []).compactMap { p in
             (p["text"] as? String).map { Punkt(text: $0, stand: p["stand"] as? String ?? "") }
         }
         fertig = zahl(j["fortschritt"], "fertig"); alle = zahl(j["fortschritt"], "alle")
         threads = Marken(j["marken"])
+        var bekannt = Set<String>()
+        aktiveThreads = (j["aktiveThreads"] as? [Any] ?? []).compactMap(ThreadZeile.init).filter {
+            !$0.frage && $0.id != "neu" && ChatOrt($0.id).gueltig && !$0.id.contains("/") && bekannt.insert($0.id).inserted
+        }
         archiv = j["archiv"] as? Bool ?? false
         fest = j["import"] as? Bool ?? false
     }
@@ -1021,6 +1040,15 @@ final class ChatModell: ObservableObject {
     @Published private(set) var zeichen: Zeichen?   // kleines farbiges Symbol im Kopf, sobald hubai eins mitschickt
     // Koordinator und Threads zeigen dieselbe Ansicht (Antonius 25.12.), nur mit diesen Angaben dazu.
     @Published private(set) var team: ProjektStand?
+    private var teamAbfrage = Date.distantPast
+    func frischerStand(am zeit: Date) -> ProjektStand? {
+        guard ort.koordinator, !gesperrt, geladen, fehler == nil, let team, !team.archiv,
+              (0..<8).contains(zeit.timeIntervalSince(teamAbfrage)) else { return nil }
+        return team
+    }
+    func laufendeThreads(am zeit: Date) -> [ThreadZeile] {
+        frischerStand(am: zeit)?.aktiveThreads ?? []
+    }
     @Published private(set) var dran: [ThreadZeile] = []   // Threads, in denen etwas auf ihn wartet
     @Published private(set) var aeltere = false     // davor gibt es noch mehr
     private var abNachricht: Int?                    // ab wo er schon nachgeladen hat
@@ -1147,7 +1175,7 @@ final class ChatModell: ObservableObject {
     }
     /// Sekunden bis zum nächsten Nachladen
     private var takt: Double {
-        if imProjekt { return laeuft || freigaben.contains(where: \.offen) ? 2 : 5 } // dort gibt es keine Antwort Wort für Wort
+        if imProjekt { return laeuft || team?.aktiveThreads.isEmpty == false || freigaben.contains(where: \.offen) ? 2 : 5 }
         return laeuft ? 0.7 : freigaben.contains(where: \.offen) ? 1.2 : 6
     }
 
@@ -1237,8 +1265,10 @@ final class ChatModell: ObservableObject {
             if let abNachricht { frage["ab"] = abNachricht }
         }
         do {
+            let beginn = Date()
             let j = try await HubaiAPI.post("chat", frage)
             guard gen == generation, nummer == abruf else { return }
+            teamAbfrage = beginn // Auch eine leere Änderungsantwort bestätigt den Stand.
             if let gleich = j["gleich"] as? Bool, gleich, geladen {
                 fehler = nil
                 geladenUm = Date()
@@ -3069,6 +3099,44 @@ struct ChatAnsicht: View {
         }
     }
 
+    @ViewBuilder private var projektArbeit: some View {
+        if m.ort.koordinator, let team = m.team, !team.aktiveThreads.isEmpty || !team.bauStand.isEmpty {
+            TimelineView(.periodic(from: .now, by: 1)) { zeit in
+                if let stand = m.frischerStand(am: zeit.date) {
+                    HStack(spacing: 8) {
+                        if let erster = stand.aktiveThreads.first {
+                            threadArbeit(stand.aktiveThreads, erster: erster)
+                        }
+                        if !stand.bauStand.isEmpty {
+                            BauStandKnopf(modell: m, stil: stil, kompakt: !stand.aktiveThreads.isEmpty)
+                                .id(m.id).layoutPriority(1)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                }
+            }
+        }
+    }
+
+    private func threadArbeit(_ liste: [ThreadZeile], erster: ThreadZeile) -> some View {
+        let titel = liste.count == 1 ? (erster.titel.isEmpty ? "Thread aktiv" : erster.titel) : "\(liste.count) Threads aktiv"
+        return Button {
+            guard liste == m.laufendeThreads(am: Date()) else { return }
+            threadsOeffnen(liste, in: "ende")
+        } label: {
+            HStack(spacing: 8) {
+                Arbeitspunkte(farbe: akzent, wenigBewegung: stil.wenigBewegung)
+                Text(titel).font(.subheadline.weight(.medium)).lineLimit(1)
+                Image(systemName: "chevron.right").font(.caption).foregroundColor(stil.leise)
+            }
+            .foregroundColor(stil.text).padding(.horizontal, 14).frame(minHeight: 44)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().stroke(stil.rand, lineWidth: 0.5))
+        }
+        .accessibilityLabel(liste.count == 1 ? "Aktiver Thread: " + titel : titel)
+        .buttonStyle(.plain).disabled(umzugGesperrt)
+    }
+
     /// Einer geht direkt auf, bei mehreren erscheint die Threadliste.
     private func threadsOeffnen(_ l: [ThreadZeile], in karte: String) {
         guard let pid = m.ort.pid else { return }
@@ -3886,6 +3954,7 @@ struct ChatAnsicht: View {
                     .padding(.horizontal, 14)
                 }
             }
+            projektArbeit
             if geteiltDabei {
                 SchickenAnKnopf(name: kopfName, stil: stil) { schicken(auf: true) }
                     .disabled(umzugGesperrt).padding(.horizontal, 16)

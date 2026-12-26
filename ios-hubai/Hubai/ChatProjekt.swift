@@ -75,6 +75,55 @@ struct ChecklisteBlatt: View {
     }
 }
 
+/// Meldungen geben den zuletzt bestätigten Stand wieder, auch wenn sie älter sind.
+@MainActor
+struct BauStandKnopf: View {
+    @ObservedObject var modell: ChatModell
+    let stil: ChatStil
+    let kompakt: Bool
+    @State private var offen = false
+
+    var body: some View {
+        Button {
+            guard modell.frischerStand(am: Date())?.bauStand.isEmpty == false else { return }
+            offen = true
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: "list.clipboard")
+                if !kompakt { Text("Baustand") }
+            }
+            .font(.subheadline.weight(.medium)).foregroundColor(stil.text)
+            .padding(.horizontal, kompakt ? 0 : 14).frame(minWidth: 44, minHeight: 44)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().stroke(stil.rand, lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Baustand und Prüfungen anzeigen")
+        .sheet(isPresented: $offen) {
+            NavigationStack {
+                let meldungen = modell.frischerStand(am: Date())?.bauStand ?? []
+                List(meldungen.indices, id: \.self) { i in
+                    let meldung = meldungen[i]
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(verbatim: meldung.titel).font(.headline)
+                        Text(verbatim: meldung.phase)
+                        Text(verbatim: meldung.ort + " · " + meldung.zeit.formatted(date: .abbreviated, time: .shortened))
+                            .font(.footnote).foregroundColor(.secondary)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityElement(children: .combine)
+                }
+                .listStyle(.plain)
+                .navigationTitle("Zuletzt gemeldet")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { offen = false } } }
+            }
+            .presentationDetents([.medium, .large])
+            .modifier(BlattGrund(stil: stil))
+        }
+    }
+}
+
 /// Was ein Thread gerade auf hubai tut
 @MainActor
 struct ThreadSchritteBlatt: View {

@@ -342,20 +342,19 @@ struct DranZeilen: View {
 
 // MARK: - Threads an einer Antwort
 
-/// „2 Threads“ mit kleinem Bogen über der Antwort, die sie gestartet hat. Was dort los ist, sagen Kugel und Zahl.
+/// Die Zuordnung und offene Fragen bleiben hier. Live-Arbeit steht über der Eingabe.
 struct ThreadBogen: View {
     let threads: [ThreadZeile]
     let stil: ChatStil
     let oeffnen: () -> Void
 
     var body: some View {
-        let marken = Marken(frage: threads.filter(\.frage).count, laeuft: threads.contains { $0.arbeitet && !$0.frage })
+        let marken = Marken(frage: threads.filter(\.frage).count)
         let text = threads.count == 1 ? "1 Thread" : "\(threads.count) Threads"
         Button(action: oeffnen) {
             HStack(spacing: 8) {
                 Bogen().stroke(stil.leise.opacity(0.7), style: StrokeStyle(lineWidth: 1.5, lineCap: .round)).frame(width: 14, height: 14).offset(y: 6)
                 Text(text).font(.subheadline).foregroundColor(stil.leise)
-                if marken.laeuft { PulsKugel(groesse: 15, wenigBewegung: stil.wenigBewegung) }
                 MarkenZahl(marken: marken, stil: stil)
             }
             .padding(.leading, 22).padding(.trailing, 12)

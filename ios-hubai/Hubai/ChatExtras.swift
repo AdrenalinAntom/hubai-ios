@@ -239,7 +239,17 @@ final class ChatListe: ObservableObject {
         }
     }
 
+    // Den Fehler sofort verbrauchen, noch bevor SwiftUI den neuen Task startet.
+    // Auch ein zweiter Tipp auf die bisherige Schaltfläche bleibt so wirkungslos.
+    func threadWiederholungAnfordern() -> Bool {
+        guard ladeFehler else { return false }
+        ladeFehler = false
+        return true
+    }
+
     func threadsLaden(_ pid: String) async {
+        guard !Task.isCancelled else { return }
+        if ladeFehler { ladeFehler = false }
         threadAbruf &+= 1
         let nr = threadAbruf
         let j = try? await HubaiAPI.post("projekt", ["pid": pid, "nurAufgaben": true, "mitBaustand": true], frist: 8)
@@ -250,7 +260,6 @@ final class ChatListe: ObservableObject {
             ladeFehler = true
             return
         }
-        if ladeFehler { ladeFehler = false }
         projektName = j["name"] as? String ?? projektName
         koordinator = Marken((j["koord"] as? [String: Any])?["marken"])
         let wege = Zeichen.wege(j["zeichen_pfade"])
@@ -354,6 +363,15 @@ private extension View {
     }
 }
 
+// Die App hat ein UIKit-Fenster mit AppDelegate. Die SwiftUI-Szenenphase
+// allein belegt hier nicht, ob die sichtbare Leiste laden darf.
+struct ThreadLadeziel: Equatable {
+    let pid: String?
+    let aktiv: Bool
+    let versuch: Int
+    var ziel: String? { aktiv ? pid : nil }
+}
+
 struct ChatSeitenleiste: View {
     let stil: ChatStil
     let neu: Bool
@@ -368,6 +386,8 @@ struct ChatSeitenleiste: View {
     let schliessen: () -> Void
     @StateObject private var liste = ChatListe()
     @Environment(\.scenePhase) private var phase
+    @State private var appAktiv = false
+    @State private var ladeversuch = 0
     @State private var umbenennen: ChatEintrag?
     @State private var neuerName = ""
     @State private var loeschen: ChatEintrag?
@@ -425,16 +445,24 @@ struct ChatSeitenleiste: View {
         .background(stil.bg.ignoresSafeArea())
         .overlay(Rectangle().fill(stil.rand).frame(width: 0.5).ignoresSafeArea(), alignment: threads == nil ? .trailing : .leading)
         .task {
-            if let threads {
-                if !neu { await liste.threadsLaden(threads) }
-            } else { await liste.laden() }
+            if threads == nil { await liste.laden() }
             // Stehen die ersten Zeilen, gleitet beim Scrollen und Aktualisieren nichts mehr herein.
             try? await Task.sleep(nanoseconds: 700_000_000)
             aufgetreten = true
         }
-        .task(id: phase == .active) { if neu, phase == .active { await liste.auffrischen(threads) } }
-        .onChange(of: phase) { p in
-            if threads != nil && p != .active { liste.threadStandLeeren() }
+        .task(id: phase == .active) { if neu, threads == nil, phase == .active { await liste.auffrischen(nil) } }
+        .onAppear { appAktiv = UIApplication.shared.applicationState == .active }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            appAktiv = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            appAktiv = false
+            if threads != nil { liste.threadStandLeeren() }
+        }
+        .task(id: ladeziel) { [ladeziel] in
+            guard let pid = ladeziel.ziel, !Task.isCancelled else { return }
+            if neu { await liste.auffrischen(pid) }
+            else { await liste.threadsLaden(pid) }
         }
         .onDisappear { if let threads { liste.threadsGesehen(threads) } }
         .onChange(of: suchlauf) { _ in aufgetreten = true }
@@ -467,6 +495,10 @@ struct ChatSeitenleiste: View {
                 }
             }
         }
+    }
+
+    private var ladeziel: ThreadLadeziel {
+        ThreadLadeziel(pid: threads, aktiv: appAktiv, versuch: ladeversuch)
     }
 
     private func zeilen(_ laufSichtbar: Bool) -> some View {
@@ -623,7 +655,21 @@ extension ChatSeitenleiste {
 
     @ViewBuilder private func threadZeilen(_ pid: String) -> some View {
         let hier = ChatOrt(aktuell), alle = liste.threads ?? [], symbole = alle.contains { $0.zeichen != nil }
-        if phase == .active, let letzte = liste.bauMeldungen.first {
+        if liste.threads == nil && !liste.ladeFehler && appAktiv {
+            ProgressView("Threads werden geladen …")
+                .frame(maxWidth: .infinity, minHeight: 60)
+                .tint(stil.akzent).foregroundColor(stil.leise)
+        }
+        if liste.ladeFehler && appAktiv {
+            Button {
+                guard appAktiv, liste.threadWiederholungAnfordern() else { return }
+                ladeversuch &+= 1
+            } label: {
+                Label("Threads neu laden", systemImage: "arrow.clockwise")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+        }
+        if appAktiv, let letzte = liste.bauMeldungen.first {
             DisclosureGroup {
                 ForEach(Array(liste.bauMeldungen.enumerated()), id: \.offset) { _, m in
                     VStack(alignment: .leading, spacing: 2) {

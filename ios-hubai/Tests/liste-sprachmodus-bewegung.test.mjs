@@ -16,7 +16,7 @@ const hex = h => h.match(/[\dA-Fa-f]{2}/g).map(s => parseInt(s, 16) / 255);
 test('Nur beim Öffnen gleiten höchstens acht Zeilen herein, nicht bei Suche, Scrollen oder Aktualisierung', () => {
   const gleitend = seite.split('func gleitend<')[1].split('\n    }')[0];
   assert.match(gleitend, /\.auftritt\(min\(nr, 7\), aktiv: !aufgetreten, ruhig: stil\.wenigBewegung\)/);
-  assert.match(seite, /else \{ await liste\.laden\(\) \}[^}]*aufgetreten = true/);
+  assert.match(seite, /\.task \{\s+if threads == nil \{ await liste\.laden\(\) \}[^}]*Task\.sleep\(nanoseconds: 700_000_000\)\s+aufgetreten = true/);
   assert.match(seite, /\.onChange\(of: suchlauf\) \{ _ in aufgetreten = true \}/);
   assert.doesNotMatch(seite, /aufgetreten = false\s*\}/);
   assert.equal(seite.match(/gleitend\(/g).length, 3, 'Threads, Projekte, Chats');

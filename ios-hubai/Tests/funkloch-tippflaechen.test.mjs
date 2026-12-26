@@ -25,7 +25,8 @@ test('Chat und Chatliste sagen im Funkloch ruhig, was los ist', () => {
   const extras = lesen('Hubai/ChatExtras.swift');
   assert.match(extras, /else if !Task\.isCancelled, chats\.isEmpty, !ladeFehler \{ ladeFehler = true \}/);
   assert.match(extras, /if gewartet >= \(ladeFehler \|\| projekteFehler \? 6 : laeuft \? 8 : 20\) \{\s+gewartet = 0\s+if let pid \{ await threadsLaden\(pid\) \} else \{ await laden\(\) \}\s+\}\s+do \{ try await Task\.sleep\(nanoseconds: 2_000_000_000\) \} catch \{ return \}/);
-  assert.match(extras, /\.task\(id: phase == \.active\) \{ if neu, phase == \.active \{ await liste\.auffrischen\(threads\) \} \}/, 'nur solange die Liste zu sehen ist');
+  assert.match(extras, /\.task\(id: phase == \.active\) \{ if neu, threads == nil, phase == \.active \{ await liste\.auffrischen\(nil\) \} \}/, 'Chats und Projekte nur solange die Liste zu sehen ist');
+  assert.match(extras, /\.task\(id: ladeziel\) \{ \[ladeziel\] in\s+guard let pid = ladeziel.ziel, !Task.isCancelled else \{ return \}\s+if neu \{ await liste.auffrischen\(pid\) \}/);
 });
 
 test('Vorleseleiste: drei Tasten mit 44 Punkten, eigenem Namen und ohne Doppeltipp beim Ausblenden', () => {

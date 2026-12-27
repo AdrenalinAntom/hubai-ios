@@ -102,6 +102,20 @@ struct PruefverlaufBlatt: View {
                     Text("Gerade keine aktuellen Meldungen").foregroundColor(.secondary).padding()
                 }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if let nummer = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+                   !nummer.isEmpty {
+                    Text("Auf diesem iPhone installiert · Build " + nummer)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity)
+                        .background(.bar)
+                }
+            }
             .navigationTitle("Zuletzt gemeldet")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { schliessen() } } }

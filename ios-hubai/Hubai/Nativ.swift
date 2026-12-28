@@ -1148,6 +1148,60 @@ final class ChatModell: ObservableObject {
     private var siehtNach = 0                     // so lange ruht der normale Takt, sonst verwerfen sich beide im langsamen Netz gegenseitig
     private var unklar: Set<String> = []          // Nachrichten und Ja-Karten, zu denen noch keine klare Antwort kam
     var menueStand: ChatStand { ChatStand(id: id, generation: generation) }
+    struct UniversumZiel: Identifiable {
+        let id = UUID()
+        let stand: ChatStand
+    }
+    struct Einzelnachweis {
+        let ziel: UUID
+        let seit: ContinuousClock.Instant
+        let aktivMs: Int
+        let projekt: String
+        let thread: String
+    }
+    @Published private(set) var universumZiel: UniversumZiel?
+    @Published private(set) var einzelnachweis: Einzelnachweis?
+    private var bestaetigterTitel: (stand: ChatStand, marke: String, projekt: String, thread: String)?
+
+    func imUniversumZeigen(_ stand: ChatStand) {
+        guard stand == menueStand, !gesperrt, neuesAussehen, geladen, !loescht, fehler == nil,
+              universumZiel == nil, ort.tid != nil, projekt?.id == ort.pid, team?.archiv == false else { return }
+        universumZiel = UniversumZiel(stand: stand)
+    }
+    func universumSchliessen() {
+        if einzelnachweis != nil { einzelnachweis = nil }
+        if universumZiel != nil { universumZiel = nil }
+    }
+    // Der Server bestätigt die Verwendung der zwei bereits sichtbaren Titel
+    // nur für diesen Abruf. Bei "gleich" beide an die letzte volle Antwort binden.
+    private func universumEmpfangen(_ j: [String: Any], anfrage: String?, ziel: UUID?,
+                                     seit: ContinuousClock.Instant, gleich: Bool) {
+        defer { if universumZiel?.stand != menueStand || team?.archiv != false { universumSchliessen() } }
+        if !gleich {
+            bestaetigterTitel = nil
+            if neuesAussehen, ort.tid != nil, j["art"] as? String == "thread", j["id"] as? String == id,
+               let p = j["projekt"] as? [String: Any], let pid = p["id"] as? String, pid == ort.pid,
+               let name = p["name"] as? String, let thread = j["titel"] as? String,
+               let marke, !marke.isEmpty, team?.archiv == false {
+                bestaetigterTitel = (menueStand, marke, name, thread)
+            }
+        }
+        guard let ziel, let anfrage, let auswahl = universumZiel, auswahl.id == ziel,
+              auswahl.stand == menueStand, !gesperrt, !loescht, neuesAussehen,
+              let vorher = bestaetigterTitel, vorher.stand == menueStand, vorher.marke == marke,
+              j["marke"] as? String == vorher.marke, projekt?.id == ort.pid,
+              vorher.projekt == projekt?.name, vorher.thread == titel,
+              let beleg = j["universum"] as? [String: Any], beleg["anfrage"] as? String == anfrage,
+              let ms = beleg["aktivMs"] as? NSNumber, CFGetTypeID(ms) != CFBooleanGetTypeID(),
+              let dauer = Int(exactly: ms.doubleValue), (0...3000).contains(dauer),
+              seit.duration(to: .now) < .seconds(5) else {
+            if einzelnachweis != nil { einzelnachweis = nil }
+            return
+        }
+        einzelnachweis = Einzelnachweis(ziel: ziel, seit: seit,
+            aktivMs: laeuft && !wartetAufEigenesJa && !abrufWartet ? dauer : 0,
+            projekt: vorher.projekt, thread: vorher.thread)
+    }
     private var menueAktiv = false
     /// Im Feld steht noch etwas, das beim Schließen verloren ginge (setzt die Ansicht)
     var entwurfOffen = false
@@ -1190,6 +1244,7 @@ final class ChatModell: ObservableObject {
     }
     /// Sekunden bis zum nächsten Nachladen
     private var takt: Double {
+        if universumZiel != nil { return 2 }
         if imProjekt { return laeuft || team?.aktiveThreads.isEmpty == false || freigaben.contains(where: \.offen) ? 2 : 5 }
         return laeuft ? 0.7 : freigaben.contains(where: \.offen) ? 1.2 : 6
     }
@@ -1197,6 +1252,7 @@ final class ChatModell: ObservableObject {
     // Eine Fotoauswahl pausiert nur das Nachladen. Eine echte Sperre
     // beendet diesen Controller dauerhaft, auch für ausstehende Antworten.
     func stopp() {
+        universumSchliessen()
         abfrage?.cancel()
         abfrage = nil
         abruf += 1
@@ -1207,6 +1263,7 @@ final class ChatModell: ObservableObject {
         gesperrt = true
         generation += 1; gegriffen = false
         vorgaenge.removeAll() // Texte nicht im Speicher behalten; der Server kennt die Kennungen weiter
+        bestaetigterTitel = nil
         nachrichten.removeAll { $0.sende != nil }
         frischVergessen()
         rueckgabe = nil
@@ -1236,6 +1293,8 @@ final class ChatModell: ObservableObject {
     /// Anderen Chat zeigen (Seitenleiste) oder neuen anfangen
     func wechseln(_ neu: String, titel t: String = "") {
         guard !gesperrt else { return }
+        universumSchliessen()
+        bestaetigterTitel = nil
         let ziel = ChatOrt(neu)
         // „Neuer Chat“ mit ungeklärter Sendung: bleibt stehen, die Sendung gehört dorthin
         if ziel.istNeu, id == neu, vorgaenge.contains(where: { $0.chat == neu }) {
@@ -1277,22 +1336,28 @@ final class ChatModell: ObservableObject {
         if !takt { marke = nil }
         // „live“: Diese App zeigt die Live-Karte selbst. Ohne den Hinweis schickt hubai nur den Weg zu „Geräte live“ als Text.
         var frage: [String: Any] = neuesAussehen ? ["id": id, "live": 1] : ["id": id]
+        let ziel = universumZiel.flatMap { $0.stand == menueStand ? $0.id : nil }
+        let anfrage = ziel.map { _ in UUID().uuidString }
+        if let anfrage { frage["universum"] = anfrage }
         if imProjekt {
             if let marke { frage["marke"] = marke }
             if let abNachricht { frage["ab"] = abNachricht }
         }
         do {
             let beginn = Date()
+            let versand = ContinuousClock.now
             let j = try await HubaiAPI.post("chat", frage)
             guard gen == generation, nummer == abruf else { return }
             teamAbfrage = beginn // Auch eine leere Änderungsantwort bestätigt den Stand.
             if let gleich = j["gleich"] as? Bool, gleich, geladen {
+                universumEmpfangen(j, anfrage: anfrage, ziel: ziel, seit: versand, gleich: stimmt(j["gleich"], true))
                 fehler = nil
                 geladenerAbruf = nummer
                 unklaresKlaeren()
                 return
             }
             guard let alles = j["nachrichten"] as? [[String: Any]] else {
+                universumSchliessen()
                 fehler = "Der Chat konnte nicht aktualisiert werden."
                 return
             }
@@ -1379,9 +1444,11 @@ final class ChatModell: ObservableObject {
             geladen = true
             geladenerAbruf = nummer
             marke = j["marke"] as? String
+            universumEmpfangen(j, anfrage: anfrage, ziel: ziel, seit: versand, gleich: false)
             unklaresKlaeren()
         } catch {
             guard gen == generation, nummer == abruf else { return }
+            if einzelnachweis != nil { einzelnachweis = nil }
             let e = error as NSError
             fehler = e.domain == SendeFehler.domain && e.code == 404 ? (ort.tid != nil ? "Diesen Thread gibt es nicht mehr." : ort.koordinator ? "Dieses Projekt gibt es nicht mehr." : "Diesen Chat gibt es nicht mehr.")
                 : neuesAussehen && Self.funkloch(error) ? Self.funklochText : error.localizedDescription
@@ -2234,6 +2301,8 @@ struct TechnikEinklapper<Inhalt: View>: View {
 
 /// Was der Chat-Bildschirm von der App braucht (Vorschau, Teilen, Seiten öffnen, Webseiten)
 struct ChatUmgebung {
+    // Ausschließlich eine bereits autorisierte Quelle, nie die ungefilterte Chatliste.
+    let universumZugang = Universum.Bereichszugang()
     var neu = false
     var oeffnen: (URL) -> Void = { _ in }
     var teilen: (URL, String?) -> Void = { _, _ in }
@@ -2417,6 +2486,7 @@ struct ChatAnsicht: View {
     @State private var loeschenFrage = false
     @State private var nameZiel: ChatStand?
     @State private var loeschZiel: ChatStand?
+    @State private var universumStart = true
     @State private var checklisteAuf = false
     @State private var schritteAuf = false
     @State private var pruefverlaufAuf = false
@@ -2434,7 +2504,16 @@ struct ChatAnsicht: View {
             VStack(spacing: 0) {
                 if !umgebung.neu { kopfAlt }
                 if m.istNeu && m.nachrichten.isEmpty && !m.laeuft {
-                    if umgebung.neu {
+                    if umgebung.neu && universumStart && !m.imProjekt && !geteiltDabei {
+                        Universum(sichtbar: !seitenleiste && !sprachmodus && !m.gesperrt && !schickenAuf
+                            && vollbild == nil && lokaleBilder.isEmpty,
+                            sprache: {
+                                guard !wechselGesperrt, !mic.abgegeben, !geradeGesendet, !m.ungeklaert else { return }
+                                fokus = false; sprachmodus = true
+                            }, uebersicht: { universumStart = false },
+                            einstellungen: { aktionen.gehe(["b": "kikonten"]) }, ohneBewegung: stil.wenigBewegung,
+                            zugang: umgebung.universumZugang)
+                    } else if umgebung.neu {
                         GeometryReader { platz in
                             ScrollView {
                                 leerAnsicht.frame(minHeight: platz.size.height)
@@ -2703,6 +2782,12 @@ struct ChatAnsicht: View {
             // Eigene Ebene: Mehr Blätter an derselben Ansicht überfordern den Übersetzer.
             Color.clear
                 .sheet(isPresented: $checklisteAuf) { ChecklisteBlatt(modell: m).modifier(BlattGrund(stil: stil)) }
+                .sheet(item: Binding(get: { m.universumZiel }, set: { if $0 == nil { m.universumSchliessen() } })) { ziel in
+                    ThreadUniversum(m: m, ziel: ziel, ruhig: stil.wenigBewegung) {
+                        guard menuePasst(ziel.stand) else { return }
+                        arbeitsSeite(["b": "kikonten"], stand: ziel.stand)
+                    }
+                }
                 .sheet(isPresented: $pruefverlaufAuf) { PruefverlaufBlatt(modell: m, stil: stil) }
                 .sheet(isPresented: $schritteAuf) { ThreadSchritteBlatt(modell: m).modifier(BlattGrund(stil: stil)) }
         }
@@ -2972,6 +3057,15 @@ struct ChatAnsicht: View {
     }
 
     @ViewBuilder private func threadMenue(_ stand: ChatStand) -> some View {
+        if umgebung.neu, m.geladen, m.team?.archiv == false, m.projekt?.id == m.ort.pid {
+            Button {
+                guard menuePasst(stand), !wechselGesperrt, !geteiltDabei else { return }
+                fokus = false
+                m.imUniversumZeigen(stand)
+            } label: { Label("Universum", systemImage: "sparkles") }
+            .accessibilityHint("Projekt und Thread für diese Ansicht im Universum zeigen")
+            .disabled(wechselGesperrt || geteiltDabei || m.fehler != nil)
+        }
         if let team = m.team, !team.punkte.isEmpty {
             Button { checklisteAuf = true } label: { Label("Checkliste", systemImage: "checklist") }
         }
@@ -3132,6 +3226,9 @@ struct ChatAnsicht: View {
     private var begruessung: some View {
         VStack(spacing: 0) {
             Spacer(minLength: 20)
+            if umgebung.neu && !m.imProjekt {
+                Button { universumStart = true } label: { Label("Universum", systemImage: "sparkles").frame(minHeight: 44) }
+            }
             HubaiKugel(groesse: umgebung.neu ? 90 : 72, zustand: .ruhe, ruhig: umgebung.neu, wenigBewegung: stil.wenigBewegung)
                 .accessibilityHidden(umgebung.neu)
                 .padding(.bottom, 18)
@@ -5506,6 +5603,38 @@ private struct DiktatAnzeige {
             return "Im Diktat wiederholt sich etwas. Bitte vor dem Senden prüfen."
         }
         return nil
+    }
+}
+
+@MainActor
+private struct ThreadUniversum: View {
+    @ObservedObject var m: ChatModell
+    let ziel: ChatModell.UniversumZiel
+    let ruhig: Bool
+    let einstellungen: () -> Void
+    @Environment(\.scenePhase) private var phase
+    @StateObject private var zugang = Universum.Bereichszugang()
+
+    private var offen: Bool {
+        !m.gesperrt && m.universumZiel?.id == ziel.id && m.menueStand == ziel.stand &&
+            m.team?.archiv == false && m.ort.tid != nil && m.projekt?.id == m.ort.pid && !m.loescht
+    }
+    private var nachweis: Universum.Threadstand? {
+        guard offen, phase == .active, m.fehler == nil, let n = m.einzelnachweis,
+              n.ziel == ziel.id, n.projekt == m.projekt?.name, n.thread == m.titel else { return nil }
+        return Universum.Threadstand(projekt: n.projekt, titel: n.thread, seit: n.seit,
+            aktivMs: m.laeuft && !m.abrufWartet && !m.wartetAufEigenesJa ? n.aktivMs : 0)
+    }
+    private func schliessen() {
+        if m.universumZiel?.id == ziel.id { m.universumSchliessen() }
+    }
+    var body: some View {
+        Universum(sichtbar: offen && phase == .active, sprache: schliessen, uebersicht: schliessen,
+                  einstellungen: { guard offen else { return }; schliessen(); einstellungen() },
+                  ohneBewegung: ruhig, zugang: zugang, imThread: true, thread: nachweis)
+            .onChange(of: phase) { if $0 != .active { schliessen() } }
+            .onChange(of: offen) { if !$0 { schliessen() } }
+            .onDisappear { schliessen() }
     }
 }
 

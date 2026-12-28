@@ -1,0 +1,1359 @@
+import SwiftUI
+
+// Ansicht für iOS 16. Nur freigegebene, kurze Anzeigenamen übergeben.
+// IDs sind undurchsichtig und global eindeutig. Keine Pfade oder Inhalte übergeben.
+struct Universum: View {
+    enum Art: String, Decodable {
+        case suchen, lesen, schreiben, nutzen
+    }
+
+    struct Aufruf: Equatable, Decodable {
+        let ki: String
+        let werkzeug: String
+        let art: Art
+        let anzahl: Int
+
+        // Nur Dienst und Tätigkeit. Ein Werkzeugaufruf belegt kein Einzelziel.
+        var dienst: String? {
+            guard anzahl > 0 else { return nil }
+            switch (werkzeug, art) {
+            case ("tool:dokumente", .nutzen): return "Ablage · Übersicht"
+            case ("tool:dokument_suchen", .suchen): return "Ablage · Suchen"
+            case ("tool:dokument_lesen", .lesen): return "Ablage · Lesen"
+            case ("tool:dokument_ablegen", .schreiben),
+                 ("tool:dokument_aendern", .schreiben): return "Ablage · Schreiben"
+            case ("tool:smarthome", .lesen): return "Smart Home · Abfragen"
+            default: return nil
+            }
+        }
+    }
+
+    // Vollständiger Schnappschuss. Zeit in Unix-Millisekunden.
+    struct Stand: Equatable, Decodable {
+        let version: Int
+        let jetzt: Int64
+        let aktiv: [Aufruf]
+        let anbieter: [UniversumDaten.Netz.Anbieter]?
+        var serverzeit: Date { Date(timeIntervalSince1970: Double(jetzt) / 1000) }
+        func limit(_ id: String) -> UniversumDaten.Netz.Limit? {
+            anbieter?.first { "ki:" + $0.id == id }?.kontingent
+        }
+    }
+
+    struct Eingang: Equatable {
+        let verbunden: Bool
+        let erlaubt: Bool
+        let stand: Stand?
+    }
+
+    struct Punkt: Identifiable {
+        enum Typ {
+            case mitte, ki, apps, skills, werkzeuge, haus, raum, gruppe
+            case app, skill, werkzeug, ordner, datei, aufgabe, geraet
+
+            var symbol: String {
+                switch self {
+                case .mitte: return "sparkles"
+                case .ki: return "star.fill"
+                case .apps, .app: return "square.grid.2x2.fill"
+                case .skills, .skill: return "wand.and.stars"
+                case .werkzeuge, .werkzeug: return "wrench.and.screwdriver.fill"
+                case .haus: return "house.fill"
+                case .raum: return "door.left.hand.open"
+                case .gruppe: return "square.stack.3d.up"
+                case .ordner: return "folder.fill"
+                case .datei: return "doc.fill"
+                case .aufgabe: return "checklist"
+                case .geraet: return "lightbulb.fill"
+                }
+            }
+
+            var ziel: Bool {
+                switch self {
+                case .app, .skill, .werkzeug, .haus, .geraet, .ordner, .datei, .aufgabe: return true
+                default: return false
+                }
+            }
+        }
+
+        let id: String
+        let name: String
+        let typ: Typ
+        let farbe: Color
+        let zweck: String
+        var zustand: String? = nil
+        var zuletzt: Date? = nil
+        var einstellungen = false
+        var kinder: [Punkt] = []
+
+        var alle: [Punkt] { [self] + kinder.flatMap { $0.alle } }
+
+        func pfad(_ schritte: [String]) -> [Punkt] {
+            var weg = [self]
+            for id in schritte {
+                guard let punkt = weg.last?.kinder.first(where: { $0.id == id }) else { break }
+                weg.append(punkt)
+            }
+            return weg
+        }
+    }
+
+    // Physische Geräte einmal nach ID übernehmen. Gruppen sind keine Einzelgeräte.
+    struct Geraet {
+        let punkt: Punkt
+        let raumID: String?
+    }
+
+    static func raeume(_ raumliste: [Punkt], _ geraete: [Geraet]) -> [Punkt] {
+        let namen = Freigabe.raumNamen(raumliste.compactMap {
+            $0.typ == .raum ? Freigabe.Raum(id: $0.id, name: $0.name) : nil
+        })
+        var geraeteNachID = [String: Geraet]()
+        var konflikte = Set<String>()
+        for g in geraete where g.punkt.typ == .geraet {
+            let id = g.punkt.id
+            if let alt = geraeteNachID[id],
+               alt.raumID != g.raumID || alt.punkt.name != g.punkt.name || alt.punkt.zustand != g.punkt.zustand {
+                konflikte.insert(id)
+            }
+            geraeteNachID[id] = g
+        }
+        var gesehen = Set<String>()
+        var zuordnung = [String: [Punkt]]()
+        var lose = [Punkt]()
+        for eintrag in geraete where eintrag.punkt.typ == .geraet {
+            let punkt = eintrag.punkt
+            guard !punkt.id.isEmpty, !konflikte.contains(punkt.id),
+                  gesehen.insert(punkt.id).inserted, let name = Freigabe.titel(punkt.name) else { continue }
+            let geraet = Punkt(id: punkt.id, name: name, typ: .geraet, farbe: punkt.farbe,
+                               zweck: punkt.zweck, zustand: punkt.zustand, zuletzt: punkt.zuletzt)
+            if let id = eintrag.raumID, namen[id] != nil, geraeteNachID[id] == nil {
+                zuordnung[id, default: []].append(geraet)
+            } else {
+                lose.append(geraet)
+            }
+        }
+        var ergebnis = raumliste.compactMap { raum -> Punkt? in
+            guard raum.typ == .raum, let name = namen[raum.id], geraeteNachID[raum.id] == nil,
+                  gesehen.insert(raum.id).inserted else { return nil }
+            return Punkt(id: raum.id, name: name, typ: .raum, farbe: raum.farbe,
+                         zweck: raum.zweck, kinder: zuordnung[raum.id] ?? [])
+        }
+        if !lose.isEmpty {
+            let basis = "raum-ohne-zuordnung"
+            let id = gesehen.contains(basis)
+                ? (1...gesehen.count).lazy.map { basis + "-\($0)" }.first { !gesehen.contains($0) } ?? basis
+                : basis
+            ergebnis.append(Punkt(id: id, name: "Ohne Raum", typ: .raum,
+                                   farbe: .mint, zweck: "Kein Raum bekannt", kinder: lose))
+        }
+        return ergebnis
+    }
+
+    // Nur vollständige, neuere Stände akzeptieren. Sperren löschen auch den Puffer.
+    static func kartenseite(_ treffer: [Punkt], _ seite: Int) -> [Punkt] {
+        let index = min(max(0, seite), max(0, treffer.count - 1) / 6)
+        return Array(treffer.dropFirst(index * 6).prefix(6))
+    }
+
+    // Nur lokal. Auch zwei gleichzeitige Antworten mit gleichem Inhalt
+    // erhalten beim Annehmen jeweils eine eigene Kennung.
+    struct Empfang: Equatable {
+        let id = UUID()
+        let zeit: ContinuousClock.Instant
+    }
+
+    // Vor einer asynchronen Bestätigung erfassen und unverändert zurückgeben.
+    // Niemals beim Eintreffen der Bestätigung die dann aktuelle Sicht einsetzen.
+    struct BereichsSicht: Equatable {
+        let empfang: Empfang
+        let rechte: UUID
+    }
+
+    struct Anzeige {
+        private(set) var stand: Stand?
+        private(set) var empfang: Empfang?
+        private var grenze: ContinuousClock.Instant?
+        private struct Termin: Hashable {
+            let ki: String
+            let fenster: String? // nil bezeichnet die Sperre des Anbieters
+            let ende: Int64
+        }
+        private var ablauf: [Termin: ContinuousClock.Instant] = [:]
+        private(set) var frist: ContinuousClock.Instant?
+
+        // Eine neue vollständige Antwort entsteht im POST selbst. Ab dem
+        // Versand zählen höchstens fünf Sekunden, inklusive aller Netzlatenz.
+        // Die Serveruhr beeinflusst weder die Reihenfolge noch die Frische der Aktivität.
+        mutating func empfange(_ eingang: Eingang, seit start: ContinuousClock.Instant,
+                               um jetzt: ContinuousClock.Instant = .now) {
+            guard eingang.erlaubt, eingang.verbunden, let neu = eingang.stand, neu.version == 1 else {
+                stand = nil
+                frist = nil
+                empfang = nil
+                ablauf.removeAll()
+                grenze = jetzt
+                return
+            }
+            if let grenze, start <= grenze { return }
+            grenze = start
+            let ende = start.advanced(by: .seconds(5))
+            guard start <= jetzt, jetzt < ende else { stand = nil; frist = nil; empfang = nil; return }
+            // Der Server lässt abgelaufene Fenster und ggf. den Anbieter weg.
+            // Auch diese Fristen mit der Serverzeit abgleichen. Eine Uhrkorrektur
+            // darf dieselbe Frist verkürzen, aber nicht wieder verlängern.
+            func bis(_ ms: Int64) -> ContinuousClock.Instant {
+                let datum = Date(timeIntervalSince1970: Double(ms) / 1000)
+                return start.advanced(by: .seconds(max(0, datum.timeIntervalSince(neu.serverzeit))))
+            }
+            for (termin, alt) in ablauf where alt > start {
+                ablauf[termin] = min(alt, bis(termin.ende))
+            }
+            for ki in neu.anbieter ?? [] {
+                guard let limit = ki.kontingent else { continue }
+                let id = "ki:" + ki.id
+                if limit.gesperrt, let ms = limit.sperrende {
+                    let termin = Termin(ki: id, fenster: nil, ende: ms)
+                    if ablauf[termin] == nil { ablauf[termin] = bis(ms) }
+                }
+                for f in limit.fenster {
+                    guard let ms = f.zurueck else { continue }
+                    let termin = Termin(ki: id, fenster: f.art, ende: ms)
+                    if ablauf[termin] == nil { ablauf[termin] = bis(ms) }
+                }
+            }
+            empfang = Empfang(zeit: jetzt)
+            stand = neu
+            frist = ende
+        }
+
+        mutating func ablaufen(_ zeit: ContinuousClock.Instant) {
+            if frist == zeit { stand = nil; frist = nil; empfang = nil }
+        }
+
+        // Der Katalog kann 90 Sekunden alt sein. Sperren und Verbrauch gelten
+        // nur mit frischem Serverstand. Die Laufzeit seit dem Senden zählt mit,
+        // damit auch eine verspätete Antwort keine Sperre verlängert.
+        func kontingent(_ id: String, um jetzt: ContinuousClock.Instant)
+            -> (text: String, wecken: ContinuousClock.Instant)? {
+            guard let stand, let start = grenze, let frist, start <= jetzt, jetzt < frist,
+                  let limit = stand.limit(id) else { return nil }
+            var wecken = frist
+            func gilt(_ fenster: String?, _ ende: Int64?) -> Bool {
+                guard let ende else { return true }
+                let termin = Termin(ki: id, fenster: fenster, ende: ende)
+                guard let bis = ablauf[termin], jetzt < bis else { return false }
+                wecken = min(wecken, bis)
+                return true
+            }
+            let sichtbar = UniversumDaten.Netz.Limit(
+                gesperrt: limit.gesperrt && gilt(nil, limit.sperrende),
+                gesperrtBis: limit.sperrende, fenster: limit.fenster.filter { gilt($0.art, $0.zurueck) })
+            guard let text = sichtbar.beschreibung(am: stand.serverzeit) else { return nil }
+            return (text, wecken)
+        }
+
+        func aktiv(um jetzt: ContinuousClock.Instant, in wurzel: Punkt) -> [Aufruf] {
+            guard let stand, let frist, jetzt < frist else { return [] }
+            let punkte = wurzel.alle
+            let kis = Set(punkte.filter { $0.typ == .ki }.map(\.id))
+            let ziele = Set(punkte.filter { $0.typ.ziel }.map(\.id))
+            return stand.aktiv.filter {
+                $0.anzahl > 0 && kis.contains($0.ki) && ziele.contains($0.werkzeug)
+            }
+        }
+    }
+
+    // Reine Anzeigeeingabe, kein weiterer Abruf. Nur bereits freigegebene
+    // Kurzbezeichnungen desselben Stands übergeben. nil bedeutet keine Sicht.
+    struct Freigabe {
+        struct Raum: Hashable {
+            let id: String
+            let name: String
+        }
+
+        // Projektion der vorhandenen Projektansicht (nurAufgaben).
+        // Ausschließlich für schon freigegebene Projekte und Aufgaben.
+        struct Projekt: Decodable {
+            struct Marken: Decodable { let laeuft: Bool? }
+            struct Leitung: Decodable { let marken: Marken? }
+            struct Aufgabe: Decodable {
+                let id: String
+                let titel: String
+                let marken: Marken?
+            }
+            let id: String
+            let name: String
+            let koord: Leitung?
+            let threads: [Aufgabe]?
+
+            // marken.laeuft kann auch aus dem gespeicherten Stand stammen.
+            // Nur eine zusätzlich bestätigte laufende Aufgabe hervorheben.
+            func zeile(leitungAktiv: Bool, laufend: Set<String>) -> Eintrag {
+                Eintrag(id: id, name: name, art: .projekt,
+                        koordinator: leitungAktiv && koord?.marken?.laeuft == true,
+                        aufgaben: threads?.map {
+                            Eintrag(id: $0.id, name: $0.titel, art: .aufgabe,
+                                    aktiv: $0.marken?.laeuft == true && laufend.contains($0.id))
+                        })
+            }
+        }
+
+        // Ausschließlich von der Bereichsquelle erlaubte Kurznamen.
+        // Eine Freigabe für einen Ordner schließt keine Dateien ein.
+        struct Ordner: Equatable {
+            struct Datei: Equatable {
+                let id: String
+                let name: String
+            }
+            let id: String
+            let name: String
+            let dateien: [Datei]?
+        }
+
+        struct Eintrag: Equatable {
+            enum Art { case geraet, gruppe, projekt, aufgabe, ordner, datei }
+            enum Zustand: String { case an = "An", aus = "Aus", offline = "Nicht erreichbar" }
+            let id: String
+            let name: String
+            let art: Art
+            var zustand: Zustand? = nil
+            // Ausschließlich bestätigte Zuordnung, nie aus dem Namen gewinnen.
+            var raum: Raum? = nil
+            // Nur ein belegter Einzelaufruf oder eine bestätigte laufende Aufgabe.
+            var aktiv = false
+            // Ein bestätigter Koordinator braucht keine laufende Unteraufgabe.
+            var koordinator = false
+            var aufgaben: [Eintrag]? = nil
+            var dateien: [Eintrag]? = nil
+        }
+
+        // Unveränderlicher Nachweis aus derselben Antwort. Die aktuelle Sicht
+        // muss unabhängig vorliegen und bei jeder Rechteänderung neu sein.
+        let sicht: BereichsSicht
+        let bestaetigtAm: ContinuousClock.Instant
+        let jetzt: Int64
+        let laufendeKoordinatoren: Set<String>
+        let haus: [Eintrag]?
+        let projekte: [Projekt]?
+        let laufendeAufgaben: [String: Set<String>]
+        var ablage: [Ordner]? = nil
+
+        var ordnerZeilen: [Eintrag]? {
+            ablage?.map { ordner in
+                Eintrag(id: ordner.id, name: ordner.name, art: .ordner,
+                        dateien: ordner.dateien?.map { Eintrag(id: $0.id, name: $0.name, art: .datei) })
+            }
+        }
+
+        func gilt(sicht aktuell: BereichsSicht?, anzeige: Anzeige, um zeit: ContinuousClock.Instant) -> Bool {
+            guard let aktuell, aktuell == sicht, let stand = anzeige.stand,
+                  stand.jetzt == jetzt, let empfang = anzeige.empfang,
+                  aktuell.empfang == empfang,
+                  let frist = anzeige.frist else { return false }
+            return empfang.zeit < bestaetigtAm && bestaetigtAm <= zeit && zeit < frist
+        }
+
+        var projektZeilen: [Eintrag]? {
+            projekte?.map {
+                $0.zeile(leitungAktiv: laufendeKoordinatoren.contains($0.id),
+                         laufend: laufendeAufgaben[$0.id] ?? [])
+            }
+        }
+
+        static func titel(_ name: String) -> String? {
+            let text = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, text.count <= 80, text != ".", text != "..",
+                  !name.contains("/"), !name.contains("\\"),
+                  name.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+            return text
+        }
+
+        // Aus allen freigegebenen Zuordnungen vor Suche, Aktivität und Auswahl.
+        // Ein ungültiger oder abweichender Titel sperrt nur die Raumzuordnung.
+        static func raumNamen(_ raeume: [Raum]) -> [String: String] {
+            var namen = [String: String]()
+            var gesperrt = Set<String>()
+            for raum in raeume {
+                let id = raum.id
+                guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      !gesperrt.contains(id) else { continue }
+                guard let name = titel(raum.name), namen[id] == nil || namen[id] == name else {
+                    gesperrt.insert(id)
+                    namen[id] = nil
+                    continue
+                }
+                namen[id] = name
+            }
+            return namen
+        }
+
+        // Kennungen sind nur innerhalb einer Art eindeutig. Konflikte vor
+        // Suche und Aktivitätsfilter prüfen, damit keine Variante durchrutscht.
+        static func auswahl(_ liste: [Eintrag], art: Eintrag.Art, nurAktiv: Bool,
+                            suche: String) -> [Eintrag] {
+            let raeume = (art == .geraet || art == .gruppe) ? raumNamen(liste.compactMap {
+                $0.art == .geraet || $0.art == .gruppe ? $0.raum : nil
+            }) : [:]
+            var erste = [String: Eintrag]()
+            var konflikt = Set<String>()
+            for e in liste where e.art == art {
+                if let alt = erste[e.id], alt != e { konflikt.insert(e.id) }
+                else { erste[e.id] = e }
+            }
+            return liste.compactMap { e in
+                guard e.art == art, !e.id.isEmpty, !konflikt.contains(e.id),
+                      erste.removeValue(forKey: e.id) != nil,
+                      let name = titel(e.name) else { return nil }
+                var zeile = Eintrag(id: e.id, name: name, art: art)
+                let passt = suche.isEmpty || name.localizedCaseInsensitiveContains(suche)
+                switch art {
+                case .ordner:
+                    guard !nurAktiv else { return nil }
+                    let dateien = e.dateien.map {
+                        auswahl($0, art: .datei, nurAktiv: false, suche: passt ? "" : suche)
+                    }
+                    guard passt || dateien?.isEmpty == false else { return nil }
+                    zeile.dateien = dateien
+                case .datei:
+                    guard passt, !nurAktiv else { return nil }
+                case .projekt:
+                    zeile.koordinator = passt && e.koordinator
+                    let kinder = e.aufgaben.map {
+                        auswahl($0, art: .aufgabe, nurAktiv: nurAktiv, suche: "")
+                    }
+                    zeile.aufgaben = kinder?.filter {
+                        suche.isEmpty || $0.name.localizedCaseInsensitiveContains(suche)
+                    }
+                    guard passt || zeile.aufgaben?.isEmpty == false else { return nil }
+                    let relevant = passt ? kinder : zeile.aufgaben
+                    zeile.aktiv = zeile.koordinator || relevant?.contains(where: { $0.aktiv }) == true
+                case .geraet, .gruppe:
+                    if let raum = e.raum, let name = raeume[raum.id] {
+                        zeile.raum = Raum(id: raum.id, name: name)
+                    }
+                    guard passt || zeile.raum?.name.localizedCaseInsensitiveContains(suche) == true
+                    else { return nil }
+                    zeile.zustand = e.zustand
+                    zeile.aktiv = e.aktiv
+                case .aufgabe:
+                    guard passt else { return nil }
+                    zeile.aktiv = e.aktiv
+                }
+                return nurAktiv && !zeile.aktiv ? nil : zeile
+            }
+        }
+    }
+
+    // Nur Bedienung ändert den Filter. Neue Antworten behalten die Seitenwahl.
+    struct Seitenfilter: Equatable {
+        let suche: String
+        let nurAktiv: Bool
+    }
+
+    struct Seitenwahl {
+        let filter: Seitenfilter
+        let seite: Int
+
+        func index(fuer aktuell: Seitenfilter, letzte: Int) -> Int {
+            filter == aktuell ? min(max(0, seite), letzte) : 0
+        }
+    }
+
+    // Ausschließlich Bedienzustand. Raum und Projekt haben getrennte Kennungen.
+    enum Abschnitt: Hashable {
+        case geraete, gruppen, projekte, ablage, raum(String?), projekt(String), ordner(String)
+    }
+
+    struct Bereichsbedienung {
+        private var offen = Set<Abschnitt>()
+        var seiten = [Abschnitt: Seitenwahl]()
+
+        subscript(aufgeklappt ort: Abschnitt) -> Bool {
+            get { offen.contains(ort) }
+            set {
+                if newValue { offen.insert(ort) }
+                else { offen.remove(ort) }
+            }
+        }
+    }
+
+    struct Bereichstreffer {
+        typealias Eintrag = Freigabe.Eintrag
+        let geraete: [Eintrag]?
+        let gruppen: [Eintrag]?
+        let projekte: [Eintrag]?
+        let ordner: [Eintrag]?
+        let filter: Seitenfilter
+        var leer: Bool { geraete == nil && gruppen == nil && projekte == nil && ordner == nil }
+
+        // Ohne aktive Szene keine Treffer erzeugen, auch bei gültigem Nachweis.
+        static func aktuell(aktiv: Bool, freigabe: Freigabe?, bereichsSicht: BereichsSicht?,
+                            anzeige: Anzeige, um zeit: ContinuousClock.Instant,
+                            suche: String, nurAktiv: Bool) -> Bereichstreffer? {
+            guard aktiv, let freigabe,
+                  freigabe.gilt(sicht: bereichsSicht, anzeige: anzeige, um: zeit)
+            else { return nil }
+            let treffer = Bereichstreffer(freigabe, suche: suche, nurAktiv: nurAktiv)
+            return treffer.leer ? nil : treffer
+        }
+
+        init(_ daten: Freigabe, suche: String, nurAktiv: Bool) {
+            filter = Seitenfilter(suche: suche, nurAktiv: nurAktiv)
+            func filtern(_ quelle: [Eintrag]?, _ art: Eintrag.Art) -> [Eintrag]? {
+                guard let quelle else { return nil }
+                let liste = Freigabe.auswahl(quelle, art: art, nurAktiv: nurAktiv, suche: suche)
+                return !suche.isEmpty && liste.isEmpty ? nil : liste
+            }
+            geraete = filtern(daten.haus, .geraet)
+            gruppen = filtern(daten.haus, .gruppe)
+            projekte = filtern(daten.projektZeilen, .projekt)
+            ordner = nurAktiv ? nil : filtern(daten.ordnerZeilen, .ordner)
+        }
+    }
+
+    // Die Quelle muss den Rechtewechsel unabhängig von den Nutzdaten melden.
+    // Niemals aus einer offenen App oder aus dem Katalog Rechte erzeugen.
+    struct Bereichsquelle {
+        let rechte: UUID
+        let lesen: @MainActor (BereichsSicht, Int64) async -> Freigabe?
+
+        func sicht(in anzeige: Anzeige, offen: Bool, um zeit: ContinuousClock.Instant) -> BereichsSicht? {
+            guard offen, let empfang = anzeige.empfang, let frist = anzeige.frist,
+                  zeit >= empfang.zeit, zeit < frist, anzeige.stand != nil else { return nil }
+            return BereichsSicht(empfang: empfang, rechte: rechte)
+        }
+
+        @MainActor func bestaetigt(_ sicht: BereichsSicht, in anzeige: Anzeige) async -> Freigabe? {
+            guard !Task.isCancelled, self.sicht(in: anzeige, offen: true, um: .now) == sicht,
+                  let stand = anzeige.stand,
+                  let daten = await lesen(sicht, stand.jetzt), !Task.isCancelled,
+                  daten.gilt(sicht: sicht, anzeige: anzeige, um: .now) else { return nil }
+            return daten
+        }
+    }
+
+    // Aus dem geöffneten Thread. Die Chatbestätigung hat einen eigenen
+    // Versandzeitpunkt, ein neuer Katalog verlängert sie niemals.
+    struct Threadstand {
+        let projekt: String
+        let titel: String
+        let seit: ContinuousClock.Instant
+        let aktivMs: Int
+        var ende: ContinuousClock.Instant { seit.advanced(by: .seconds(5)) }
+        var aktivBis: ContinuousClock.Instant { seit.advanced(by: .milliseconds(min(3000, max(0, aktivMs)))) }
+
+        func zeile(um jetzt: ContinuousClock.Instant, suche: String, nurAktiv: Bool) -> Freigabe.Eintrag? {
+            guard seit <= jetzt, jetzt < ende, (0...3000).contains(aktivMs),
+                  let p = Freigabe.titel(projekt), let t = Freigabe.titel(titel) else { return nil }
+            let aktiv = jetzt < aktivBis
+            guard !nurAktiv || aktiv, suche.isEmpty || p.localizedCaseInsensitiveContains(suche)
+                    || t.localizedCaseInsensitiveContains(suche) else { return nil }
+            let aufgabe = Freigabe.Eintrag(id: "hier", name: t, art: .aufgabe, aktiv: aktiv)
+            return Freigabe.Eintrag(id: "projekt", name: p, art: .projekt, aktiv: aktiv, aufgaben: [aufgabe])
+        }
+    }
+
+    let sichtbar: Bool
+    @State private var wurzel = UniversumDaten.leer
+    @State private var eingang = Eingang(verbunden: false, erlaubt: true, stand: nil)
+    @State private var laedt = false
+    @State private var versuch = 0
+    @State private var sitzung = UUID()
+    let sprache: () -> Void
+    let uebersicht: () -> Void
+    let einstellungen: () -> Void
+
+    var ohneBewegung = false
+    @ObservedObject var zugang: Bereichszugang
+    var imThread = false
+    var thread: Threadstand? = nil
+    @State private var weckzeit = ContinuousClock.now
+    private var quelle: Bereichsquelle? { zugang.quelle }
+    @State private var freigabe: Freigabe? = nil
+    private var bereichsSicht: BereichsSicht? {
+        quelle?.sicht(in: anzeige, offen: empfangen && eingang.erlaubt && eingang.verbunden, um: .now)
+    }
+    @Environment(\.accessibilityReduceMotion) private var systemRuhe
+    private var ruhig: Bool { ohneBewegung || systemRuhe || ProcessInfo.processInfo.isLowPowerModeEnabled }
+    @Environment(\.accessibilityVoiceOverEnabled) private var vorlesen
+    @Environment(\.dynamicTypeSize) private var schrift
+    @Environment(\.scenePhase) private var phase
+    @State private var anzeige = Anzeige()
+    @State private var limitTakt = ContinuousClock.now
+    @State private var innen = false
+    @State private var winkel = 0.0
+    @GestureState private var drehung = 0.0
+    @State private var weg = [String]()
+    @State private var auswahl: String?
+    @State private var suche = ""
+    @State private var nurAktiv = false
+    @State private var liste = false
+    @State private var seite = 0
+
+    private var pfad: [Punkt] { wurzel.pfad(weg) }
+    private var mitte: Punkt { pfad.last ?? wurzel }
+    private var animation: Animation? { ruhig ? nil : .easeInOut(duration: 0.32) }
+
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [Color(red: 0.07, green: 0.10, blue: 0.22), .black],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                .ignoresSafeArea()
+            if (innen || imThread) && !empfangen {
+                // Keine ausblendenden Inhalte im App-Umschalter.
+                Color.black.ignoresSafeArea().accessibilityHidden(true)
+            } else if innen && (!eingang.erlaubt || !eingang.verbunden) {
+                VStack(spacing: 16) {
+                    if laedt { ProgressView("Netz laden …") }
+                    else {
+                        Label(eingang.erlaubt ? "Netz nicht erreichbar" : "Keine Berechtigung",
+                              systemImage: eingang.erlaubt ? "wifi.slash" : "lock.fill")
+                        Button("Erneut versuchen") { versuch += 1 }
+                    }
+                    if !imThread { Button("Zurück zur Kugel") { innen = false } }
+                    Button(imThread ? "Zum Thread" : "Übersicht", action: uebersicht)
+                }.buttonStyle(.bordered)
+            } else if innen {
+                netz
+                    .id(sitzung)
+                    .transition(ruhig ? .identity : .asymmetric(
+                        insertion: .scale(scale: 0.35).combined(with: .opacity), removal: .identity))
+                    .privacySensitive()
+            } else {
+                start.transition(ruhig ? .identity : .scale(scale: 2).combined(with: .opacity))
+            }
+        }
+        .environment(\.colorScheme, .dark)
+        .foregroundStyle(.white)
+        .transaction { transaktion in
+            if !empfangen && innen {
+                transaktion.animation = nil
+                transaktion.disablesAnimations = true
+            }
+        }
+        .onChange(of: quelle?.rechte) { _ in
+            freigabe = nil
+            wechseln([])
+            nurAktiv = false
+        }
+        .onChange(of: empfangen) { aktiv in
+            // Auch bei schneller Rückkehr vor dem nächsten Task ungültig machen.
+            if !aktiv { leeren() }
+        }
+        .task(id: empfangen ? versuch : nil) {
+            guard empfangen else { leeren(); return }
+            await abrufen()
+        }
+        .onDisappear { leeren() }
+        .onAppear { if imThread { innen = true } }
+        .task(id: thread?.seit) {
+            guard let thread else { return }
+            for zeit in [thread.aktivBis, thread.ende] {
+                do { try await ContinuousClock().sleep(until: zeit) } catch { return }
+                guard !Task.isCancelled else { return }
+                weckzeit = zeit
+            }
+        }
+        .task(id: bereichsSicht) { @MainActor [angefragt = bereichsSicht] in
+            guard !Task.isCancelled, angefragt == bereichsSicht else { return }
+            freigabe = nil
+            guard let quelle, let angefragt else { return }
+            let daten = await quelle.bestaetigt(angefragt, in: anzeige)
+            // Auch nach einem gleich datierten Folgeabruf nur den aktuellen Empfang übernehmen.
+            guard !Task.isCancelled, angefragt == bereichsSicht,
+                  let daten, daten.gilt(sicht: bereichsSicht, anzeige: anzeige, um: .now) else { return }
+            freigabe = daten
+        }
+        .task(id: anzeige.frist) {
+            guard let ende = anzeige.frist else { return }
+            do { try await ContinuousClock().sleep(until: ende) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            anzeige.ablaufen(ende)
+        }
+    }
+
+    private var empfangen: Bool { innen && sichtbar && phase == .active }
+
+    private func leeren(gesperrt: Bool = false) {
+        sitzung = UUID()
+        freigabe = nil
+        wurzel = UniversumDaten.leer
+        eingang = Eingang(verbunden: false, erlaubt: !gesperrt, stand: nil)
+        anzeige.empfange(eingang, seit: .now)
+        laedt = false
+        wechseln([])
+    }
+
+    // Nur bei geöffnetem Netz abfragen. Keine parallelen Abrufe, keine Daten im Hintergrund.
+    @MainActor private func abrufen() async {
+        var lauf = sitzung
+        laedt = true
+        var katalog: Punkt?
+        var erneuern = ContinuousClock.now
+        var fehler = 0
+        while !Task.isCancelled && empfangen && lauf == sitzung {
+            do {
+                let neuerKatalog = katalog == nil || ContinuousClock.now >= erneuern
+                let start = ContinuousClock.now
+                let json = try await HubaiAPI.post("universum", ["katalog": neuerKatalog], frist: 4)
+                guard !Task.isCancelled, empfangen else { return }
+                guard lauf == sitzung else { return }
+                let stand = try UniversumDaten.stand(json)
+                if neuerKatalog {
+                    guard let daten = json["katalog"] as? [String: Any] else { throw UniversumDaten.Fehler.ungueltig }
+                    katalog = try UniversumDaten.katalog(daten)
+                    erneuern = ContinuousClock.now.advanced(by: .seconds(90))
+                }
+                guard let baum = katalog, start.duration(to: .now) < .seconds(5) else {
+                    throw UniversumDaten.Fehler.ungueltig
+                }
+                let wert = Eingang(verbunden: true, erlaubt: true, stand: stand)
+                anzeige.empfange(wert, seit: start)
+                if neuerKatalog {
+                    let gleich = wurzel.alle.elementsEqual(baum.alle) {
+                        $0.id == $1.id && $0.typ == $1.typ && $0.name == $1.name
+                    }
+                    if !eingang.verbunden || !gleich { wechseln([]) }
+                    wurzel = baum
+                }
+                eingang = wert
+                laedt = false
+                fehler = 0
+            } catch {
+                guard !Task.isCancelled, empfangen, lauf == sitzung else { return }
+                let code = (error as NSError).code
+                let gesperrt = (error as? UniversumDaten.Fehler) == .gesperrt || [401, 403, 423].contains(code)
+                leeren(gesperrt: gesperrt)
+                katalog = nil
+                lauf = sitzung
+                fehler += 1
+                if gesperrt || code == 404 || fehler >= 3 { return }
+            }
+            do { try await Task.sleep(nanoseconds: fehler > 0 ? 6_000_000_000 : ruhig ? 3_000_000_000 : 2_000_000_000) }
+            catch { return }
+        }
+    }
+
+    private func wechseln(_ neu: [String]) {
+        weg = neu
+        auswahl = nil
+        suche = ""
+        seite = 0
+    }
+
+    private func betreten() {
+        withAnimation(animation) { innen = true }
+    }
+
+    private var drehen: some Gesture {
+        DragGesture(minimumDistance: 12, coordinateSpace: .global)
+            .updating($drehung) { wert, delta, _ in delta = Double(wert.translation.width) / 85 }
+            .onEnded { winkel += Double($0.translation.width) / 85 }
+    }
+
+    private var start: some View {
+        ViewThatFits(in: .vertical) {
+            kugel
+            ScrollView { kugel }
+        }
+    }
+
+    private var kugel: some View {
+            VStack(spacing: 16) {
+                ZStack {
+                    Circle().fill(RadialGradient(colors: [.white, .cyan, .indigo, .black],
+                        center: .init(x: 0.32, y: 0.25), startRadius: 0, endRadius: 210))
+                        .shadow(color: .cyan.opacity(0.35), radius: 32)
+                    ForEach(0..<8, id: \.self) { i in
+                        let a = winkel + drehung + Double(i) * .pi / 8
+                        Circle().stroke(.white.opacity(0.35), lineWidth: 1)
+                            .scaleEffect(x: CGFloat(cos(a)), y: 1)
+                    }
+                    .rotationEffect(.degrees(-22))
+                    Image(systemName: "sparkles").font(.largeTitle)
+                }
+                .aspectRatio(1, contentMode: .fit).frame(maxWidth: 240)
+                .contentShape(Circle())
+                .gesture(LongPressGesture(minimumDuration: 0.5, maximumDistance: 11)
+                    .onEnded { _ in sprache() }
+                    .exclusively(before: drehen.exclusively(before: TapGesture().onEnded { betreten() })))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Universum öffnen")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { betreten() }
+                .accessibilityAction(named: "Sprechen") { sprache() }
+                Text("Tippen zum Eintauchen\nZiehen zum Drehen · Halten zum Sprechen")
+                    .multilineTextAlignment(.center).foregroundStyle(.secondary)
+                Button("Übersicht", action: uebersicht).buttonStyle(.bordered)
+            }
+            .padding().frame(maxWidth: .infinity)
+    }
+
+    private func bereichstreffer(_ begriff: String) -> Bereichstreffer? {
+        guard weg.isEmpty, empfangen, eingang.erlaubt, eingang.verbunden else { return nil }
+        return Bereichstreffer.aktuell(aktiv: phase == .active, freigabe: freigabe,
+                                     bereichsSicht: bereichsSicht, anzeige: anzeige,
+                                     um: .now, suche: begriff, nurAktiv: nurAktiv)
+    }
+
+    @ViewBuilder private var netz: some View {
+        if phase == .active && empfangen && eingang.erlaubt && eingang.verbunden {
+            netzInhalt
+        }
+    }
+
+    private var bereichAktuell: Bool {
+        guard empfangen, eingang.erlaubt, eingang.verbunden, anzeige.stand != nil,
+              let ende = anzeige.frist else { return false }
+        return ContinuousClock.now < ende
+    }
+
+    private var netzInhalt: some View {
+        let aktiv = anzeige.aktiv(um: .now, in: wurzel)
+        let begriff = suche.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bereiche = bereichstreffer(begriff)
+        let auftrag = imThread && weg.isEmpty && bereichAktuell
+            ? thread?.zeile(um: max(weckzeit, ContinuousClock.now), suche: begriff, nurAktiv: nurAktiv) : nil
+        let dienste = weg.isEmpty ? aktiv.compactMap(\.dienst).filter {
+            begriff.isEmpty || $0.localizedCaseInsensitiveContains(begriff)
+        } : []
+        let treffer = mitte.kinder.filter { punkt in
+            (begriff.isEmpty || punkt.name.localizedCaseInsensitiveContains(begriff))
+                && (!nurAktiv || !aufrufe(punkt, aktiv).isEmpty)
+        }
+        let alsListe = liste || vorlesen || schrift.isAccessibilitySize
+        let sichtbar = ([mitte] + (alsListe ? treffer : Self.kartenseite(treffer, seite))).first { $0.id == auswahl }
+        return ScrollView {
+            VStack(spacing: 12) {
+                HStack {
+                    if !imThread || !weg.isEmpty { Button {
+                        if weg.isEmpty { withAnimation(animation) { innen = false } }
+                        else { wechseln(Array(weg.dropLast())) }
+                    } label: {
+                        Label(weg.isEmpty ? "Kugel" : "Zurück", systemImage: "chevron.left")
+                    } }
+                    Spacer()
+                    Button(imThread ? "Zum Thread" : "Übersicht", action: uebersicht)
+                }
+                Text(mitte.name).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                if !eingang.verbunden {
+                    Label("Verbindung unterbrochen", systemImage: "wifi.slash")
+                } else if anzeige.stand == nil {
+                    Text("Kein aktueller Stand").foregroundStyle(.secondary)
+                } else {
+                    Text(aktiv.isEmpty ? "Keine belegten App-Aufrufe" : "Aktive Aufrufe im App-Chat").font(.caption).foregroundStyle(.secondary)
+                }
+                TextField("Auf dieser Ebene suchen", text: $suche)
+                    .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                    .onChange(of: suche) { _ in seite = 0; auswahl = nil }
+                Toggle("Nur aktiv", isOn: $nurAktiv)
+                    .onChange(of: nurAktiv) { _ in seite = 0; auswahl = nil }
+                HStack {
+                    Button(liste ? "Netz" : "Liste") { liste.toggle() }
+                        .disabled(vorlesen || schrift.isAccessibilitySize)
+                    Spacer()
+                    Button("Zentrieren") {
+                        withAnimation(animation) { winkel = 0; wechseln([]); nurAktiv = false }
+                    }
+                }
+                ForEach(Array(Set(dienste)).sorted(), id: \.self) { dienst in
+                    Label(dienst, systemImage: "bolt.fill").foregroundStyle(.mint)
+                        .accessibilityValue("Aktiv").transition(.identity)
+                }
+                if let auftrag, let t = auftrag.aufgaben?.first {
+                    Button(action: uebersicht) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "folder").foregroundStyle(.mint)
+                            VStack(alignment: .leading) {
+                                Text(verbatim: auftrag.name).font(.caption).foregroundStyle(.secondary)
+                                Text(verbatim: t.name).font(.headline)
+                                if t.aktiv { Label("Aktiv", systemImage: "bolt.fill").foregroundStyle(.mint) }
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                        }.padding().background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+                    }.buttonStyle(.plain).accessibilityHint("Zurück zum Thread").transition(.identity)
+                } else if imThread && weg.isEmpty && begriff.isEmpty && !nurAktiv {
+                    Text("Kein bestätigter Thread verfügbar").font(.footnote).foregroundStyle(.secondary)
+                } else if !imThread && weg.isEmpty && begriff.isEmpty && !nurAktiv && quelle == nil {
+                    Text("Einzelne Geräte, Räume, Projekte und Dateien sind hier noch nicht verfügbar.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                // Eine ausstehende Bestätigung entfernt nur die Inhalte.
+                // Neue oder entzogene Rechte ersetzen auch den Bedienzustand.
+                Bereichsrahmen(daten: bereiche, filter: .init(suche: begriff, nurAktiv: nurAktiv))
+                    .id(quelle?.rechte)
+                    .transition(.identity)
+                if treffer.isEmpty {
+                    if bereiche == nil && dienste.isEmpty && auftrag == nil { Text("Keine Treffer auf dieser Ebene") }
+                } else if alsListe {
+                    zeile(mitte, aktiv)
+                    ForEach(treffer) { punkt in zeile(punkt, aktiv) }
+                } else {
+                    karte(treffer, aktiv)
+                }
+                if let fokus = sichtbar, !alsListe, !treffer.isEmpty {
+                    details(fokus, aktiv)
+                } else if sichtbar == nil && !treffer.isEmpty {
+                    Text("Punkt für Details auswählen").foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.bordered).padding()
+        }
+    }
+
+    private func aufrufe(_ punkt: Punkt, _ alle: [Aufruf]) -> [Aufruf] {
+        let ids = Set(punkt.alle.map(\.id))
+        return alle.filter { ids.contains($0.ki) || ids.contains($0.werkzeug) }
+    }
+
+    private func waehlen(_ punkt: Punkt) {
+        auswahl = auswahl == punkt.id ? nil : punkt.id
+    }
+
+    private func zeile(_ punkt: Punkt, _ aktiv: [Aufruf]) -> some View {
+        let laeuft = !aufrufe(punkt, aktiv).isEmpty
+        return VStack(alignment: .leading) {
+            Button {
+                waehlen(punkt)
+            } label: {
+                VStack(alignment: .leading) {
+                    Label(punkt.name, systemImage: punkt.typ.symbol)
+                    if laeuft { Label("Aktiv", systemImage: "bolt.fill").foregroundStyle(.mint) }
+                    if let zustand = punkt.zustand { Text(zustand).font(.caption) }
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
+            .accessibilityAddTraits(auswahl == punkt.id ? .isSelected : [])
+            if auswahl == punkt.id { details(punkt, aktiv) }
+        }
+    }
+
+    private func details(_ punkt: Punkt, _ aktiv: [Aufruf]) -> some View {
+        let verbindungen = aufrufe(punkt, aktiv)
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text(punkt.name).font(.headline)
+                Spacer()
+                Button("Schließen") { auswahl = nil }
+            }
+            Text(punkt.zweck)
+            if punkt.typ == .haus || punkt.id == "tool:projekte" {
+                Text("Hier siehst du nur Aufrufe des Werkzeugs. Einzelne Geräte und Aufgaben brauchen eigene Nachweise.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if let zustand = punkt.zustand { Text(zustand) }
+            if let zuletzt = punkt.zuletzt {
+                Text("Zuletzt genutzt am \(zuletzt.formatted(date: .abbreviated, time: .shortened))")
+            }
+            if punkt.typ == .ki { kontingent(punkt.id) }
+            ForEach(verbindungen.indices, id: \.self) { i in
+                let ruf = verbindungen[i]
+                let quelle = wurzel.kinder.first { $0.id == ruf.ki }?.name ?? "KI"
+                let ziel = wurzel.alle.first { $0.id == ruf.werkzeug }?.name ?? "Bereich"
+                Text("\(quelle) → \(ziel) · \(ruf.art.rawValue) × \(ruf.anzahl)")
+                    .foregroundStyle(.mint)
+            }
+            if !punkt.kinder.isEmpty && punkt.id != mitte.id {
+                Button("Hineinzoomen") {
+                    withAnimation(animation) { wechseln(weg + [punkt.id]) }
+                }
+            }
+            if punkt.einstellungen {
+                Button("Einstellungen") { einstellungen() }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding().background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    // Keine Kalenderuhr des iPhone, auch der Wecker ist monoton.
+    @ViewBuilder private func kontingent(_ id: String) -> some View {
+        if let stand = anzeige.kontingent(id, um: max(limitTakt, .now)) {
+            Text(verbatim: stand.text).task(id: stand.wecken) {
+                do { try await ContinuousClock().sleep(until: stand.wecken) }
+                catch { return }
+                guard !Task.isCancelled else { return }
+                limitTakt = .now
+            }
+        }
+    }
+
+    private func karte(_ treffer: [Punkt], _ aktiv: [Aufruf]) -> some View {
+        let anzahl = (treffer.count + 5) / 6
+        let index = min(seite, anzahl - 1)
+        let sichtbar = Self.kartenseite(treffer, index)
+        let fokus = ([mitte] + sichtbar).first { $0.id == auswahl }
+        let auszug = fokus.map { aufrufe($0, aktiv) } ?? aktiv
+        return VStack {
+            GeometryReader { geo in
+                let d = min(geo.size.width, geo.size.height)
+                let zentrum = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
+                let plaetze = mitte.kinder.count <= 6 ? mitte.kinder : sichtbar
+                let orte = positionen(plaetze, zentrum, d)
+                let linien = verbindungen(sichtbar, orte, zentrum, auszug)
+                ZStack {
+                    Circle().stroke(.white.opacity(0.14), style: StrokeStyle(lineWidth: 1, dash: [2, 6]))
+                        .frame(width: d * 0.72, height: d * 0.72)
+                    if !linien.isEmpty {
+                        Licht(linien: linien, ruhig: ruhig)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                    // Auswahl filtert nur die Linien. Andere aktive Punkte bleiben aktiv.
+                    knoten(mitte, aktiv: !aufrufe(mitte, aktiv).isEmpty, breite: d * 0.29)
+                        .position(zentrum)
+                    ForEach(sichtbar) { punkt in
+                        knoten(punkt, aktiv: !aufrufe(punkt, aktiv).isEmpty, breite: d * 0.29)
+                            .position(orte[punkt.id] ?? zentrum)
+                    }
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+                .contentShape(Rectangle()).simultaneousGesture(drehen)
+            }
+            .aspectRatio(1, contentMode: .fit).frame(maxWidth: 510)
+            .id(mitte.id)
+            if anzahl > 1 {
+                HStack {
+                    Button("Zurückblättern") { seite = index - 1; auswahl = nil }.disabled(index == 0)
+                    Text("\(index + 1) / \(anzahl)")
+                    Button("Weiter") { seite = index + 1; auswahl = nil }.disabled(index + 1 >= anzahl)
+                }
+            }
+        }
+    }
+
+    private func positionen(_ punkte: [Punkt], _ z: CGPoint, _ d: CGFloat) -> [String: CGPoint] {
+        var orte = [String: CGPoint]()
+        for (i, p) in punkte.enumerated() {
+            let a = winkel + drehung + 2 * .pi * Double(i) / Double(punkte.count)
+            orte[p.id] = CGPoint(x: z.x + CGFloat(sin(a)) * d * 0.36,
+                                  y: z.y - CGFloat(cos(a)) * d * 0.36)
+        }
+        return orte
+    }
+
+    private func knoten(_ punkt: Punkt, aktiv: Bool, breite: CGFloat) -> some View {
+        let gross = punkt.typ == .ki || punkt.typ == .mitte
+        let radius: CGFloat = gross ? 44 : 34
+        return Button {
+            waehlen(punkt)
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: punkt.typ.symbol)
+                    .font(gross ? .title2 : .body)
+                    .frame(width: radius, height: radius)
+                    .background(RadialGradient(colors: [punkt.farbe, punkt.farbe.opacity(0.25)],
+                        center: .topLeading, startRadius: 1, endRadius: radius), in: Circle())
+                    .overlay(Circle().stroke(auswahl == punkt.id ? .white : .clear, lineWidth: 2))
+                    .shadow(color: aktiv ? .mint : .clear, radius: 8)
+                    .overlay(alignment: .topTrailing) {
+                        if aktiv { Image(systemName: "bolt.fill").font(.caption).foregroundStyle(.mint) }
+                    }
+                Text(punkt.name).font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.8)
+                    .padding(.horizontal, 3).background(.black.opacity(0.8), in: Capsule())
+            }
+            .frame(minWidth: breite, maxWidth: breite, minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(punkt.name)
+        .accessibilityValue(aktiv ? "Aktiv" : "")
+    }
+
+    private struct Linie {
+        let start: CGPoint
+        let ende: CGPoint
+    }
+
+    // Pro sichtbarem Paar eine Spur. Anzahl und Art bleiben in den Details getrennt.
+    private func verbindungen(_ punkte: [Punkt], _ orte: [String: CGPoint], _ z: CGPoint,
+                              _ aktiv: [Aufruf]) -> [Linie] {
+        var linien = [Linie]()
+        for ziel in punkte where ziel.typ != .ki {
+            guard let ende = orte[ziel.id] else { continue }
+            let quellen = Set(aufrufe(ziel, aktiv).map(\.ki))
+            if !weg.isEmpty {
+                if !quellen.isEmpty { linien.append(Linie(start: z, ende: ende)) }
+            } else {
+                var erreicht = false
+                for ki in quellen.sorted() {
+                    guard punkte.contains(where: { $0.id == ki }), let start = orte[ki] else { continue }
+                    linien.append(Linie(start: start, ende: z))
+                    erreicht = true
+                }
+                if erreicht { linien.append(Linie(start: z, ende: ende)) }
+            }
+        }
+        return linien
+    }
+
+    private struct Licht: View {
+        let linien: [Linie]
+        let ruhig: Bool
+
+        var body: some View {
+            TimelineView(.animation(minimumInterval: 1.0 / 24, paused: ruhig)) { zeit in
+                Canvas { kontext, _ in
+                    let t = zeit.date.timeIntervalSinceReferenceDate / 1.5
+                    for linie in linien {
+                        let a = linie.start
+                        let b = linie.ende
+                        let winkel = atan2(b.y - a.y, b.x - a.x)
+                        var spur = Path()
+                        spur.move(to: a)
+                        spur.addLine(to: b)
+                        kontext.stroke(spur, with: .color(.mint.opacity(0.75)), lineWidth: 2)
+                        let f: CGFloat = ruhig ? 0.5 : CGFloat(0.28 + 0.44 * (t - floor(t)))
+                        let p = CGPoint(x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f)
+                        var pfeil = Path()
+                        for delta in [-0.62, 0.62] as [CGFloat] {
+                            pfeil.move(to: p)
+                            pfeil.addLine(to: CGPoint(x: p.x - 8 * cos(winkel + delta),
+                                                       y: p.y - 8 * sin(winkel + delta)))
+                        }
+                        kontext.stroke(pfeil, with: .color(.white), lineWidth: 2.5)
+                    }
+                }
+            }
+        }
+    }
+}
+
+extension Universum {
+    // Änderungen der Sicht müssen auch ohne neuen Chat oder Netzabruf wirken.
+    final class Bereichszugang: ObservableObject {
+        @Published private(set) var quelle: Bereichsquelle? = nil
+        @MainActor func aktualisieren(_ neu: Bereichsquelle?) { quelle = neu }
+    }
+
+    struct Bereichsrahmen: View {
+        let daten: Bereichstreffer?
+        let filter: Seitenfilter
+        @State private var bedienung = Bereichsbedienung()
+
+        var body: some View {
+            VStack(spacing: 0) {
+                if let daten {
+                    Bereichsliste(daten: daten, bedienung: $bedienung)
+                        .transition(.identity)
+                }
+            }
+            .onChange(of: filter) { _ in bedienung.seiten.removeAll() }
+        }
+    }
+
+    // Ein getrennter Bereich, damit ein Projektstatus nie als KI-Verbindung erscheint.
+    struct Bereichsliste: View {
+        typealias Eintrag = Freigabe.Eintrag
+        let daten: Bereichstreffer
+        @Binding var bedienung: Bereichsbedienung
+        @Environment(\.scenePhase) private var phase
+
+        var body: some View {
+            if phase == .active {
+                inhalt.transition(.identity)
+            }
+        }
+
+        private var inhalt: some View {
+            VStack(alignment: .leading, spacing: 12) {
+                if let geraete = daten.geraete {
+                    bereich("Geräte", "lightbulb", geraete, .geraete)
+                }
+                if let gruppen = daten.gruppen {
+                    bereich("Gruppen", "square.stack.3d.up", gruppen, .gruppen)
+                }
+                if let ordner = daten.ordner {
+                    bereich("Ablage", "tray", ordner, .ablage)
+                }
+                if let projekte = daten.projekte {
+                    bereich("Projekte", "folder", projekte, .projekte)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+
+        private static func aufgeklappt(_ ort: Abschnitt, in zustand: Binding<Bereichsbedienung>) -> Binding<Bool> {
+            Binding(get: { zustand.wrappedValue[aufgeklappt: ort] },
+                    set: { zustand.wrappedValue[aufgeklappt: ort] = $0 })
+        }
+
+        private func bereich(_ titel: String, _ symbol: String, _ liste: [Eintrag],
+                             _ ort: Abschnitt) -> some View {
+            let aktiv = liste.filter { $0.aktiv }.count
+            return DisclosureGroup(isExpanded: Self.aufgeklappt(ort, in: $bedienung)) {
+                if liste.isEmpty {
+                    Text(daten.filter.nurAktiv ? "Keine belegte Aktivität" : "Keine freigegebenen Einträge")
+                        .foregroundStyle(.secondary)
+                } else if ort == .geraete {
+                    raeume(liste)
+                } else {
+                    Seiten(liste: liste, filter: daten.filter, ort: ort, bedienung: $bedienung)
+                }
+            } label: {
+                VStack(alignment: .leading) {
+                    Label("\(titel) · \(liste.count)", systemImage: symbol).font(.headline)
+                    if aktiv > 0 {
+                        Label("\(aktiv) aktiv", systemImage: "bolt.fill").foregroundStyle(.mint)
+                    }
+                }
+                .frame(minHeight: 44)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 4)
+            .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 16))
+        }
+
+        private func raeume(_ liste: [Eintrag]) -> some View {
+            let gruppen = Dictionary(grouping: liste, by: { $0.raum?.id })
+            let namen = gruppen.values.compactMap { $0.first?.raum }.sorted {
+                $0.name == $1.name ? $0.id < $1.id : $0.name < $1.name
+            }
+            return VStack(alignment: .leading) {
+                ForEach(namen, id: \.id) { name in
+                    raum(name.name, gruppen[name.id] ?? [], .raum(name.id))
+                }
+                if let lose = gruppen[nil] { raum("Ohne Raum", lose, .raum(nil)) }
+            }
+        }
+
+        private func raum(_ name: String, _ liste: [Eintrag], _ ort: Abschnitt) -> some View {
+            DisclosureGroup(isExpanded: Self.aufgeklappt(ort, in: $bedienung)) {
+                Seiten(liste: liste, filter: daten.filter, ort: ort, bedienung: $bedienung)
+            } label: {
+                Text("\(name) · \(liste.count)").frame(minHeight: 44)
+            }
+        }
+
+        private struct Seiten: View {
+            let liste: [Eintrag]
+            let filter: Seitenfilter
+            let ort: Abschnitt
+            @Binding var bedienung: Bereichsbedienung
+
+            private var wahl: Seitenwahl? {
+                get { bedienung.seiten[ort] }
+                nonmutating set { bedienung.seiten[ort] = newValue }
+            }
+            private let groesse = 12
+            @Environment(\.scenePhase) private var phase
+
+            var body: some View {
+                if phase == .active {
+                    inhalt.transition(.identity)
+                }
+            }
+
+            @ViewBuilder private var inhalt: some View {
+                let letzte = max(0, liste.count - 1) / groesse
+                // Schon beim ersten Zeichnen mit neuem Filter Seite eins zeigen.
+                let index = wahl?.index(fuer: filter, letzte: letzte) ?? 0
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(liste.dropFirst(index * groesse).prefix(groesse), id: \.id) { e in
+                        Divider()
+                        if e.art == .ordner, let dateien = e.dateien, !dateien.isEmpty {
+                            DisclosureGroup(isExpanded: Bereichsliste.aufgeklappt(.ordner(e.id), in: $bedienung)) {
+                                Unterliste(liste: dateien, filter: filter, ort: .ordner(e.id), bedienung: $bedienung)
+                            } label: { zeile(e) }
+                        } else if e.art == .projekt, let aufgaben = e.aufgaben {
+                            DisclosureGroup(isExpanded: Bereichsliste.aufgeklappt(.projekt(e.id), in: $bedienung)) {
+                                if aufgaben.isEmpty {
+                                    Text("Keine angezeigten Aufgaben").foregroundStyle(.secondary)
+                                } else {
+                                    Unterliste(liste: aufgaben, filter: filter, ort: .projekt(e.id),
+                                             bedienung: $bedienung)
+                                }
+                            } label: { zeile(e) }
+                        } else {
+                            zeile(e)
+                        }
+                    }
+                    if letzte > 0 {
+                        HStack {
+                            Button("Zurück") { wahl = Seitenwahl(filter: filter, seite: index - 1) }.disabled(index == 0)
+                            Spacer()
+                            Text("\(index + 1) / \(letzte + 1)").monospacedDigit()
+                            Spacer()
+                            Button("Weiter") { wahl = Seitenwahl(filter: filter, seite: index + 1) }.disabled(index == letzte)
+                        }
+                    }
+                }
+                .onAppear { begrenzen(letzte) }
+                .onChange(of: letzte) { begrenzen($0) }
+            }
+
+            private func begrenzen(_ ende: Int) {
+                if let alt = wahl, alt.filter == filter, alt.seite > ende {
+                    wahl = Seitenwahl(filter: filter, seite: ende)
+                }
+            }
+
+            // Eigene Ansicht unterbricht die rekursive Typableitung der Seiten.
+            private struct Unterliste: View {
+                let liste: [Eintrag]
+                let filter: Seitenfilter
+                let ort: Abschnitt
+                @Binding var bedienung: Bereichsbedienung
+                var body: some View {
+                    Seiten(liste: liste, filter: filter, ort: ort, bedienung: $bedienung)
+                }
+            }
+
+            private func zeile(_ e: Eintrag) -> some View {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: e.name)
+                    if let zustand = e.zustand {
+                        Label(zustand.rawValue, systemImage: zustand == .offline ? "wifi.slash" :
+                              (zustand == .an ? "power.circle.fill" : "power.circle"))
+                            .foregroundStyle(.secondary)
+                    }
+                    if e.aktiv {
+                        Label(e.koordinator ? "Koordinator aktiv" : "Aktiv", systemImage: "bolt.fill")
+                            .foregroundStyle(.mint)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+}
+
+#if DEBUG
+// Isolierte Vorschau ohne Startseite, Netzabruf oder Bedienung von Geräten.
+private struct UniversumBereicheVorschau: PreviewProvider {
+    typealias Daten = Universum.Freigabe
+    static var previews: some View {
+        let raum = Daten.Raum(id: "r", name: "Leseraum")
+        let gruppen = (0..<1000).map { i in
+            Daten.Eintrag(id: "g\(i)", name: "Gruppe \(i + 1)", art: .gruppe)
+        }
+        let haus: [Daten.Eintrag] = [
+            // Dieselbe Kennung wie die erste Gruppe, aber ein eigenes Gerät.
+            .init(id: "g0", name: "Licht", art: .geraet, zustand: .an, raum: raum),
+            .init(id: "b", name: "Steckdose", art: .geraet, zustand: .aus, aktiv: true),
+            .init(id: "c", name: "Ordner/Datei", art: .geraet, aktiv: true)
+        ]
+        let leitung = Daten.Projekt.Leitung(marken: .init(laeuft: true))
+        let projekte: [Daten.Projekt] = [
+            .init(id: "p", name: "Ausflug", koord: leitung, threads: []),
+            .init(id: "q", name: "Garten", koord: nil, threads: [
+                .init(id: "t", titel: "Einkauf", marken: .init(laeuft: true))
+            ])
+        ]
+        let sicht = Universum.BereichsSicht(empfang: .init(zeit: .now), rechte: UUID())
+        let voll = Daten(sicht: sicht, bestaetigtAm: .now, jetzt: 1,
+                         laufendeKoordinatoren: ["p"], haus: haus + gruppen, projekte: projekte,
+                         laufendeAufgaben: ["q": ["t"]],
+                         ablage: [.init(id: "p", name: "Reise", dateien: [.init(id: "t", name: "Packliste")])])
+        return Group {
+            ScrollView { Universum.Bereichsrahmen(daten: .init(voll, suche: "", nurAktiv: false), filter: .init(suche: "", nurAktiv: false)) }
+            ScrollView { Universum.Bereichsrahmen(daten: .init(voll, suche: "", nurAktiv: true), filter: .init(suche: "", nurAktiv: true)) }
+                .environment(\.dynamicTypeSize, .accessibility2)
+            Universum.Bereichsrahmen(daten: .init(voll, suche: "Einkauf", nurAktiv: true), filter: .init(suche: "Einkauf", nurAktiv: true))
+        }
+        .padding().preferredColorScheme(.dark)
+        .previewLayout(.fixed(width: 320, height: 568))
+    }
+}
+#endif

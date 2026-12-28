@@ -48,7 +48,9 @@ test('Menüs: höchstens sechs Einträge mit ein bis zwei Wörtern, Löschen zul
   const einzel = eintraege(menue.slice(menue.indexOf('} else {'), menue.indexOf('} header:'))).concat(eintraege(chat), 'Löschen');
   assert.deepEqual(einzel, ['Alle Chats', 'Umbenennen', 'Anheften', 'Teilen', 'Löschen']);
   const faden = eintraege(thread);
-  assert.deepEqual(faden, ['Checkliste', 'Schritte', 'Umbenennen', 'Öffnen']);
+  assert.deepEqual(faden, ['Universum', 'Checkliste', 'Schritte', 'Umbenennen', 'Öffnen']);
+  assert.ok(faden.length + 1 <= 6, 'Auch mit Löschen höchstens sechs Einträge');
+  assert.match(thread, /guard menuePasst\(stand\), !wechselGesperrt, !geteiltDabei[^]*?m\.imUniversumZeigen\(stand\)/);
   // „Schritte“ gibt es nur, solange er läuft, „Fertig“ und „Löschen“ nur danach
   assert.match(thread, /if m\.laeuft \{\s+Button \{ schritteAuf = true \}/);
   assert.match(thread, /if !m\.laeuft, let team = m\.team \{/);

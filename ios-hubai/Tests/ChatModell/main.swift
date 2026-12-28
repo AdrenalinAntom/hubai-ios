@@ -26,6 +26,63 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
     j("{\"laeuft\":false,\"titel\":\"T\",\"ki\":\"auto\",\"nachrichten\":[{\"wer\":\"du\",\"text\":\"Hallo\",\"zeit\":\(Int(jetzt - 60000))},{\"wer\":\"fehler\",\"text\":\"Claude hat sein Kontingent erreicht.\",\"zeit\":\(Int(jetzt - 50000)),\"teil\":\"Schon halb\",\"laufId\":\"l1\",\"abo\":{\"id\":\"k1\",\"von\":\"claude\",\"ziele\":[\"chatgpt\",\"gemini\"]\(bis.map { ",\"bis\":\(Int($0))" } ?? "")\(zus)}}]}")
   }
   func modell() async -> ChatModell { s.post = []; s.wirft = nil; s.danach = nil; s.tot = 0; s.haengt = 0; s.langsam = 0; s.dauert = 0; let m = ChatModell(id: "A", titel: ""); m.neuesAussehen = true; await m.laden(); return m }
+  do {
+    let vorher = HubaiAPI.antwort
+    defer { HubaiAPI.antwort = vorher }
+    let id = "projekt:bc12345678/de12345678"
+    let m = ChatModell(id: id, titel: "Probe")
+    m.neuesAussehen = true
+    var gleich = false, fremd = false, fehler = false, aus = false
+    var dauer = 1900
+    var zahl = 0
+    HubaiAPI.antwort = { weg, daten in
+      precondition(weg == "chat")
+      var r: [String: Any] = gleich ? ["gleich":true, "marke":"m1"] :
+          ["id":id, "art":"thread", "projekt":["id":"bc12345678","name":"Garten"],
+           "titel":"Pflanzen", "nachrichten":[], "laeuft":true, "marke":"m1"]
+      if let frage = daten["universum"] as? String {
+        zahl += 1
+        if fehler { throw netz(-1009) }
+        r["universum"] = ["anfrage": fremd ? "alt" : frage, "aktivMs": dauer] as [String:Any]
+        if aus { m.universumSchliessen(); m.imUniversumZeigen(m.menueStand) }
+      }
+      return r
+    }
+    await m.laden()
+    p(zahl == 0 && m.einzelnachweis == nil, "Thread allein öffnet kein Universum")
+    m.imUniversumZeigen(m.menueStand)
+    gleich = true
+    await m.laden(takt: true)
+    p(zahl == 1 && m.einzelnachweis?.aktivMs == 1900 && m.einzelnachweis?.thread == "Pflanzen",
+      "Bestätigung beim unveränderten Chat")
+    dauer = 0
+    await m.laden(takt: true)
+    p(m.einzelnachweis?.aktivMs == 0, "Ende trotz gleicher Chatmarke")
+    dauer = 3001
+    await m.laden(takt: true)
+    p(m.einzelnachweis == nil, "Zu lange Frist abgelehnt")
+    dauer = 2000; fremd = true
+    await m.laden(takt: true)
+    p(m.einzelnachweis == nil, "Fremde Bestätigung abgelehnt")
+    fremd = false; gleich = false
+    await m.laden(takt: true)
+    p(m.einzelnachweis?.projekt == "Garten", "Vollantwort bestätigt das ursprüngliche Paar")
+    fehler = true
+    await m.laden(takt: true)
+    p(m.einzelnachweis == nil, "Funkloch löscht Status")
+    fehler = false
+    await m.laden(takt: true)
+    aus = true
+    await m.laden(takt: true)
+    p(m.universumZiel != nil && m.einzelnachweis == nil, "Beim Schließen und erneuten Öffnen keine späte Antwort")
+    aus = false
+    await m.laden(takt: true)
+    let alt = m.menueStand
+    m.wechseln("neu")
+    m.imUniversumZeigen(alt)
+    p(m.universumZiel == nil && m.einzelnachweis == nil, "Wechsel verwirft auch die alte Auswahl")
+    m.sperren()
+  }
   // Dieselbe Karte kann im Koordinator einem anderen Thread gehören. Die
   // Zuordnung kommt aus der Antwort, unabhängig von der Liste der Ja-Karten.
   for id in ["projekt:p1", "projekt:p1/t1", "A"] {

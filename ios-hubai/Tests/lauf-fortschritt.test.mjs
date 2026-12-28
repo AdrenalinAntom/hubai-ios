@@ -8,6 +8,8 @@ const parse = swift.slice(swift.indexOf('enum LaufStand:'),swift.indexOf('struct
 const poll = swift.slice(swift.indexOf('func laeufeBeobachten'),swift.indexOf('// Die Eingabe entwertet'));
 const zeile = swift.slice(swift.indexOf('func laufZeile('),swift.indexOf('// MARK: - Sprachmodus'));
 const kurz = swift.slice(swift.indexOf('struct LaufKurz:'),swift.indexOf('final class ChatListe:'));
+const detail = readFileSync(new URL('../Hubai/ChatProjekt.swift',import.meta.url),'utf8');
+const modell = readFileSync(new URL('../Hubai/Nativ.swift',import.meta.url),'utf8');
 const projekt = {art:'projekt',ziel:{b:'projekte',pid:'p',tid:'t'},projektInfo:{id:'p'},
   wartet:false,abrufWartet:false,checkstand:{fertig:2,alle:5},n:36,schritte:[{text:'Test'}]};
 
@@ -37,6 +39,17 @@ test('Nur echte Checklisten des passenden Projektthreads, niemals Loglänge oder
     assert.equal(stand({...projekt,checkstand:{fertig,alle}}),null);
 });
 
+test('Im Checklistenblatt folgen Symbol, Farbe und VoiceOver demselben bestätigten Threadstand',()=>{
+  const blatt = detail.slice(detail.indexOf('struct ChecklisteBlatt:'),detail.indexOf('struct PruefverlaufBlatt:'));
+  assert.match(modell,/ProjektStand\(j, laufBestaetigt: stimmt\(j\["laeuft"\], true\)\)/);
+  assert.match(modell,/func checkStand\(_ punkt: ProjektStand\.Punkt\)[^]*guard punkt\.stand == "laeuft" else \{ return punkt\.stand \}[^]*team\.laufBestaetigt, !team\.archiv,[^]*geladen, !gesperrt, laeuft, \(lauf \?\? 0\) >= 0, arbeitsPause == nil else \{ return "offen" \}/);
+  assert.match(blatt,/let stand = modell\.checkStand\(p\)/);
+  assert.doesNotMatch(blatt,/p\.stand/);
+  assert.match(blatt,/Image\(systemName: stand == "fertig" \? "checkmark\.circle\.fill" : stand == "laeuft" \? "circle\.dotted" : "circle"\)/);
+  assert.match(blatt,/\.foregroundColor\(stand == "fertig" \? \.green : stand == "laeuft" \? \.accentColor : \.secondary\)/);
+  assert.match(blatt,/\.accessibilityValue\(stand == "fertig" \? "fertig" : stand == "laeuft" \? "läuft" : "offen"\)/);
+});
+
 test('Warten hat Vorrang, Checklistenwert, letzte Aktion und Sprungziel bleiben getrennt',()=>{
   assert.match(swift,/stand: LaufStand\(x, ziel: ziel\)/);
   assert.match(kurz,/case \.freigabe: return "Braucht dein Ja"\s+case \.abruf: return "Ausgabe steht aus"\s+case \.checkliste\(let fertig, let alle\): return "\\\(fertig\) von \\\(alle\)"\s+case \.aktiv: return schritt/);
@@ -49,7 +62,8 @@ test('Warten hat Vorrang, Checklistenwert, letzte Aktion und Sprungziel bleiben 
 });
 
 test('Nur sichtbare Aktivität aktualisieren, nach Abbruch nichts veröffentlichen, Fehler leeren',()=>{
-  assert.match(swift,/let laufSichtbar = phase == \.active && liste\.treffer == nil/);
+  assert.match(swift,/let laufSichtbar = phase == \.active && !liste\.sucht/);
+  assert.match(swift,/var sucht: Bool \{ begriff\.count >= 2 \}[^]*var treffer: \[ChatEintrag\]\? \{\s+guard sucht else \{ return nil \}/);
   assert.match(swift,/\.task\(id: laufSichtbar\)[^]*await liste\.laeufeBeobachten/);
   assert.equal(swift.match(/HubaiAPI\.post\("live"/g)?.length,1);
   assert.match(poll,/while !Task\.isCancelled[^]*await HubaiAPI\.post\("live"[^]*guard !Task\.isCancelled else \{ return \}[^]*if laeufe != l[^]*Task\.sleep/);

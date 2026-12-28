@@ -26,6 +26,87 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
     j("{\"laeuft\":false,\"titel\":\"T\",\"ki\":\"auto\",\"nachrichten\":[{\"wer\":\"du\",\"text\":\"Hallo\",\"zeit\":\(Int(jetzt - 60000))},{\"wer\":\"fehler\",\"text\":\"Claude hat sein Kontingent erreicht.\",\"zeit\":\(Int(jetzt - 50000)),\"teil\":\"Schon halb\",\"laufId\":\"l1\",\"abo\":{\"id\":\"k1\",\"von\":\"claude\",\"ziele\":[\"chatgpt\",\"gemini\"]\(bis.map { ",\"bis\":\(Int($0))" } ?? "")\(zus)}}]}")
   }
   func modell() async -> ChatModell { s.post = []; s.wirft = nil; s.danach = nil; s.tot = 0; s.haengt = 0; s.langsam = 0; s.dauert = 0; let m = ChatModell(id: "A", titel: ""); m.neuesAussehen = true; await m.laden(); return m }
+  // Dieselbe Karte kann im Koordinator einem anderen Thread gehören. Die
+  // Zuordnung kommt aus der Antwort, unabhängig von der Liste der Ja-Karten.
+  for id in ["projekt:p1", "projekt:p1/t1", "A"] {
+    let probe = ChatModell(id: id, titel: "Probe")
+    probe.neuesAussehen = true
+    let aktiv = j(#"{"laeuft":true,"nachrichten":[],"freigaben":[{"id":"a","status":"wartet"}],"schritte":[{"jetzt":"Prüft den Plan","offen":true}],"wartetAufEigenesJa":false}"#)
+    s.chat = aktiv
+    await probe.laden()
+    p(probe.laeuft && probe.freigaben.first?.wartet == true && probe.arbeitsPause == nil, "\(id) fremde Karte bleibt ohne Pause sichtbar")
+    s.chat["wartetAufEigenesJa"] = true
+    await probe.laden()
+    p(probe.wartetAufEigenesJa && probe.arbeitsPause != nil, "\(id) eigene Karte bei unveränderter Liste")
+    s.chat = ["gleich": true]
+    await probe.laden(takt: true)
+    p(probe.wartetAufEigenesJa && probe.arbeitsPause != nil, "\(id) unveränderter Stand behält die Pause")
+    s.chat = aktiv
+    let ungueltig: [Any?] = [nil, NSNull(), 0, 1, "false", [false]]
+    for wert in ungueltig {
+      s.chat["wartetAufEigenesJa"] = wert
+      await probe.laden()
+      p(probe.wartetAufEigenesJa && probe.arbeitsPause != nil, "\(id) ohne gültiges Bool zählt jede wartende Karte")
+    }
+    s.chat = aktiv
+    s.chat["abrufWartet"] = true
+    await probe.laden()
+    p(probe.laeuft && probe.abrufWartet && probe.arbeitsPause != nil && !probe.wartetAufEigenesJa, "\(id) Abrufpause trotz fremder Karte")
+    s.chat = aktiv
+    let hinweis: [String: Any] = id == "A" ? ["wer":"system", "abrufInfo":true] : ["wer":"system", "id":"abruf"]
+    s.chat["nachrichten"] = [hinweis]
+    await probe.laden()
+    p(probe.abrufWartet && probe.arbeitsPause != nil, "\(id) alte Systemnachricht zur Abrufpause")
+    s.chat = aktiv
+    s.chat.removeValue(forKey: "wartetAufEigenesJa")
+    s.chat.removeValue(forKey: "freigaben")
+    await probe.laden()
+    p(probe.laeuft && !probe.abrufWartet && probe.arbeitsPause == nil, "\(id) Arbeit auf älterem Server wieder sichtbar")
+    s.chat["wartetAufEigenesJa"] = true
+    await probe.laden()
+    p(probe.arbeitsPause != nil && probe.freigaben.isEmpty, "\(id) eigenes Ja auch ohne sichtbare Karte")
+    let beantwortet = j(#"{"laeuft":true,"nachrichten":[],"wartetAufEigenesJa":false,"freigaben":[{"id":"a","status":"erledigt"}],"schritte":[{"wartet":true,"jetzt":"Wartet auf dein Okay"}]}"#)
+    s.chat = beantwortet
+    await probe.laden()
+    p(probe.laeuft && !probe.wartetAufEigenesJa && probe.arbeitsPause == nil && probe.schritte.aktuell == nil, "\(id) beantwortete Karte unterbricht die Tätigkeit nicht mehr")
+    p(probe.schritte.first?.wartet == true && probe.schritte.first?.verlaufsText == "Um dein Okay gebeten", "\(id) die Bitte bleibt als früherer Schritt lesbar")
+    for wert in ungueltig {
+      s.chat["wartetAufEigenesJa"] = wert
+      await probe.laden()
+      p(probe.arbeitsPause == "Wartet auf dein Ja", "\(id) früherer Server ohne gültiges Bool berücksichtigt die letzte Bitte")
+    }
+    s.chat = beantwortet
+    s.chat["schritte"] = [["offen":true,"jetzt":"Prüft den Plan"],["wartet":true,"jetzt":"Wartet auf dein Okay","text":"Um dein Okay gebeten"]] as [[String: Any]]
+    await probe.laden()
+    p(probe.arbeitsPause == nil && probe.schritte.aktuell?.jetzt == "Prüft den Plan", "\(id) paralleler offener Schritt bleibt aktuell")
+    s.chat["wartetAufEigenesJa"] = true
+    await probe.laden()
+    p(probe.arbeitsPause == "Wartet auf dein Ja", "\(id) bestätigte neue Wartezeit hat Vorrang")
+  }
+  do {
+    let probe = ChatModell(id: "projekt:p1/t1", titel: "Checkliste")
+    let basis = j(#"{"laeuft":true,"wartetAufEigenesJa":false,"nachrichten":[],"checkliste":[{"text":"Probe","stand":"laeuft"},{"text":"Vorbereitung","stand":"fertig"},{"text":"Später","stand":"offen"}]}"#)
+    let faelle: [([String: Any], String)] = [
+      ([:], "laeuft"), (["laeuft":false], "offen"), (["wartetAufEigenesJa":true], "offen"),
+      (["abrufWartet":true], "offen"), (["nachrichten":[["wer":"system","id":"abruf"]]], "offen"),
+      (["lauf":-7], "offen"), (["lauf":-7.0], "offen"), (j(#"{"lauf":-7}"#), "offen"),
+      (["lauf":7], "laeuft"), (["archiv":true], "offen"), (["laeuft":1], "offen"), ([:], "laeuft")
+    ]
+    for (zusatz, soll) in faelle {
+      s.chat = basis.merging(zusatz) { _, neu in neu }
+      await probe.laden()
+      let punkte = probe.team?.punkte ?? []
+      p(punkte.map(\.stand) == ["laeuft","fertig","offen"], "Checkliste unverändert")
+      p(punkte.map { probe.checkStand($0) } == [soll,"fertig","offen"], "Checkliste im Thread bei \(zusatz)")
+      if zusatz["laeuft"] as? Bool == false {
+        probe.laeuft = true
+        p(punkte.first.map { probe.checkStand($0) } == "offen", "Lokales Senden bestätigt den alten Schritt nicht")
+      }
+    }
+    s.chat = ["gleich":true]
+    await probe.laden(takt: true)
+    p(probe.team?.punkte.first.map { probe.checkStand($0) } == "laeuft", "Unveränderter aktiver Stand bleibt sichtbar")
+  }
   s.chat = karte(jetzt + 3.6e6); var m = await modell(); var n = m.nachrichten.last!
   p(n.teil == "Schon halb" && n.abo?.wartet == true && n.abo?.anmeldung == false && n.abo?.auswahl == ["chatgpt", "gemini", "claude"], "Karte gelesen")
   p(m.ohneReaktion == nil, "keine doppelte Taste bei einer Fehlerkarte")

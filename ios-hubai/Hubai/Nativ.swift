@@ -788,6 +788,7 @@ struct ProjektStand: Equatable {
     let bauStand: [Meldung]
     let stand: String
     let punkte: [Punkt]
+    let laufBestaetigt: Bool
     let fertig: Int
     let alle: Int
     let threads: Marken     // alle Threads zusammen, am Knopf oben rechts
@@ -795,7 +796,8 @@ struct ProjektStand: Equatable {
     let archiv: Bool
     let fest: Bool          // aus Claude übernommen: Der Titel gehört dorthin
 
-    init(_ j: [String: Any]) {
+    init(_ j: [String: Any], laufBestaetigt: Bool = false) {
+        self.laufBestaetigt = laufBestaetigt
         func zahl(_ roh: Any?, _ k: String) -> Int { ChatNachricht.ganz((roh as? [String: Any])?[k]) ?? 0 }
         bauStand = (j["bauStand"] as? [[String: Any]] ?? []).compactMap { eintrag in
             guard let titel = eintrag["titel"] as? String, !titel.isEmpty,
@@ -994,6 +996,9 @@ struct ChatSchritt: Identifiable, Equatable {
         }
     }
 
+    var arbeitet: Bool { offen && !wartet }
+    var verlaufsText: String { wartet && (text.isEmpty || text == jetzt) ? "Um dein Okay gebeten" : text }
+
     /// Zeichen und Farbe, sobald der Schritt vorbei ist. Ein Haken heißt: Das ist wirklich geschehen.
     var zeichen: String { fehler ? "xmark" : wartet ? "clock" : "checkmark" }
     var farbe: Color { fehler ? .red : wartet ? .orange : .green }
@@ -1015,8 +1020,16 @@ struct ChatSchritt: Identifiable, Equatable {
 }
 
 extension Array where Element == ChatSchritt {
-    /// Gerade dran ist, was noch offen ist. Hat alles geantwortet, gilt der letzte Schritt.
-    var aktuell: ChatSchritt? { last(where: { $0.offen }) ?? last }
+    /// Ältere Server melden die Ja-Pause nur in der Karte oder im Schritt.
+    var letzteMeldung: ChatSchritt? { last(where: { $0.offen }) ?? last }
+
+    /// Die Bitte um ein Ja bleibt nach der Antwort im Verlauf. Ohne weitere
+    /// Tätigkeit kommt dann die neutrale Anzeige statt eines alten Schritts.
+    var aktuell: ChatSchritt? {
+        if let aktiv = last(where: \.arbeitet) { return aktiv }
+        guard let schritt = last, !schritt.wartet else { return nil }
+        return schritt
+    }
 }
 
 struct ChatStand: Equatable {
@@ -1104,6 +1117,8 @@ final class ChatModell: ObservableObject {
     @Published private(set) var freigabeUnterwegs: Set<String> = []
     private var kartenSeit: ContinuousClock.Instant?     // seit wann die Ja-Karten so dastehen
     @Published var laeuft = false
+    @Published private(set) var wartetAufEigenesJa = false
+    @Published private(set) var abrufWartet = false
     @Published var schritte: [ChatSchritt] = []
     @Published var laufStart: Double?
     @Published private(set) var schirm: LiveSchirm?   // Bildschirm, an dem Hubai gerade arbeitet
@@ -1234,6 +1249,8 @@ final class ChatModell: ObservableObject {
         kiWechselt = false
         kiUnklar = false
         laufStart = nil
+        wartetAufEigenesJa = false
+        abrufWartet = false
         schirm = nil
         laufId = nil
         hinweis = nil
@@ -1301,11 +1318,13 @@ final class ChatModell: ObservableObject {
                 if projekt != info { projekt = info }
             }
             if imProjekt {
-                let t = ProjektStand(j)
+                let t = ProjektStand(j, laufBestaetigt: stimmt(j["laeuft"], true))
                 if t != team { team = t }
                 ab = ChatNachricht.ganz(j["ab"]) ?? 0
                 if aeltere != (ab > 0) { aeltere = ab > 0 }
-                lauf = j["lauf"] as? Double
+                if let nummer = j["lauf"] as? NSNumber, CFGetTypeID(nummer) != CFBooleanGetTypeID(), nummer.doubleValue.isFinite {
+                    lauf = nummer.doubleValue
+                } else { lauf = nil }
             }
             let live = ChatSchritt.liste(j["schritte"])
             if neuesAussehen && live != schritte { schritte = live }
@@ -1321,6 +1340,16 @@ final class ChatModell: ObservableObject {
             else if gemischt != nachrichten { withAnimation(.easeOut(duration: 0.25)) { nachrichten = gemischt } }
             if e != entwurf { entwurf = e }
             let f = (j["freigaben"] as? [[String: Any]] ?? []).map(ChatFreigabe.init)
+            // Am Koordinator stehen auch Ja-Karten der Threads. Nur ein echtes
+            // JSON-Bool darf die Zuordnung ersetzen, auch bei unveränderten Karten.
+            let eigenes = j["wartetAufEigenesJa"]
+            let wartetJa = stimmt(eigenes, true) || (!stimmt(eigenes, false) &&
+                (f.contains(where: \.wartet) || live.letzteMeldung?.wartet == true))
+            if wartetJa != wartetAufEigenesJa { wartetAufEigenesJa = wartetJa }
+            let pause = (j["abrufWartet"] != nil && !stimmt(j["abrufWartet"], false)) || alles.contains {
+                $0["wer"] as? String == "system" && (stimmt($0["abrufInfo"], true) || (imProjekt && $0["id"] as? String == "abruf"))
+            }
+            if pause != abrufWartet { abrufWartet = pause }
             if f != freigaben {
                 kartenSeit = .now
                 // Dauerte es länger als eine Anfrage, etwa mit pushTAN, oder riss sie ab, kam das Ergebnis nicht als Antwort auf sein Ja
@@ -1936,6 +1965,23 @@ final class ChatModell: ObservableObject {
         }
     }
 
+    /// Die Checkliste kann nach einem Stopp noch „laeuft“ enthalten. Auch
+    /// lokales Senden setzt laeuft schon vor dem nächsten bestätigten Stand.
+    func checkStand(_ punkt: ProjektStand.Punkt) -> String {
+        guard punkt.stand == "laeuft" else { return punkt.stand }
+        guard ort.tid != nil, let team, team.laufBestaetigt, !team.archiv,
+              geladen, !gesperrt, laeuft, (lauf ?? 0) >= 0, arbeitsPause == nil else { return "offen" }
+        return "laeuft"
+    }
+
+    /// Der Auftrag bleibt beim Warten belegt und gegen Löschen geschützt.
+    var arbeitsPause: String? {
+        guard laeuft else { return nil }
+        if abrufWartet || fehler != nil { return "Warte auf den aktuellen Stand" }
+        if wartetAufEigenesJa { return "Wartet auf dein Ja" }
+        return nil
+    }
+
     private func stimmt(_ wert: Any?, _ soll: Bool) -> Bool {
         guard let n = wert as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return false }
         return n.boolValue == soll
@@ -2423,7 +2469,8 @@ struct ChatAnsicht: View {
     private var leiste: some View {
         let stand = m.menueStand
         let seite: Edge = threadsAuf ? .trailing : .leading
-        return ChatSeitenleiste(stil: stil, neu: umgebung.neu, aktuell: m.id, laeuftHier: m.laeuft, threads: threadsAuf ? m.ort.pid : nil, aendern: { aktion, chat in
+        let aktiv = m.laeuft && m.geladen && !m.gesperrt && m.arbeitsPause == nil
+        return ChatSeitenleiste(stil: stil, neu: umgebung.neu, aktuell: m.id, laeuftHier: m.laeuft, arbeitetHier: aktiv, threads: threadsAuf ? m.ort.pid : nil, aendern: { aktion, chat in
             await chatAktion(aktion, chat: chat, von: stand, liste: true)
         }, waehlen: { id, titel in
             guard seitenleiste else { return }   // ein neues Projekt war erst fertig, als er schon woanders war
@@ -2437,7 +2484,11 @@ struct ChatAnsicht: View {
         }, sprachmodus: {
             leisteSchliessen()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { sprachmodus = true }
-        }, gehe: { z in seitenleiste = false; seiteOeffnen(z) }, schliessen: leisteSchliessen)
+        }, gehe: { z in
+            guard !umgebung.neu else { return }
+            seitenleiste = false
+            seiteOeffnen(z)
+        }, schliessen: leisteSchliessen)
         .frame(maxWidth: .infinity, alignment: threadsAuf ? .trailing : .leading)
         .accessibilityElement(children: .contain)
         .accessibilityAction(.escape) { seitenleiste = false }
@@ -2775,6 +2826,15 @@ struct ChatAnsicht: View {
 
     private func menuePasst(_ stand: ChatStand, liste: Bool = false) -> Bool {
         !m.gesperrt && stand == m.menueStand && !verlassen && seitenleiste == liste
+    }
+
+    /// Die Live-Seite schließt den Chat. Die Karten-Navigation prüft auch
+    /// Entwürfe, Diktat und unbestätigte Nachrichten unmittelbar vor dem Wechsel.
+    private func arbeitsSeite(_ ziel: [String: Any], stand: ChatStand) {
+        guard menuePasst(stand), !m.loescht, !m.laedtHoch, m.rueckgabe == nil,
+              !schickenAuf, !sprachmodus, !fotosAuf, !dateienAuf, !kameraAuf, auswahl.isEmpty,
+              !druck.aktiv, !mikroBeruehrt, !vorschlagSendet else { return }
+        aktionen.gehe(ziel)
     }
 
     @discardableResult
@@ -3125,7 +3185,9 @@ struct ChatAnsicht: View {
     }
 
     @ViewBuilder private var projektArbeit: some View {
-        if m.ort.koordinator, let team = m.team, !team.aktiveThreads.isEmpty {
+        // Solange die eigene Arbeitszeile da ist, gehören die Threadziele dorthin.
+        if m.ort.koordinator, let team = m.team, !team.aktiveThreads.isEmpty,
+           !umgebung.neu || !m.laeuft || projektHinweis != nil {
             TimelineView(.periodic(from: .now, by: 1)) { zeit in
                 if let stand = m.frischerStand(am: zeit.date), let erster = stand.aktiveThreads.first {
                     threadArbeit(stand.aktiveThreads, erster: erster)
@@ -3353,28 +3415,45 @@ struct ChatAnsicht: View {
         }
     }
 
+    private enum ProjektHinweis { case verdeckt, platz, senden, wartet, laden }
+
+    /// Nur eine bestätigte Tätigkeit bekommt die gemeinsame Arbeitszeile.
+    private var projektHinweis: ProjektHinweis? {
+        guard m.imProjekt else { return nil }
+        if m.fehler != nil || m.abrufWartet { return .verdeckt }
+        if m.wartetAufPlatz { return .platz }
+        if m.wartetAufEigenesJa { return offeneKarte == nil ? .wartet : .verdeckt }
+        if !m.laeuft { return .senden }
+        if !m.schritte.contains(where: \.arbeitet) { return .laden }
+        return nil
+    }
+
+    private var projektZiele: LiveSchritte.ProjektZiele? {
+        guard umgebung.neu, m.imProjekt, projektHinweis == nil else { return nil }
+        let stand = m.menueStand, start = m.laufStart
+        return LiveSchritte.ProjektZiele(aktiv: { m.laufendeThreads(am: $0) }, oeffnen: { t in
+            guard menuePasst(stand), m.laufStart == start, projektHinweis == nil,
+                  m.laufendeThreads(am: Date()).contains(t) else { return }
+            threadsOeffnen([t], in: "ende")
+        }, alle: {
+            guard m.laufStart == start, projektHinweis == nil else { return }
+            arbeitsSeite(["b": "live", "teil": "jetzt"], stand: stand)
+        })
+    }
+
     /// Während Hubai arbeitet: Schritte, dann die Antwort Wort für Wort (H5)
     /// Antonius 13.12.: „immer mitangezeigt, wenn was lädt oder gemacht wird … wie bei der Claude-App“
     @ViewBuilder private var liveTeil: some View {
         VStack(alignment: .leading, spacing: 10) {
-            let schritte = LiveSchritte(schritte: m.schritte, akzent: akzent, start: m.laufStart, kompakt: !m.entwurf.isEmpty, sendet: m.sendet && !m.laeuft, ruhig: umgebung.neu, wenigBewegung: stil.wenigBewegung, projektChat: m.imProjekt ? m.id : nil)
-            // Im Projekt stehen Abrufhinweis und Ladefehler schon im Verlauf.
-            // Bis zum nächsten gültigen Stand keinen alten Schritt daneben anzeigen.
-            if m.imProjekt && (m.fehler != nil || m.nachrichten.contains(where: { $0.id == "abruf" && $0.wer == "system" })) {
-                EmptyView()
-            } else if m.wartetAufPlatz {
-                Label("Wartet auf einen freien Platz", systemImage: "clock")
-                    .font(.footnote).foregroundColor(stil.leise)
-            } else if m.imProjekt && m.freigaben.contains(where: \.wartet) {
-                // Die offene Karte zeigt bereits, worauf Hubai wartet.
-                EmptyView()
-            } else if m.imProjekt && !m.laeuft {
-                Text("Wird gesendet").font(.footnote).foregroundColor(stil.leise)
-            } else if m.imProjekt && m.schritte.aktuell?.wartet == true {
-                Label("Wartet", systemImage: "clock").font(.footnote).foregroundColor(stil.leise)
-            } else if m.imProjekt && !m.schritte.contains(where: \.offen) {
-                // Direkt nach dem Senden fehlt noch der bestätigte Projektstand.
-                Text("Warte auf den aktuellen Stand").font(.footnote).foregroundColor(stil.leise)
+            let schritte = LiveSchritte(schritte: m.schritte, akzent: akzent, start: m.laufStart, kompakt: !m.entwurf.isEmpty, sendet: m.sendet && !m.laeuft, ruhig: umgebung.neu, wenigBewegung: stil.wenigBewegung, projektChat: m.imProjekt ? m.id : nil, ziele: projektZiele, pause: m.arbeitsPause)
+            if let projektHinweis {
+                switch projektHinweis {
+                case .verdeckt: EmptyView()
+                case .platz: Label("Wartet auf einen freien Platz", systemImage: "clock").font(.footnote).foregroundColor(stil.leise)
+                case .senden: Text("Wird gesendet").font(.footnote).foregroundColor(stil.leise)
+                case .wartet: Label("Wartet", systemImage: "clock").font(.footnote).foregroundColor(stil.leise)
+                case .laden: Text("Warte auf den aktuellen Stand").font(.footnote).foregroundColor(stil.leise)
+                }
             } else if umgebung.neu {
                 schritte.antwortBlase(stil, schmal: true)
                 // nur Leerraum (Leerzeichen, Zeilenumbrüche, CRLF) → keine leere Blase, aber auch nicht der alte Zweig
@@ -5725,11 +5804,11 @@ private struct SchrittVerlauf: View {
     var ruhig = false
     @State private var puls = false
     private static let uhr: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HH:mm"; return f }()
-    private var mehrere: Bool { schritte.contains(where: { $0.offen }) }
+    private var mehrere: Bool { schritte.contains(where: \.arbeitet) }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(schritte.enumerated()), id: \.element.id) { i, s in
-                let jetzt = laufend && (mehrere ? s.offen : i == schritte.count - 1)
+                let jetzt = laufend && !s.wartet && (mehrere ? s.offen : i == schritte.count - 1)
                 HStack(alignment: .top, spacing: 10) {
                     ZStack {
                         Circle().fill((jetzt ? akzent : s.farbe).opacity(jetzt ? 0.18 : 0.15))
@@ -5744,7 +5823,7 @@ private struct SchrittVerlauf: View {
                         }
                     }
                     .frame(width: 22, height: 22)
-                    Text(jetzt && !s.jetzt.isEmpty ? s.jetzt : s.text)
+                    Text(jetzt && !s.jetzt.isEmpty ? s.jetzt : s.verlaufsText)
                         .font(.subheadline.weight(jetzt ? .semibold : .regular))
                         .foregroundColor(s.fehler ? .red : .primary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -5811,6 +5890,8 @@ struct LiveSchritte: View {
     var ruhig = false
     var wenigBewegung = false
     var projektChat: String? = nil
+    var ziele: ProjektZiele? = nil
+    var pause: String? = nil
     @State private var lokalStart = Date()
     @State private var haken = false
     @Environment(\.accessibilityReduceMotion) private var systemRuhe
@@ -5820,6 +5901,7 @@ struct LiveSchritte: View {
     private var aktuell: ChatSchritt { schritte.aktuell ?? ChatSchritt(id: "start", zeit: 0, text: "", jetzt: sendet ? "Wird gesendet" : "Hubai überlegt", fehler: false) }
     /// Alles außer dem, was oben steht: Fertiges und was nebenher noch läuft
     private var weitere: [ChatSchritt] { let a = aktuell.id; return schritte.filter { $0.id != a } }
+    private var hatWeitere: Bool { schritte.count > 1 || schritte.last?.wartet == true }
     private func sekunden(_ jetzt: Date) -> Int {
         let s = start.map { jetzt.timeIntervalSince1970 - $0 / 1000 } ?? jetzt.timeIntervalSince(lokalStart)
         return max(0, Int(s < 0 || s > 3600 ? jetzt.timeIntervalSince(lokalStart) : s))
@@ -5828,15 +5910,62 @@ struct LiveSchritte: View {
     private var pfeil: some View {
         Image(systemName: offen ? "chevron.up" : "chevron.down")
             .font(.system(size: 10, weight: .semibold)).foregroundColor(.secondary)
-            .opacity(schritte.count > 1 ? 1 : 0)
+            .opacity(hatWeitere ? 1 : 0)
     }
 
     var body: some View {
         if let projektChat {
-            ProjektZeile(schritte: schritte, start: start, akzent: akzent, wenigBewegung: wenigBewegung)
+            ProjektZeile(schritte: schritte, start: start, akzent: akzent, wenigBewegung: wenigBewegung, ziele: ziele)
                 .id(start).id(projektChat)
+        } else if let pause {
+            let bisher = schritte.filter { !$0.offen && !$0.wartet }
+            let hinweis = Label(pause, systemImage: "clock").font(.footnote).foregroundColor(.secondary)
+            if bisher.isEmpty {
+                hinweis
+            } else {
+                DisclosureGroup {
+                    SchrittVerlauf(schritte: bisher, laufend: false, akzent: akzent, ruhig: ruhig)
+                } label: { hinweis.frame(minHeight: 44) }
+            }
         } else {
             normaleSchritte
+        }
+    }
+
+    struct ProjektZiele: View {
+        let aktiv: (Date) -> [ThreadZeile]
+        let oeffnen: (ThreadZeile) -> Void
+        let alle: () -> Void
+
+        var body: some View {
+            if !aktiv(Date()).isEmpty {
+                // Bei Funkstille laufen die bestätigten Threadziele auch ohne
+                // neuen Serverstand ab. Der Takt holt selbst keine Daten.
+                TimelineView(.periodic(from: .now, by: 1)) { zeit in
+                    let liste = aktiv(zeit.date)
+                    if liste.count == 1, let t = liste.first {
+                        Button { oeffnen(t) } label: {
+                            Label(t.titel.isEmpty ? "Aktiver Thread" : t.titel, systemImage: "bubble.left")
+                                .multilineTextAlignment(.leading).frame(minHeight: 44)
+                        }
+                        .accessibilityHint("Aktiven Thread öffnen")
+                    } else if liste.count > 1 {
+                        Menu {
+                            ForEach(liste) { t in
+                                Button { oeffnen(t) } label: { Text(verbatim: t.titel.isEmpty ? "Thread" : t.titel) }
+                            }
+                        } label: {
+                            Label("\(liste.count) aktive Threads", systemImage: "bubble.left.and.bubble.right")
+                                .frame(minHeight: 44)
+                        }
+                        .accessibilityHint("Thread auswählen")
+                    }
+                }
+            }
+            Button(action: alle) {
+                Label("Alle laufenden Aufgaben", systemImage: "list.bullet")
+                    .multilineTextAlignment(.leading).frame(minHeight: 44)
+            }
         }
     }
 
@@ -5845,7 +5974,9 @@ struct LiveSchritte: View {
         let start: Double?
         let akzent: Color
         let wenigBewegung: Bool
+        let ziele: ProjektZiele?
         @State private var offen = false
+        @State private var alleSchritte = false
         @Environment(\.dynamicTypeSize) private var schrift
 
         // Nur feste Tätigkeiten aus projekte.mjs. Freitext und interne Namen bleiben unsichtbar.
@@ -5885,13 +6016,75 @@ struct LiveSchritte: View {
             return nil
         }
 
+        /// Erst die freigegebenen Namen bestimmen, erst danach zählen und kürzen.
+        private struct Eintrag: Identifiable {
+            let id, name: String
+            let uhr: String?
+        }
+
+        private func schrittListe(alle: Bool, beginn: String?) -> (zeilen: [Eintrag], anzahl: Int) {
+            var erlaubt: [(ChatSchritt, String)] = []
+            for schritt in schritte {
+                guard let name = bezeichnung(schritt) else { continue }
+                // Der offene Statuseintrag kann das letzte Ergebnis noch
+                // einmal benennen. Zwei echte Zugriffe bleiben zwei Schritte.
+                if schritt.offen, let letzter = erlaubt.last, !letzter.0.offen,
+                   name == "Zuletzt " + letzter.1 { continue }
+                erlaubt.append((schritt, name))
+            }
+            var letzte = beginn
+            let zeilen = erlaubt.suffix(alle ? erlaubt.count : 3).map { schritt, name in
+                // Im Status-Platzhalter ist zeit der Beginn des gesamten Laufs.
+                let uhr = schritt.offen && schritt.text.isEmpty ? nil : ChatZeit.uhrzeit(ChatZeit.gueltig(schritt.zeit))
+                let neu = letzte != uhr
+                if let uhr { letzte = uhr }
+                return Eintrag(id: schritt.id, name: name, uhr: neu ? uhr : nil)
+            }
+            return (zeilen, erlaubt.count)
+        }
+
+        private var einzelheiten: some View {
+            let beginn = ChatZeit.uhrzeit(ChatZeit.gueltig(start))
+            let liste = schrittListe(alle: alleSchritte, beginn: beginn)
+            return VStack(alignment: .leading, spacing: 7) {
+                if let beginn { Text("Beginn um \(beginn)").font(.caption) }
+                if liste.zeilen.isEmpty { Text("Noch kein genauer Schritt gemeldet.") }
+                ForEach(liste.zeilen) { eintrag in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("•").accessibilityHidden(true)
+                        Text(verbatim: eintrag.name).foregroundColor(.primary.opacity(0.8))
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let uhr = eintrag.uhr {
+                            Spacer(minLength: 0)
+                            Text(uhr).font(.caption.monospacedDigit()).fixedSize()
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                if liste.anzahl > 3 {
+                    Button { alleSchritte.toggle() } label: {
+                        HStack(spacing: 5) {
+                            Text(alleSchritte ? "Weniger Schritte" : "Alle \(liste.anzahl) Schritte")
+                            Image(systemName: alleSchritte ? "chevron.up" : "chevron.down")
+                                .font(.caption).accessibilityHidden(true)
+                        }
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.leading, 7)
+            .frame(maxWidth: schrift.isAccessibilitySize ? .infinity : 250, alignment: .leading)
+        }
+
         var body: some View {
             VStack(alignment: .leading, spacing: 6) {
-                Button { offen.toggle() } label: {
+                Button { offen.toggle(); alleSchritte = false } label: {
                     HStack(spacing: 8) {
                         Arbeitspunkte(farbe: akzent, wenigBewegung: wenigBewegung)
                         Text(aktuelleTaetigkeit)
-                            .font(.subheadline).lineLimit(schrift.isAccessibilitySize ? nil : 1)
+                            .font(.subheadline.weight(.medium)).foregroundColor(.primary)
+                            .lineLimit(schrift.isAccessibilitySize ? nil : 1)
                             .multilineTextAlignment(.leading)
                         Image(systemName: offen ? "chevron.up" : "chevron.down")
                             .font(.caption).accessibilityHidden(true)
@@ -5902,23 +6095,8 @@ struct LiveSchritte: View {
                 .accessibilityHint(offen ? "Schritte ausblenden" : "Schritte anzeigen")
 
                 if offen {
-                    // Der einzelne Projektschritt trägt die Startzeit des Auftrags.
-                    if let start, let uhr = ChatZeit.uhrzeit(ChatZeit.gueltig(start)) {
-                        Text("Beginn um \(uhr)")
-                    }
-                    if !schritte.contains(where: { bezeichnung($0) != nil }) {
-                        Text("Noch kein genauer Schritt gemeldet.")
-                    }
-                    ForEach(schritte) { schritt in
-                        if let name = bezeichnung(schritt) {
-                            HStack(alignment: .firstTextBaseline) {
-                                Text(name)
-                                if schritte.count > 1, let uhr = ChatZeit.uhrzeit(ChatZeit.gueltig(schritt.zeit)) {
-                                    Text(uhr).monospacedDigit()
-                                }
-                            }
-                        }
-                    }
+                    einzelheiten
+                    if let ziele { ziele.font(.subheadline.weight(.medium)).foregroundColor(akzent) }
                 }
             }
             .font(.footnote).foregroundColor(.secondary)
@@ -5964,7 +6142,7 @@ struct LiveSchritte: View {
                         Text(dauer(sekunden(k.date))).font(.footnote.monospacedDigit()).foregroundColor(.secondary)
                     }
                     .frame(minWidth: ruhig ? 40 : nil, alignment: .trailing)
-                    if !ruhig && schritte.count > 1 { pfeil }
+                    if !ruhig && hatWeitere { pfeil }
                 }
                 .padding(.vertical, 6).padding(.leading, 4).padding(.trailing, ruhig ? 0 : 4)
                 .contentShape(Rectangle())
@@ -5975,10 +6153,10 @@ struct LiveSchritte: View {
                 VStack(alignment: .leading, spacing: 5) {
                     ForEach(weitere.suffix(3)) { f in
                         HStack(spacing: 8) {
-                            Image(systemName: f.offen ? "circle.fill" : f.zeichen).font(.system(size: f.offen ? 6 : 9, weight: .bold)).foregroundColor(f.offen ? akzent : f.farbe)
+                            Image(systemName: f.arbeitet ? "circle.fill" : f.zeichen).font(.system(size: f.arbeitet ? 6 : 9, weight: .bold)).foregroundColor(f.arbeitet ? akzent : f.farbe)
                                 .frame(width: 26)
-                                .accessibilityLabel(f.offen ? "Läuft noch" : f.fehler ? "Ging nicht" : f.wartet ? "Wartet auf dein Ja" : "Fertig")
-                            Text(f.text.isEmpty || (f.offen && !f.jetzt.isEmpty) ? f.jetzt : f.text).font(.footnote).foregroundColor(.secondary).lineLimit(f.wartet || schrift.isAccessibilitySize ? nil : 1)
+                                .accessibilityLabel(f.arbeitet ? "Läuft noch" : f.fehler ? "Ging nicht" : f.wartet ? "Um dein Okay gebeten" : "Fertig")
+                            Text(f.wartet ? f.verlaufsText : (f.text.isEmpty || (f.offen && !f.jetzt.isEmpty) ? f.jetzt : f.text)).font(.footnote).foregroundColor(.secondary).lineLimit(f.wartet || schrift.isAccessibilitySize ? nil : 1)
                         }
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
@@ -5988,7 +6166,7 @@ struct LiveSchritte: View {
                 }
                 .padding(.leading, 4)
             }
-            if offen && schritte.count > 1 {
+            if offen && hatWeitere {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Was Hubai macht").font(.footnote).foregroundColor(.secondary)
                     SchrittVerlauf(schritte: schritte, laufend: true, akzent: akzent, ruhig: ruhig)

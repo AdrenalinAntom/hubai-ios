@@ -102,6 +102,19 @@ struct PulsKugel: View {
 
 // MARK: - Zeile
 
+/// Beim Klappen tauschen Kopf und erstes aktives Ziel die Position derselben Kugel.
+struct GruppenKugel: View {
+    let ziel: String
+    let raum: Namespace.ID
+    let wenigBewegung: Bool
+
+    var body: some View {
+        PulsKugel(wenigBewegung: wenigBewegung)
+            .matchedGeometryEffect(id: ziel, in: raum, properties: .position)
+            .transition(.identity)
+    }
+}
+
 /// Ein Chat, ein Projekt oder ein Thread: kleines Symbol, Titel, rechts Kugel und Zahl. Keine Uhrzeit.
 struct ListenZeile: View {
     let titel: String
@@ -112,6 +125,7 @@ struct ListenZeile: View {
     var ganzeHerkunft = false
     var zeichen: Zeichen? = nil
     var mitZeichen = false           // In dieser Liste haben Einträge ein Symbol: Dann stehen alle Titel auf einer Linie.
+    var gruppenKugel: GruppenKugel? = nil
     var trenner = false              // feine Linie zur nächsten Zeile, ab dem Titel
     var gemeint = false              // gerade angesprungen, kurz eingefärbt
     let tippen: () -> Void
@@ -137,7 +151,8 @@ struct ListenZeile: View {
                     if let p = marken.prozent { DuennerBalken(prozent: p, stil: stil).frame(maxWidth: 160) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if marken.laeuft { PulsKugel(wenigBewegung: stil.wenigBewegung).transition(.opacity) }
+                if marken.laeuft, let gruppenKugel { gruppenKugel }
+                else if marken.laeuft { PulsKugel(wenigBewegung: stil.wenigBewegung).transition(.opacity) }
                 MarkenZahl(marken: marken, stil: stil)
             }
             .padding(.horizontal, 14).padding(.vertical, 9)
@@ -196,6 +211,49 @@ struct ListenUmschalter: View {
         .accessibilityLabel(name).accessibilityValue(m.gesprochen)
         .accessibilityHint(an && nochmal != nil && m.eine != nil ? "Springt zum nächsten Eintrag mit einer Zahl" : "")
         .accessibilityAddTraits(an ? .isSelected : [])
+    }
+}
+
+/// Die ganze Kopfzeile klappt die Projekte auf. Nur die Ziele darunter öffnen Chats.
+struct ProjektGruppenKopf: View {
+    let projekt: ProjektInfo
+    let zeichen: Zeichen?
+    let stil: ChatStil
+    let offen, hier: Bool
+    let marken: Marken
+    let gruppenKugel: GruppenKugel?
+    let klappen: () -> Void
+    @Environment(\.dynamicTypeSize) private var schrift
+    @ScaledMetric(relativeTo: .body) private var groesse: CGFloat = 32
+
+    var body: some View {
+        let symbol = min(groesse, 44)
+        Button(action: klappen) {
+            HStack(spacing: 10) {
+                if let zeichen { ZeichenBild.Feld(zeichen: zeichen, hell: stil.hell, groesse: symbol) }
+                else { ProjektIcon(info: projekt, groesse: symbol) }
+                Text(verbatim: projekt.name).font(.body.weight(.semibold)).foregroundColor(stil.text)
+                    .lineLimit(schrift.isAccessibilitySize ? nil : 2).multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if marken.laeuft, let gruppenKugel { gruppenKugel }
+                else if marken.laeuft { PulsKugel(wenigBewegung: stil.wenigBewegung) }
+                MarkenZahl(marken: marken, stil: stil)
+                Image(systemName: offen ? "chevron.down" : "chevron.forward")
+                    .font(.subheadline.weight(.semibold)).foregroundColor(stil.leise)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 9)
+            .frame(maxWidth: .infinity, minHeight: 56)
+            .background(RoundedRectangle(cornerRadius: stil.eckig ? 8 : 16, style: .continuous)
+                .fill(hier ? stil.fl2 : Color.clear).padding(.vertical, 2))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(DruckStil(ruhig: stil.wenigBewegung, skala: 0.98))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: "Projektgruppe " + projekt.name))
+        .accessibilityValue(Text(verbatim: [offen ? "Aufgeklappt" : "Zugeklappt", marken.gesprochen]
+            .filter { !$0.isEmpty }.joined(separator: ", ")))
+        .accessibilityHint(offen ? "Projekte ausblenden" : "Projekte anzeigen")
+        .accessibilityAddTraits(hier ? [.isButton, .isHeader, .isSelected] : [.isButton, .isHeader])
     }
 }
 

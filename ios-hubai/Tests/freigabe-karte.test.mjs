@@ -54,7 +54,9 @@ test('Abgelaufenes und Gescheitertes bleibt zu lesen, Erledigtes und Abgelehntes
 test('Ein Schritt, der auf sein Ja wartet, trägt keinen Haken und wird nicht abgeschnitten', () => {
   assert.match(nativ, /var zeichen: String \{ fehler \? "xmark" : wartet \? "clock" : "checkmark" \}/);
   assert.match(nativ, /wartet: s\["wartet"\] as\? Bool \?\? false/);
-  assert.match(nativ, /Image\(systemName: s\.zeichen\)/); assert.match(nativ, /Image\(systemName: f\.offen \? "circle\.fill" : f\.zeichen\)/);
+  assert.match(nativ, /var arbeitet: Bool \{ offen && !wartet \}/);
+  assert.match(nativ, /Image\(systemName: s\.zeichen\)/); assert.match(nativ, /Image\(systemName: f\.arbeitet \? "circle\.fill" : f\.zeichen\)/);
+  assert.match(nativ, /f\.wartet \? "Um dein Okay gebeten" : "Fertig"/);
   assert.match(nativ, /\.lineLimit\(f\.wartet \|\| schrift\.isAccessibilitySize \? nil : 1\)/);
 });
 

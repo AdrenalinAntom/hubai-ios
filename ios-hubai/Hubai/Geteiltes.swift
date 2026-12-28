@@ -221,7 +221,7 @@ struct SchickenAnListe: View {
                 try? await Task.sleep(nanoseconds: 6_000_000_000)
             }
         }
-        .task(id: suchlauf) { await liste.trefferLaden(suchlauf) }
+        .task(id: suchlauf) { await liste.trefferLaden(suchlauf, chats: !zeigtProjekte) }
     }
 
     private var suchfeld: some View {
@@ -260,7 +260,7 @@ struct SchickenAnListe: View {
     }
 
     @ViewBuilder private var projektZeilen: some View {
-        let sucht = liste.treffer != nil, alle = sucht ? liste.passendeProjekte : liste.projektListe
+        let sucht = liste.sucht, alle = sucht ? liste.passendeProjekte : liste.projektListe
         if liste.projekteFehler { satz("Gerade keine Verbindung. Die Liste lädt von selbst weiter.") }
         ForEach(Array(alle.prefix(anzahl))) { p in
             VStack(spacing: 0) {

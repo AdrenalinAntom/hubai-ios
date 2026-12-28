@@ -23,7 +23,12 @@ test('Chat und Chatliste sagen im Funkloch ruhig, was los ist', () => {
   assert.match(nativ, /fehler = e\.domain == SendeFehler\.domain && e\.code == 404 \? \(ort\.tid != nil \? "Diesen Thread gibt es nicht mehr\." : ort\.koordinator \? "Dieses Projekt gibt es nicht mehr\." : "Diesen Chat gibt es nicht mehr\."\)\s+: neuesAussehen && Self\.funkloch\(error\) \? Self\.funklochText : error\.localizedDescription/);
   assert.match(nativ, /func funkloch\(_ e: Error\) -> Bool \{ \(e as NSError\)\.domain == NSURLErrorDomain && \(e as NSError\)\.code != NSURLErrorCancelled \}/, 'Fehler von hubai bleiben im Wortlaut stehen');
   const extras = lesen('Hubai/ChatExtras.swift');
-  assert.match(extras, /else if !Task\.isCancelled, chats\.isEmpty, !ladeFehler \{ ladeFehler = true \}/);
+  const chats = teil(extras, 'let chatAntwort =', 'let projektAntwort =');
+  assert.match(chats, /await HubaiAPI\.post\("chats", \[:\]\)\s+guard !Task\.isCancelled, nr == listenAbruf else \{ return \}\s+if let j = chatAntwort,/);
+  assert.match(chats, /if ladeFehler \{ ladeFehler = false \}\s+\} else \{[^]*if chats\.isEmpty, !ladeFehler \{ ladeFehler = true \}/);
+  const projekte = teil(extras, 'let projektAntwort =', 'if !geladen { geladen = true }');
+  assert.match(projekte, /await HubaiAPI\.post\("projekte", \[:\]\)\s+guard !Task\.isCancelled, nr == listenAbruf else \{ return \}\s+if let j = projektAntwort,/);
+  assert.match(projekte, /if projekteFehler \{ projekteFehler = false \}\s+\} else \{[^]*if projekte\.isEmpty, !projekteFehler \{ projekteFehler = true \}/);
   assert.match(extras, /if gewartet >= \(ladeFehler \|\| projekteFehler \? 6 : laeuft \? 8 : 20\) \{\s+gewartet = 0\s+if let pid \{ await threadsLaden\(pid\) \} else \{ await laden\(\) \}\s+\}\s+do \{ try await Task\.sleep\(nanoseconds: 2_000_000_000\) \} catch \{ return \}/);
   assert.match(extras, /\.task\(id: phase == \.active\) \{ if neu, threads == nil, phase == \.active \{ await liste\.auffrischen\(nil\) \} \}/, 'Chats und Projekte nur solange die Liste zu sehen ist');
   assert.match(extras, /\.task\(id: ladeziel\) \{ \[ladeziel\] in\s+guard let pid = ladeziel.ziel, !Task.isCancelled else \{ return \}\s+if neu \{ await liste.auffrischen\(pid\) \}/);

@@ -26,10 +26,14 @@ test('Die Leiste öffnet mit dem Hauptkoordinator und je einem Eintrag für jede
   assert.doesNotMatch(bereiche,/arrow\.up\.to\.line|nachOben|titel\("Zuletzt"/);
   assert.match(ui,/private var kopf: some View \{[\s\S]+if let threads \{\s+Hauptziel/);
   assert.ok(modell.includes('bereichsListe = j["bereiche"] is [Any] ? blick : nil'));
-  assert.ok(ui.includes("if let p = liste.koordinator.prozent"));
-  assert.ok(ui.includes("liste.koordinator.prozent != nil"));
-  assert.match(ui,/let lokal = blick\.haupt != nil[\s\S]*liste\.koordinator\.eine != nil[\s\S]*if lokal \{[\s\S]*let id = "projekt:" \+ threads[\s\S]*waehlen\(id, liste\.projektName\)/);
-  assert.match(ui,/Section\("Weitere Verläufe"\)[\s\S]*ForEach\(blick\.bereiche\)[\s\S]*zielOeffnen\(z\)[\s\S]*hinweis \? "bell\.badge" : "ellipsis"/);
+  const projekte = ui.slice(ui.indexOf('private func projektChats('),ui.indexOf('private var neueListe:'));
+  assert.doesNotMatch(ui.slice(ui.indexOf('private var kopf:'),ui.indexOf('private var neueListe:')),/Weitere Verläufe|"ellipsis"/i);
+  assert.doesNotMatch(projekte,/\bMenu\s*\{/);
+  assert.match(projekte,/if let haupt = blick\.haupt \{\s+let id = "projekt:" \+ threads\s+ListenZeile\(titel: "Bereich · " \+ liste\.projektName, marken: liste\.koordinator, stil: stil, hier: aktuell == id\)/);
+  assert.match(projekte,/guard appAktiv, liste\.bereichsListe\?\.pid == threads, liste\.bereichsListe\?\.haupt\?\.id == haupt\.id else \{ return \}\s+if aktuell == id \{ schliessen\(\) \} else \{ waehlen\(id, liste\.projektName\) \}/);
+  assert.match(projekte,/DisclosureGroup \{\s+ForEach\(blick\.bereiche\)[\s\S]*verweis\(z, \[z\.titel, z\.wann, wert\]\)\s+\.disabled\(!blick\.hauptBekannt\)[\s\S]*Label\("Projekte", systemImage: hinweis \? "bell\.badge" : "folder"/);
+  assert.match(projekte,/verweis\(z, \[z\.titel, z\.herkunft, z\.marken\.gesprochen\]\)\s+\.disabled\(!blick\.hauptBekannt && ChatOrt\(z\.id\)\.pid != threads\)[\s\S]*Label\("Hinweise in weiteren Threads", systemImage: "bell\.badge"/);
+  assert.match(projekte,/Button \{ zielOeffnen\(ziel\) \} label:/);
   assert.ok(ui.includes("if ChatOrt(ziel.id).pid != blick.pid && !blick.hauptBekannt { return }"));
   assert.equal(ui.split(".disabled(!blick.hauptBekannt").length,4);
   assert.ok(ui.includes('Button("Chat des aktuellen Projekts")'));
@@ -40,7 +44,7 @@ test('Die Leiste öffnet mit dem Hauptkoordinator und je einem Eintrag für jede
   assert.match(ui,/\.disabled\(threads != nil && \(!appAktiv \|\| zielListe == nil\)\)/);
   assert.match(ui,/guard appAktiv, let blick = zielListe, blick\.haupt == nil else/);
   assert.equal(ui.match(/zielListe\?\.haupt\?\.id == haupt\.id/g).length,2);
-  assert.match(ui.slice(ui.indexOf("private var neueListe:")),/if neu, threads != nil, liste\.bereichsListe\?\.haupt != nil \{\s+Text\(verbatim: "Bereich · " \+ liste\.projektName\)/);
+  assert.match(ui.slice(ui.indexOf("private var neueListe:")),/if let threads, let blick = liste\.bereichsListe \{\s+projektChats\(blick, threads\)/);
   assert.match(ui,/if !\(j\["bereiche"\] is \[Any\]\)[\s\S]*if j\["bereiche"\] != nil \{ ladeFehler = true \}[\s\S]*ueberblick\["bereiche"\] = \[\[String: Any\]\]\(\)/);
   assert.ok(threads.includes('ForEach(alle) { t in'));
   assert.ok(!threads.includes('alle.prefix('));
@@ -52,10 +56,12 @@ test('Die Leiste öffnet mit dem Hauptkoordinator und je einem Eintrag für jede
   assert.match(ui,/let direkt = z\.marken\.gesprochen[\s\S]*let zusammen = b\.marken\.gesprochen[\s\S]*\[direkt, "Bereich · " \+ zusammen\][\s\S]*\[z\.titel, z\.wann, wert\]/);
   assert.match(ui,/threadsStand = lokalerFehler \? 0 :/);
   assert.match(modell,/threads = zeilen\.compactMap[\s\S]*id != "neu"[\s\S]*ChatOrt\([^\n]+\.tid == id,[\s\S]*gesehen\[id\] == nil[\s\S]*threadPosition = gesehen/);
-  assert.match(ui,/blick\.bereiche\.contains \{[^\n]*\$0\.marken\.laeuft/);
+  assert.match(projekte,/blick\.bereiche\.contains \{ !\$0\.koordinator\.marken\.gesprochen\.isEmpty \|\| !\$0\.marken\.gesprochen\.isEmpty/);
   assert.match(threads,/if !liste\.ladeFehler && !blick\.unvollstaendig && blick\.verlauf\.isEmpty/);
   assert.ok(ui.includes("fund: z.herkunft, ganzeHerkunft: true"));
   const zeile = readFileSync(new URL('../Hubai/Bausteine.swift',import.meta.url),'utf8');
+  assert.match(zeile,/struct ListenZeile:[\s\S]*if let p = marken\.prozent \{ DuennerBalken[\s\S]*if marken\.laeuft \{ PulsKugel[\s\S]*MarkenZahl\(marken: marken, stil: stil\)[\s\S]*\.accessibilityValue\(marken\.gesprochen\)/);
+  assert.match(zeile,/var gesprochen: String \{[\s\S]*laeuft \? "Hubai überlegt" : nil, zahl, prozent\.map/);
   assert.ok(zeile.includes('.lineLimit(ganzeHerkunft ? nil : 1)'));
   assert.ok(zeile.includes('.fixedSize(horizontal: false, vertical: ganzeHerkunft)'));
   assert.match(modell,/vorher: lokal, teilantwort: ladeFehler/);
@@ -150,6 +156,16 @@ ${ziel}
     let retry = ThreadLadeziel(pid:"p", aktiv:true, versuch:1)
     precondition(a != retry && ThreadLadeziel(pid:"p", aktiv:false, versuch:0).ziel == nil)
     let l = Liste()
+    precondition(!l.inArbeit(nil) && !l.inArbeit("p"))
+    l.chatsMarken.laeuft = true
+    precondition(l.inArbeit(nil) && !l.inArbeit("p"))
+    l.chatsMarken.laeuft = false
+    l.projekteMarken.laeuft = true
+    precondition(l.inArbeit(nil))
+    l.projekteMarken.laeuft = false
+    l.koordinator.laeuft = true
+    precondition(l.inArbeit("p") && !l.inArbeit(nil))
+    l.koordinator.laeuft = false
     let erster = Task { await l.threadsLaden(a.ziel!) }
     while HubaiAPI.pause == nil { await Task.yield() }
     l.threadStandLeeren()
@@ -162,12 +178,14 @@ ${ziel}
     await offen.value
     precondition(HubaiAPI.aufrufe == 2 && l.threads?.count == 111 && l.threads?.last?.titel == "Thread 110")
     precondition(l.bereichsListe?.verlauf.filter { $0.marken.laeuft }.count == 111)
+    precondition(l.inArbeit("p"))
     l.koordinator.prozent = 60
     HubaiAPI.fremd = true
     await l.threadsLaden(a.ziel!)
     precondition(l.ladeFehler && l.threads?.count == 111 && l.threads?.first?.marken.laeuft == false)
     precondition(l.koordinator.prozent == nil && l.threadPosition["110"] == 110 && l.threadPosition.count == 111)
     precondition(l.bereichsListe == nil && l.threadsStand == 0)
+    precondition(!l.inArbeit("p"))
     precondition(l.threadWiederholungAnfordern())
     precondition(!l.threadWiederholungAnfordern())
     HubaiAPI.fremd = false

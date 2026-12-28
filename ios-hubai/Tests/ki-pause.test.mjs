@@ -73,10 +73,15 @@ test('Im Chat heißt die KI Hubai, auch in Meldungen vom Server', () => {
 test('Gerade dran ist, was noch offen ist, sonst der letzte Schritt', () => {
   assert.match(schritte, /\.\.\.\(offen \? \{ offen: true \} : \{\}\)/);
   assert.match(nativ, /offen: s\["offen"\] as\? Bool \?\? false/);
-  assert.match(nativ, /var aktuell: ChatSchritt\? \{ last\(where: \{ \$0\.offen \}\) \?\? last \}/);
-  assert.match(nativ, /let jetzt = laufend && \(mehrere \? s\.offen : i == schritte\.count - 1\)/);
-  assert.match(extras, /schritte\.last\(where: \{ \$0\["offen"\] as\? Bool == true \}\) \?\? schritte\.last/);
-  assert.match(extras, /m\.schritte\.aktuell\?\.jetzt/);
+  assert.match(nativ, /var letzteMeldung: ChatSchritt\? \{ last\(where: \{ \$0\.offen \}\) \?\? last \}/);
+  assert.match(nativ, /var arbeitet: Bool \{ offen && !wartet \}/);
+  assert.match(nativ, /var aktuell: ChatSchritt\? \{\s+if let aktiv = last\(where: \\.arbeitet\) \{ return aktiv \}\s+guard let schritt = last, !schritt\.wartet else \{ return nil \}\s+return schritt/);
+  assert.match(nativ, /let jetzt = laufend && !s\.wartet && \(mehrere \? s\.offen : i == schritte\.count - 1\)/);
+  assert.match(nativ, /Text\(jetzt && !s\.jetzt\.isEmpty \? s\.jetzt : s\.verlaufsText\)/);
+  assert.match(nativ, /var hatWeitere: Bool \{ schritte\.count > 1 \|\| schritte\.last\?\.wartet == true \}/);
+  assert.match(extras, /let schritte = ChatSchritt\.liste\(x\["schritte"\]\)[^]*schritt: schritte\.aktuell\?\.text \?\? ""/);
+  assert.match(extras, /l\.stand\.wartend \? "" : l\.schritt/);
+  assert.match(extras, /m\.arbeitsPause \?\? m\.schritte\.aktuell\?\.jetzt/);
 });
 
 test('„Nochmal senden“ steht nur an einer liegen gebliebenen Nachricht, nie nach einem Live-Gespräch', () => {

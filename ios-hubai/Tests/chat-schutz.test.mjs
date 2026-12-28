@@ -77,7 +77,9 @@ test('Chatmenü und Seitenleiste behalten das Ziel bis zur Bestätigung und im T
   assert.match(info,/if m.loescht[\s\S]*ProgressView\(\)[\s\S]*Text\("Löschen läuft …"\)[\s\S]*Text\(h\)/);
   assert.match(info,/RoundedRectangle\(cornerRadius: 18[\s\S]*padding\(\.horizontal, 12\)[\s\S]*allowsHitTesting\(false\)/);
   assert.doesNotMatch(info,/Capsule\(|lineLimit\(/);
-  assert.match(seite,/guard !liste.laeuft.contains\(c.id\)[\s\S]*await aendern\(\.loeschen, c.id\)/);
+  assert.match(seite,/private func loeschschutz\(_ c: ChatEintrag\) -> Bool \{ liste\.laeuft\.contains\(c\.id\) \|\| \(c\.id == aktuell && laeuftHier\) \}/);
+  assert.match(seite,/guard !loeschschutz\(c\) else \{ return \}\s+if await aendern\(\.loeschen, c\.id\)/);
+  assert.equal(seite.match(/chatMenue\(c, laeuft: loeschschutz\(c\),/g).length,2);
   assert.doesNotMatch(seite,/HubaiAPI.post\("chat-(loeschen|umbenennen|anheften)"|await liste.loeschen/);
   assert.match(seite,/await aendern\(\.anheften\(!c.angeheftet\), c.id\)/);
   assert.match(seite,/await aendern\(\.umbenennen\(t\), c.id\)/);

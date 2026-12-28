@@ -35,7 +35,7 @@ test('Tipp auf den offenen Reiter springt weiter, auch hinter „Mehr anzeigen�
   assert.match(seite, /projekteMarken: liste\.projekteMarken, stil: stil\) \{ weiterSpringen\(\) \}/);
   const sprung = seite.split('private func weiterSpringen() {')[1].split('\n    }')[0];
   assert.match(sprung, /if !liste\.suchtext\.isEmpty \{ liste\.suchen\(""\) \}/);
-  assert.match(sprung, /let bis = \(i \/ 50 \+ 1\) \* 50\s*if projekte \{ projektAnzahl = max\(projektAnzahl, bis\) \} else \{ chatAnzahl = max\(chatAnzahl, bis\) \}/);
+  assert.match(sprung, /let platz = projekte \? auswahl\.zeigen\(alle\[i\]\.id, in: liste\.projektGruppen\) \?\? i : i\s+let bis = \(platz \/ 50 \+ 1\) \* 50\s*if projekte \{ projektAnzahl = max\(projektAnzahl, bis\) \} else \{ chatAnzahl = max\(chatAnzahl, bis\) \}/);
   assert.match(sprung, /liste\.geordnet\.map \{ \(\$0\.id, \$0\.titel, marken\(\$0\)\) \}/, 'dieselbe Zahl wie in der Zeile, der offene Chat zählt nur mit Frage');
   assert.match(seite, /leser\.scrollTo\(s\.ziel \?\? "listenanfang", anchor: s\.ziel == nil \? \.top : \.center\)/);
   assert.match(seite, /\.task\(id: sprung\) \{[^}]*2_000_000_000\)\s*if !Task\.isCancelled, gemeint != nil \{ gemeint = nil \}/);

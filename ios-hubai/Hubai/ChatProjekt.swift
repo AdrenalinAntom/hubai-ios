@@ -57,14 +57,15 @@ struct ChecklisteBlatt: View {
         NavigationStack {
             List(punkte.indices, id: \.self) { i in
                 let p = punkte[i]
+                let stand = modell.checkStand(p)
                 Label {
                     Text(verbatim: p.text).fixedSize(horizontal: false, vertical: true)
                 } icon: {
-                    Image(systemName: p.stand == "fertig" ? "checkmark.circle.fill" : p.stand == "laeuft" ? "circle.dotted" : "circle")
-                        .foregroundColor(p.stand == "fertig" ? .green : p.stand == "laeuft" ? .accentColor : .secondary)
+                    Image(systemName: stand == "fertig" ? "checkmark.circle.fill" : stand == "laeuft" ? "circle.dotted" : "circle")
+                        .foregroundColor(stand == "fertig" ? .green : stand == "laeuft" ? .accentColor : .secondary)
                 }
                 .accessibilityElement(children: .combine)
-                .accessibilityValue(p.stand == "fertig" ? "fertig" : p.stand == "laeuft" ? "läuft" : "offen")
+                .accessibilityValue(stand == "fertig" ? "fertig" : stand == "laeuft" ? "läuft" : "offen")
             }
             .listStyle(.plain)
             .navigationTitle("Checkliste")
@@ -130,16 +131,22 @@ struct PruefverlaufBlatt: View {
 struct ThreadSchritteBlatt: View {
     @ObservedObject var modell: ChatModell
     @Environment(\.dismiss) private var schliessen
-    @State private var schritte: [Schritt] = []
-    @State private var hinweis = "Lädt …"
+    @State private var anzeige = ThreadSchrittStand()
+    @State private var versuch = 0
+    @State private var ziel: ChatStand
 
-    private struct Schritt: Equatable { let name: String; let was: String }
+    init(modell: ChatModell) {
+        self.modell = modell
+        _ziel = State(initialValue: modell.menueStand)
+    }
+
+    private var passt: Bool { !modell.gesperrt && modell.menueStand == ziel }
 
     var body: some View {
+        let schritte = passt ? anzeige.schritte : []
         NavigationStack {
             ScrollViewReader { leser in
                 List {
-                    if schritte.isEmpty { Text(hinweis).foregroundColor(.secondary) }
                     ForEach(Array(schritte.enumerated()), id: \.offset) { i, s in
                         VStack(alignment: .leading, spacing: 2) {
                             if !s.name.isEmpty { Text(verbatim: s.name).font(.caption.weight(.semibold)).foregroundColor(.secondary) }
@@ -150,6 +157,23 @@ struct ThreadSchritteBlatt: View {
                     }
                 }
                 .listStyle(.plain)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if passt, let hinweis = anzeige.hinweis {
+                        VStack(spacing: 4) {
+                            Text(verbatim: hinweis).foregroundColor(.secondary)
+                            if anzeige.erneut {
+                                Button("Erneut versuchen") {
+                                    anzeige.neuVersuchen()
+                                    versuch += 1
+                                }
+                                .frame(minHeight: 44)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding()
+                        .background(.bar)
+                    }
+                }
                 .onChange(of: schritte.count) { n in if n > 0 { leser.scrollTo(n - 1, anchor: .bottom) } }
             }
             .navigationTitle("Schritte")
@@ -157,24 +181,73 @@ struct ThreadSchritteBlatt: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { schliessen() } } }
         }
         .presentationDetents([.medium, .large])
-        .task { await beobachten() }
+        .onChange(of: passt) { if !$0 { schliessen() } }
+        .task(id: versuch) { await beobachten() }
     }
 
     private func beobachten() async {
-        guard let pid = modell.ort.pid, let tid = modell.ort.tid else { return }
-        while !Task.isCancelled {
-            let j = try? await HubaiAPI.post("projekt-live", ["pid": pid, "tid": tid])
-            guard !Task.isCancelled else { return }
-            if let j {
-                let neu = (j["schritte"] as? [[String: Any]] ?? []).compactMap { s in
-                    (s["was"] as? String).map { Schritt(name: s["art"] as? String == "text" ? "" : s["name"] as? String ?? "", was: $0) }
-                }
-                let laeuft = j["laeuft"] as? Bool == true
-                if !neu.isEmpty && neu != schritte { schritte = neu }
-                hinweis = laeuft ? "Noch keine Schritte" : "Gerade läuft hier nichts."
-                if !laeuft { return } // was er gerade liest, bleibt stehen
-            } else if schritte.isEmpty { hinweis = "Gerade keine Verbindung. Es geht von selbst weiter." }
-            do { try await Task.sleep(nanoseconds: 2_500_000_000) } catch { return }
+        guard passt, let pid = modell.ort.pid, let tid = modell.ort.tid else { schliessen(); return }
+        while !Task.isCancelled && passt {
+            let j = try? await HubaiAPI.post("projekt-live", ["pid": pid, "tid": tid], frist: 20)
+            guard !Task.isCancelled, passt, let pause = anzeige.uebernehmen(j) else { return }
+            do { try await Task.sleep(nanoseconds: pause) } catch { return }
         }
+    }
+}
+
+/// Ein Hinweis zum aktuellen Abruf bleibt unabhängig von den zuletzt gelesenen Schritten sichtbar.
+private struct ThreadSchrittStand {
+    struct Schritt: Equatable { let name: String; let was: String }
+    private(set) var schritte: [Schritt] = []
+    private(set) var hinweis: String? = "Lädt …"
+    private var seit: Double?
+    private var fehler = 0
+    var erneut: Bool { fehler >= 3 }
+
+    mutating func neuVersuchen() {
+        fehler = 0
+        hinweis = "Lädt …"
+    }
+
+    private mutating func nichtAbrufbar() -> UInt64? {
+        fehler += 1
+        hinweis = erneut ? "Der Stand ist gerade nicht abrufbar." : "Der Stand ist gerade nicht abrufbar. Neuer Versuch folgt …"
+        return erneut ? nil : UInt64(fehler) * 2_000_000_000
+    }
+
+    /// Wartezeit bis zur nächsten Abfrage. Bei Ende oder nach drei Fehlern endet die Schleife.
+    mutating func uebernehmen(_ antwort: [String: Any]?) -> UInt64? {
+        func flag(_ wert: Any?) -> Bool? {
+            guard let n = wert as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return nil }
+            return n.boolValue
+        }
+        guard let j = antwort, let laeuft = flag(j["laeuft"]) else { return nichtAbrufbar() }
+        if !laeuft {
+            fehler = 0
+            hinweis = "Gerade läuft hier nichts."
+            return nil
+        }
+        guard let abruf = flag(j["abrufWartet"]), let ja = flag(j["wartetAufEigenesJa"]),
+              let liste = j["schritte"] as? [[String: Any]] else { return nichtAbrufbar() }
+        var neu: [Schritt] = []
+        for s in liste {
+            guard let was = s["was"] as? String else { return nichtAbrufbar() }
+            if s["art"] as? String == "text" {
+                neu.append(Schritt(name: "", was: was))
+            } else if s["art"] as? String == "werkzeug", let name = s["name"] as? String {
+                neu.append(Schritt(name: name, was: was))
+            } else { return nichtAbrufbar() }
+        }
+        let start = (j["seit"] as? NSNumber)?.doubleValue
+        if j["seit"] != nil, flag(j["seit"]) != nil || start?.isFinite != true { return nichtAbrufbar() }
+        if start != seit { schritte = []; seit = start }
+        fehler = 0
+        if ja || abruf {
+            hinweis = ja ? "Wartet auf dein Ja" : "Stand nicht bestätigt. Abruf wird wiederholt …"
+            return 5_000_000_000
+        }
+        if neu != schritte { schritte = neu }
+        hinweis = neu.isEmpty ? "Noch keine Schritte" : nil
+        return 2_500_000_000
     }
 }

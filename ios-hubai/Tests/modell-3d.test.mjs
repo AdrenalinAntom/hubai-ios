@@ -40,6 +40,9 @@ test('Antippen öffnet das Modell über den ganzen Bildschirm, Unlesbares zeigt 
 });
 
 test('Die Zeit steht ganz rechts, der Pfeil davor', () => {
+  const regel = stueck(nativ, 'private var hatWeitere:', 'private func sekunden(');
+  assert.match(regel, /var hatWeitere: Bool \{ schritte\.count > 1 \|\| schritte\.last\?\.wartet == true \}/);
+  assert.match(stueck(nativ, 'private var pfeil: some View', 'var body: some View'), /\.opacity\(hatWeitere \? 1 : 0\)/);
   const zeile = stueck(nativ, 'if ruhig { pfeil }', '.contentShape(Rectangle())');
-  assert.match(zeile, /TimelineView[\s\S]*if !ruhig && schritte\.count > 1 \{ pfeil \}\s+\}\s+\.padding\(\.vertical, 6\)\.padding\(\.leading, 4\)\.padding\(\.trailing, ruhig \? 0 : 4\)/);
+  assert.match(zeile, /^if ruhig \{ pfeil \}[\s\S]*TimelineView[\s\S]*\.frame\(minWidth: ruhig \? 40 : nil, alignment: \.trailing\)\s+if !ruhig && hatWeitere \{ pfeil \}\s+\}\s+\.padding\(\.vertical, 6\)\.padding\(\.leading, 4\)\.padding\(\.trailing, ruhig \? 0 : 4\)/);
 });

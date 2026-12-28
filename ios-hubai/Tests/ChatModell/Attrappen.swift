@@ -27,5 +27,3 @@ enum HubaiAPI {
   static func entsperren(grund: String) async -> Bool { false }
 }
 @MainActor enum Ansage { static var gesagt: [String] = []; static func sagen(_ t: String) { gesagt.append(t) } }   // `neues` kommt aus dem Original
-func CFGetTypeID(_ n: NSNumber) -> Int { CFBooleanGetTypeID() }
-func CFBooleanGetTypeID() -> Int { 1 }

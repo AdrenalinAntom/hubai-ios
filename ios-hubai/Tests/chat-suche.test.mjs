@@ -1,7 +1,8 @@
-// Quellprüfungen und synthetisches Ablaufmodell. Kein SwiftUI-Gerätetest.
+// Quellprüfungen, Swift-Suchmodell und synthetische Antworten. Kein SwiftUI-Gerätetest.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { swiftLauf } from './uebersetzen.mjs';
 
 const swift=readFileSync(new URL('../Hubai/ChatExtras.swift',import.meta.url),'utf8');
 const modell=swift.slice(swift.indexOf('final class ChatListe:'),swift.indexOf('struct ChatSeitenleiste:'));
@@ -13,7 +14,7 @@ const zeile=bausteine.slice(bausteine.indexOf('struct ListenZeile:'),bausteine.i
 
 test('Bei Chats nur Chats, bei Projekten nur Projekte, Threads sehen genauso aus',()=>{
   assert.match(neueListe,/if let threads \{ threadZeilen\(threads\) \}\s+else if zeigtProjekte \{ projektZeilen \}\s+else \{ chatZeilen \}/);
-  assert.equal(neueListe.match(/ListenZeile\(/g).length,4,'Bereichsthread, Thread, Projekt, Chat. Hauptkoordinator steht einmal im Kopf');
+  assert.equal(neueListe.match(/ListenZeile\(/g).length,5,'Lokaler Projektchat, Bereichsthread, Thread, Projekt, Chat. Hauptkoordinator steht einmal im Kopf');
   assert.match(neueListe,/waehlen\("projekt:" \+ pid \+ "\/" \+ t\.id, t\.titel\)/);
   assert.match(neueListe,/waehlen\("projekt:" \+ p\.id, p\.name\)/);
   assert.match(neueListe,/waehlen\(c\.id, c\.titel\)/);
@@ -61,10 +62,18 @@ test('Zeilen und „Suche löschen“ haben eine Tippfläche von 44 Punkten',()=
 });
 
 test('Suche gilt für das, was gerade zu sehen ist',()=>{
-  assert.match(neueListe,/let sucht = liste\.treffer != nil, alle = sucht \? liste\.passendeProjekte : liste\.projektListe/);
+  assert.match(sicht,/if neu \{ kopf \}\s+if !neu \|\| threads == nil \{ suchfeld \}\s+zeilen\(laufSichtbar\)/);
+  assert.match(sicht,/let chatsSuchen = !neu \|\| \(threads == nil && !zeigtProjekte\)/);
+  assert.match(neueListe,/let sucht = liste\.sucht\s+let alle = sucht \? liste\.passendeProjekte\.map \{ ProjektGruppe\(haupt: \$0\) \} : liste\.projektGruppen/);
+  assert.match(neueListe,/let sichtbar = auswahl\.zeilen\(alle, bis: projektAnzahl\)/);
   assert.match(neueListe,/let treffer = liste\.treffer, alle = treffer \?\? liste\.geordnet/);
   assert.match(neueListe,/projekteAuf = \$0; aufgetreten = true; suchFokus = false; liste\.suchen\(""\)/);
-  assert.match(modell,/var passendeProjekte: \[ProjektInfo\] \{/);
+  assert.match(modell,/var passendeProjekte: \[ProjektInfo\] \{\s+guard sucht else \{ return \[\] \}\s+let s = begriff\s+return projekte\.filter \{ \$0\.name\.localizedCaseInsensitiveContains\(s\) \}/);
+  assert.match(modell,/var treffer: \[ChatEintrag\]\? \{\s+guard sucht else \{ return nil \}/);
+  assert.doesNotMatch(neueListe.split('private var projektZeilen:')[1].split('private var chatZeilen:')[0],/liste\.treffer|HubaiAPI/);
+  const teilen=readFileSync(new URL('../Hubai/Geteiltes.swift',import.meta.url),'utf8');
+  assert.match(teilen,/\.task\(id: suchlauf\) \{ await liste\.trefferLaden\(suchlauf, chats: !zeigtProjekte\) \}/);
+  assert.match(teilen,/let sucht = liste\.sucht, alle = sucht \? liste\.passendeProjekte : liste\.projektListe/);
 });
 
 test('Änderung und Leeren entwerten alte Antworten, identische Eingaben starten keine neue Suche',()=>{
@@ -74,19 +83,57 @@ test('Änderung und Leeren entwerten alte Antworten, identische Eingaben starten
   assert.match(sicht,/set: \{ liste\.suchen\(\$0\) \}/);
   assert.match(sicht,/Button \{ liste\.suchen\(""\) \}/);
   assert.match(sicht,/let suchlauf = liste\.suchlauf/);
-  assert.match(sicht,/\.task\(id: suchlauf\) \{ await liste\.trefferLaden\(suchlauf\) \}/);
+  assert.match(sicht,/\.task\(id: suchlauf\) \{ await liste\.trefferLaden\(suchlauf, chats: chatsSuchen\) \}/);
   assert.doesNotMatch(sicht,/Task \{ await liste\.suchen/);
 });
 
 test('Vor und nach der Netzantwort zählen Suchlauf und Abbruch, auch bei leerem Ergebnis',()=>{
   const abruf=modell.split('func trefferLaden')[1].split(/\r?\n    \}/)[0];
   const [vor,nach]=abruf.split('await HubaiAPI.post("chats", ["suche":');
-  assert.match(vor,/count >= 2[\s\S]*Task\.sleep\(nanoseconds: 300_000_000\)[\s\S]*!Task\.isCancelled, id == suchlauf/);
+  assert.match(modell,/var sucht: Bool \{ begriff\.count >= 2 \}/);
+  assert.match(vor,/guard chats, sucht, id == suchlauf else \{ return \}\s+let s = begriff[\s\S]*Task\.sleep\(nanoseconds: 300_000_000\)[\s\S]*!Task\.isCancelled, id == suchlauf/);
   assert.match(nach,/guard !Task\.isCancelled, id == suchlauf else \{ return \}/);
   assert.match(nach,/j\["gespraeche"\] as\? \[\[String: Any\]\][\s\S]*suchstand = \.fehler[\s\S]*suchstand = \.fertig\(Self\.eintraege\(j\)\)/);
   assert.doesNotMatch(nach,/if !\w+\.isEmpty/);
   assert.match(sicht,/case \.wartet:[\s\S]*case \.fehler:[\s\S]*Nochmal[\s\S]*case \.fertig:[\s\S]*Nichts gefunden/);
   assert.match(modell,/if nachAenderung[^\n]*sucheAktualisieren\(\)/);
+});
+
+test('Projektname im geschlossenen Zweig bleibt lokal. Leeren stellt die Gruppe wieder her, Chatabruf erst im Chat',t=>{
+  const projekte=readFileSync(new URL('../Gemeinsam/ProjektInfo.swift',import.meta.url),'utf8').split('#if canImport')[0];
+  const suche=modell.slice(modell.indexOf('enum Suchstand'),modell.indexOf('@Published private(set) var laeufe:')).replaceAll('@Published ','');
+  const laden=modell.slice(modell.indexOf('func suchen(_')).split(/\r?\n\}/)[0];
+  const auswahl=swift.slice(swift.indexOf('struct ProjektAuswahl {'),swift.indexOf('@MainActor\nfinal class ChatListe:'));
+  const probe=[
+    'import Foundation', 'struct Marken { let laeuft: Bool }', auswahl,
+    'struct ChatEintrag { let titel: String }',
+    '@MainActor enum HubaiAPI { static var anfragen: [String] = []',
+    'static func post(_ art: String, _ d: [String:Any]) async throws -> [String:Any] {',
+    'precondition(art == "chats"); anfragen.append(d["suche"] as! String); return ["gespraeche":[["id":"1"]]] } }',
+    '@MainActor final class Liste { var chats: [ChatEintrag] = []',
+    'let projekte = [ProjektInfo(id:"p",name:"Werkstatt"),ProjektInfo(id:"t",name:"Suche verbessern",bereichVon:"p")]',
+    'static func eintraege(_ j: [String:Any]) -> [ChatEintrag] { [ChatEintrag(titel:"Treffer")] }',
+    suche,laden,'}',
+    '@main struct Probe { @MainActor static func main() async {',
+    'let l = Liste(); var w = ProjektAuswahl()',
+    'func ids() -> [String] { let alle = l.sucht ? l.passendeProjekte.map { ProjektGruppe(haupt:$0) } : ProjektGruppe.aus(l.projekte)',
+    'return w.zeilen(alle,bis:50).map { $0.id } }',
+    'precondition(ids() == ["gruppe:p"])',
+    'l.suchen("  s  "); precondition(ids() == ["gruppe:p"])',
+    'l.suchen("  SUche  "); let alt = l.suchlauf; await l.trefferLaden(alt,chats:false)',
+    'precondition(ids() == ["t"] && HubaiAPI.anfragen.isEmpty)',
+    'l.suchen("werk"); precondition(ids() == ["p"])',
+    'l.suchen("nichts"); precondition(ids().isEmpty)',
+    'l.suchen(""); precondition(ids() == ["gruppe:p"])',
+    'w.klappen("p"); l.suchen("suche"); l.suchen(""); precondition(ids() == ["gruppe:p","p","t"])',
+    'l.suchen("Hallo"); await l.trefferLaden(alt,chats:true); precondition(HubaiAPI.anfragen.isEmpty)',
+    'await l.trefferLaden(l.suchlauf,chats:true)',
+    'precondition(HubaiAPI.anfragen == ["Hallo"] && l.treffer?.first?.titel == "Treffer")',
+    '} }'
+  ].join('\n');
+  const r=swiftLauf({'Projekte.swift':projekte,'Suche.swift':probe});
+  if (!r) return t.skip('Kein Swift-Übersetzer');
+  assert.equal(r.code,0,r.aus.slice(-1800));
 });
 
 test('Ablaufmodell für vertauschte Antworten, Leeren, Abbruch, Ausfall und neue Suche',()=>{

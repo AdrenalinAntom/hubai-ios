@@ -6840,6 +6840,12 @@ struct UniversumStartansicht: View {
             switch bild {
             case .wartet:
                 Label("Universum wird geöffnet", systemImage: "sparkles").font(.headline)
+                    .labelStyle(.titleOnly)
+                    .padding(.top, 156)
+                    .background {
+                        Image("HubaiKugel").resizable().frame(width: 130, height: 130)
+                            .shadow(color: .indigo, radius: 34).offset(y: -14).accessibilityHidden(true)
+                    }
             case .offen:
                 // Dieses AppDelegate-Fenster kann ohne SwiftUI-Szene laufen. Nur für dieses
                 // Blatt liefert das tatsächlich aktive UIKit-Fenster die Phase.
@@ -7007,6 +7013,30 @@ private final class KugelUebergang: NSObject, UIViewControllerAnimatedTransition
         blende.duration = dauer
         farbe.opacity = auf ? 0 : 1
         farbe.add(blende, forKey: "farbe")
+        // Dieselbe Oberfläche von der berührten Startblase bis zum Kern.
+        // Nur das eigene Kugelbild, kein Foto des darunterliegenden Chats.
+        if auf, let bildKugel = UIImage(named: "HubaiKugel")?.cgImage {
+            let kern = CALayer()
+            kern.contents = bildKugel
+            kern.bounds = CGRect(x: 0, y: 0, width: 130, height: 130)
+            kern.position = CGPoint(x: bild.bounds.midX, y: bild.bounds.midY + 10)
+            kern.opacity = 0
+            licht.addSublayer(kern)
+            let ortswechsel = CABasicAnimation(keyPath: "position")
+            ortswechsel.fromValue = NSValue(cgPoint: farbe.position)
+            ortswechsel.toValue = NSValue(cgPoint: kern.position)
+            let groesse = CAKeyframeAnimation(keyPath: "transform.scale")
+            groesse.values = [Double(ort.width)/130, max(1.55,Double(ort.width)/110), 1.0]
+            groesse.keyTimes = [0,0.52,1]
+            let uebergabe = CAKeyframeAnimation(keyPath: "opacity")
+            uebergabe.values = [1,1,0]
+            uebergabe.keyTimes = [0,0.78,1]
+            for bewegung in [ortswechsel as CAAnimation, groesse, uebergabe] {
+                bewegung.duration = dauer
+                bewegung.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                kern.add(bewegung, forKey: nil)
+            }
+        }
         // Drei Tiefenebenen. Die nahen Punkte ziehen schneller am Betrachter vorbei.
         for ebene in 0..<3 {
             let sterne = CAShapeLayer()

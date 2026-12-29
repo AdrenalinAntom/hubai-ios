@@ -51,7 +51,7 @@ test('Gesamte Universum-Ansicht: Swift 5 für iOS 16 parsen, mit Apple-SDK zusä
   const api = 'enum HubaiAPI { static func post(_ teil: String, _ daten: [String: Any], frist: TimeInterval = 30) async throws -> [String: Any] { fatalError() } }';
   const r = spawnSync(ios ? 'xcrun' : 'swiftc', ios
     ? ['--sdk', 'iphoneos', 'swiftc', '-typecheck', '-parse-as-library', ...ziel]
-    : ['-frontend', '-parse', ...ziel], { input: [ui, daten, api].join('\n'), encoding: 'utf8' });
+    : ['-frontend', '-parse', ...ziel], { input: [ui, daten, lies('UniversumRaum'), lies('UniversumSternfeld'), api].join('\n'), encoding: 'utf8' });
   if (!ios && r.error?.code === 'ENOENT') return t.skip('Kein Swift-Übersetzer');
   assert.equal(r.status, 0, r.stderr || String(r.error));
   t.diagnostic(ios ? 'SwiftUI mit iOS-SDK typgeprüft' : 'Syntaxprüfung der vollständigen Ansicht, kein Apple-SDK');

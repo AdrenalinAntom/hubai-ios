@@ -593,6 +593,7 @@ struct Universum: View {
     @State private var nurAktiv = false
     @State private var liste = false
     @State private var seite = 0
+    @State private var raumMitte = 0
 
     private var pfad: [Punkt] { wurzel.pfad(weg) }
     private var mitte: Punkt { pfad.last ?? wurzel }
@@ -724,9 +725,14 @@ struct Universum: View {
                 GeometryReader { platz in
                     ScrollView {
                         VStack(spacing: 20) {
-                            symbol(lage)
-                                .frame(minHeight: 44)
-                                .accessibilityHidden(true)
+                            if rueckweg == nil && !lage.fehler {
+                                Image("HubaiKugel").resizable().frame(width: 130, height: 130)
+                                    .shadow(color: .indigo, radius: 34).accessibilityHidden(true)
+                            } else {
+                                symbol(lage)
+                                    .frame(minHeight: 44)
+                                    .accessibilityHidden(true)
+                            }
                             Text(lage.titel)
                                 .font(.title2.weight(.semibold))
                                 .accessibilityAddTraits(.isHeader)
@@ -933,7 +939,93 @@ struct Universum: View {
         return ContinuousClock.now < ende
     }
 
-    private var netzInhalt: some View {
+    @ViewBuilder private var netzInhalt: some View {
+        if vonStartseite && !liste && !vorlesen && !schrift.isAccessibilitySize {
+            raum(anzeige.aktiv(um: .now, in: wurzel))
+        } else {
+            ebenen
+        }
+    }
+
+    private func raumWahl(_ id: String) {
+        if id == wurzel.id {
+            wechseln([])
+            raumMitte &+= 1
+            return
+        }
+        for ast in wurzel.kinder {
+            if ast.id == id {
+                if ast.kinder.isEmpty {
+                    wechseln([])
+                    auswahl = id
+                } else if weg == [id] && auswahl == nil {
+                    auswahl = id
+                } else {
+                    wechseln([id])
+                }
+                return
+            }
+            if ast.kinder.contains(where: { $0.id == id }) {
+                wechseln([ast.id])
+                auswahl = id
+                return
+            }
+        }
+    }
+
+    private func raum(_ aktiv: [Aufruf]) -> some View {
+        let punkt = ([mitte] + mitte.kinder).first { $0.id == auswahl }
+        return GeometryReader { geo in
+            VStack(spacing: 0) {
+                UniversumSternfeld(wurzel: wurzel, aktiv: aktiv, fokus: punkt?.id ?? mitte.id,
+                                   ruhig: ruhig, zentrieren: raumMitte, waehlen: raumWahl)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityHidden(true)
+                VStack(spacing: 10) {
+                    if let punkt {
+                        ScrollView {
+                            details(punkt, aktiv)
+                                .buttonStyle(.bordered)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(height: min(226, geo.size.height * 0.32))
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
+                    }
+                    HStack(spacing: 6) {
+                        if !weg.isEmpty || auswahl != nil {
+                            Button {
+                                if auswahl != nil { auswahl = nil }
+                                else { wechseln([]) }
+                            } label: {
+                                Image(systemName: "chevron.backward").frame(width: 44, height: 46)
+                            }.accessibilityLabel("Eine Ebene zurück")
+                        }
+                        Text(mitte.name).font(.subheadline.weight(.semibold))
+                            .lineLimit(1).padding(.leading, weg.isEmpty && auswahl == nil ? 12 : 0)
+                        Spacer(minLength: 0)
+                        Button { raumWahl(wurzel.id) } label: {
+                            Image(systemName: "scope").frame(width: 44, height: 46)
+                        }.accessibilityLabel("Gesamtansicht")
+                        Button {
+                            suche = ""
+                            nurAktiv = false
+                            liste = true
+                        } label: {
+                            Image(systemName: "list.bullet").frame(width: 44, height: 46)
+                        }.accessibilityLabel("Liste und Suche")
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 8)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.13), lineWidth: 0.8))
+                }
+                .padding(.horizontal, 14).padding(.bottom, 10)
+                .background(Color(red: 0.018, green: 0.024, blue: 0.075))
+            }
+        }
+    }
+
+    private var ebenen: some View {
         let aktiv = anzeige.aktiv(um: .now, in: wurzel)
         let begriff = suche.trimmingCharacters(in: .whitespacesAndNewlines)
         let bereiche = bereichstreffer(begriff)
@@ -974,7 +1066,10 @@ struct Universum: View {
                 Toggle("Nur aktiv", isOn: $nurAktiv)
                     .onChange(of: nurAktiv) { _ in seite = 0; auswahl = nil }
                 HStack {
-                    Button(liste ? "Netz" : "Liste") { liste.toggle() }
+                    Button(liste ? "Netz" : "Liste") {
+                        if vonStartseite && liste { suche = ""; nurAktiv = false }
+                        liste.toggle()
+                    }
                         .disabled(vorlesen || schrift.isAccessibilitySize)
                     Spacer()
                     Button("Zentrieren") {

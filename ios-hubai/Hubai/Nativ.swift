@@ -6818,15 +6818,90 @@ struct FertigSchritte: View {
     }
 }
 
+/// Ein Blatt wird höchstens einmal freigegeben. Nach einer Pause nur über die Startseite neu öffnen.
+enum UniversumStartbild {
+    case wartet, offen, beendet
+
+    func nachEinblendung(freigegeben: Bool, eigenesFenster: Bool, aktiv: Bool, szeneAktiv: Bool?) -> Self {
+        guard self == .wartet, freigegeben, eigenesFenster, aktiv, szeneAktiv != false else { return .beendet }
+        return .offen
+    }
+}
+
+/// Der Rückweg hängt weder vom ersten Netzabruf noch von der SwiftUI-Szenenphase ab.
+struct UniversumStartansicht: View {
+    let inhalt: Universum
+    var bild = UniversumStartbild.wartet
+
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [Color(red: 0.07, green: 0.10, blue: 0.22), .black],
+                           startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea()
+            switch bild {
+            case .wartet:
+                Label("Universum wird geöffnet", systemImage: "sparkles").font(.headline)
+            case .offen:
+                // Dieses AppDelegate-Fenster kann ohne SwiftUI-Szene laufen. Nur für dieses
+                // Blatt liefert das tatsächlich aktive UIKit-Fenster die Phase.
+                inhalt.environment(\.scenePhase, .active)
+            case .beendet:
+                Text("Bitte öffne das Universum erneut.").multilineTextAlignment(.center).padding()
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            HStack {
+                Button(action: inhalt.uebersicht) {
+                    Label("Zur Startseite", systemImage: "chevron.left")
+                        .font(.headline).fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 12).frame(minHeight: 48)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .background(.ultraThinMaterial)
+        }
+        .environment(\.colorScheme, .dark)
+        .foregroundStyle(.white)
+        .accessibilityAction(.escape) { inhalt.uebersicht() }
+    }
+}
+
 /// Die große Kugel auf der Startseite hat eine andere Lage als der Knopf in der Leiste.
-final class StartUniversum: UIHostingController<Universum>, UIViewControllerTransitioningDelegate {
+final class StartUniversum: UIHostingController<UniversumStartansicht>, UIViewControllerTransitioningDelegate {
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .portrait }
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
     let ort: CGRect?
     var geschlossen: (() -> Void)?
+    var zurueckNachStart = false
+    private(set) var eingeblendet = false
+
+    func einblenden(in fenster: UIWindow?, freigegeben: Bool) {
+        eingeblendet = true
+        let app = UIApplication.shared
+        let sichtbar = viewIfLoaded?.window
+        let szene = sichtbar?.windowScene
+        if let szene {
+            NotificationCenter.default.addObserver(self, selector: #selector(unterbrochen(_:)),
+                                                   name: UIScene.willDeactivateNotification, object: szene)
+        }
+        rootView.bild = rootView.bild.nachEinblendung(
+            freigegeben: freigegeben && !zurueckNachStart && !isBeingDismissed,
+            eigenesFenster: sichtbar != nil && sichtbar === fenster && sichtbar?.isHidden == false && viewIfLoaded?.isHidden == false,
+            aktiv: app.applicationState == .active && app.isProtectedDataAvailable,
+            szeneAktiv: szene.map { $0.activationState == .foregroundActive })
+    }
+
+    func beenden() {
+        if rootView.bild != .beendet { rootView.bild = .beendet }
+    }
+
+    @objc private func unterbrochen(_ meldung: Notification) { beenden() }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        beenden()
         geschlossen?()
         geschlossen = nil
     }
@@ -6842,11 +6917,15 @@ final class StartUniversum: UIHostingController<Universum>, UIViewControllerTran
 
     init(_ inhalt: Universum, ort: CGRect?) {
         self.ort = ort
-        super.init(rootView: inhalt)
+        super.init(rootView: UniversumStartansicht(inhalt: inhalt))
         modalPresentationStyle = .overFullScreen
         modalPresentationCapturesStatusBarAppearance = true
         transitioningDelegate = self
-        view.backgroundColor = .black
+        for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
+                     UIApplication.protectedDataWillBecomeUnavailableNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(unterbrochen(_:)), name: name, object: nil)
+        }
+        view.backgroundColor = UIColor(red: 0.07, green: 0.10, blue: 0.22, alpha: 1)
         view.accessibilityViewIsModal = true
     }
 

@@ -23,8 +23,8 @@ test('Inaktive Ansicht bleibt verdeckt und die Ladeansicht erhält keine private
 });
 
 test('Direkte Rückwege bleiben vor dem scrollbaren Inhalt und unabhängig vom Ladezustand', () => {
-  assert.match(ansicht, /VStack\(spacing: 0\) \{\s*Button\(rueckweg, action: uebersicht\)[\s\S]*GeometryReader[\s\S]*ScrollView/);
-  assert.match(einstieg, /zurKugel: imThread \|\| vonStartseite \? nil : \{ innen = false \}/);
+  assert.match(ansicht, /VStack\(spacing: 0\) \{\s*if let rueckweg \{\s*Button\(rueckweg, action: uebersicht\)[\s\S]*GeometryReader[\s\S]*ScrollView/);
+  assert.match(einstieg, /zurKugel: imThread \|\| vonStartseite \? nil : \{ eingetaucht = false \}/);
   assert.match(ansicht, /Button\("Zurück zur Kugel", action: zurKugel\)/);
   assert.match(ansicht, /configuration.label.fixedSize\(horizontal: false, vertical: true\)/);
   assert.match(ansicht, /minHeight: 48/);

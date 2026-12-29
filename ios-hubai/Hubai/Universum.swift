@@ -583,7 +583,8 @@ struct Universum: View {
     @Environment(\.scenePhase) private var phase
     @State private var anzeige = Anzeige()
     @State private var limitTakt = ContinuousClock.now
-    @State private var innen = false
+    @State private var eingetaucht = false
+    private var innen: Bool { vonStartseite || eingetaucht }
     @State private var winkel = 0.0
     @GestureState private var drehung = 0.0
     @State private var weg = [String]()
@@ -607,8 +608,8 @@ struct Universum: View {
                 Color.black.ignoresSafeArea().accessibilityHidden(true)
             } else if innen && (!eingang.erlaubt || !eingang.verbunden) {
                 Ladeansicht(sitzung: sitzung, laedt: laedt, erlaubt: eingang.erlaubt, ruhig: ruhig,
-                             rueckweg: rueckweg, uebersicht: uebersicht,
-                             zurKugel: imThread || vonStartseite ? nil : { innen = false },
+                             rueckweg: vonStartseite ? nil : rueckweg, uebersicht: uebersicht,
+                             zurKugel: imThread || vonStartseite ? nil : { eingetaucht = false },
                              erneut: { versuch += 1 })
                     .transition(ruhig ? .identity : .opacity)
             } else if innen {
@@ -643,7 +644,7 @@ struct Universum: View {
             await abrufen()
         }
         .onDisappear { leeren() }
-        .onAppear { if imThread || vonStartseite { innen = true } }
+        .onAppear { if imThread { eingetaucht = true } }
         .task(id: thread?.seit) {
             guard let thread else { return }
             for zeit in [thread.aktivBis, thread.ende] {
@@ -702,7 +703,7 @@ struct Universum: View {
         let laedt: Bool
         let erlaubt: Bool
         let ruhig: Bool
-        let rueckweg: String
+        let rueckweg: String?
         let uebersicht: () -> Void
         let zurKugel: (() -> Void)?
         let erneut: () -> Void
@@ -715,9 +716,11 @@ struct Universum: View {
             let lage = Ladezustand(laedt: laedt || neuerVersuch, erlaubt: erlaubt,
                                     neuerVersuch: neuerVersuch, fehlerSichtbar: fehlerSichtbar)
             VStack(spacing: 0) {
-                Button(rueckweg, action: uebersicht)
-                    .buttonStyle(Ruecktaste())
-                    .padding(.horizontal, 16).padding(.vertical, 8)
+                if let rueckweg {
+                    Button(rueckweg, action: uebersicht)
+                        .buttonStyle(Ruecktaste())
+                        .padding(.horizontal, 16).padding(.vertical, 8)
+                }
                 GeometryReader { platz in
                     ScrollView {
                         VStack(spacing: 20) {
@@ -864,7 +867,7 @@ struct Universum: View {
     }
 
     private func betreten() {
-        withAnimation(animation) { innen = true }
+        withAnimation(animation) { eingetaucht = true }
     }
 
     private var drehen: some Gesture {
@@ -949,13 +952,13 @@ struct Universum: View {
             VStack(spacing: 12) {
                 HStack {
                     if (!imThread && !vonStartseite) || !weg.isEmpty { Button {
-                        if weg.isEmpty { withAnimation(animation) { innen = false } }
+                        if weg.isEmpty { withAnimation(animation) { eingetaucht = false } }
                         else { wechseln(Array(weg.dropLast())) }
                     } label: {
                         Label(weg.isEmpty ? "Kugel" : "Zurück", systemImage: "chevron.left")
                     } }
                     Spacer()
-                    Button(rueckweg, action: uebersicht)
+                    if !vonStartseite { Button(rueckweg, action: uebersicht) }
                 }
                 Text(mitte.name).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 if !eingang.verbunden {

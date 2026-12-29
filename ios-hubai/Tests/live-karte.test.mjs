@@ -35,7 +35,7 @@ test('Gleiche Regeln wie im Web', () => {
 test('Kein Bild ohne Zuschauer', () => {
   const g = teil(karte, 'final class LiveGeraet', '// MARK: - Die Karte');
   // Sichtschutz, Sperre und Hintergrund: Die App-Freigabe ist die einzige Stelle, die Bilder erlaubt
-  assert.match(app, /private var frei = false \{\s+didSet \{ LiveGeraet\.freigabe\(frei\) \}/);
+  assert.match(app, /private var frei = false \{\s+didSet \{\s+LiveGeraet\.freigabe\(frei\)[^\n]*\n\s+if !frei \{ startUniversum\?\.beenden\(\) \}\s+\}/);
   assert.match(teil(app, 'func pausieren()', 'func fortsetzen('), /frei = false/);
   assert.match(g, /for g in alle\.values \{ if an \{ g\.zurueck\(\) \} else \{ g\.trennen\(\) \} \}/);
   assert.match(teil(g, 'private func starten(', 'private func nachsehen('), /guard LiveGeraet\.frei else \{ return \}[\s\S]*?geraete-schirme/);

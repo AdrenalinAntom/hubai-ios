@@ -211,7 +211,10 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
     private var hell = false
     private let startBild = UILabel()
     private var frei = false {
-        didSet { LiveGeraet.freigabe(frei) }   // unter Sichtschutz und Sperre fließt kein Live-Bild
+        didSet {
+            LiveGeraet.freigabe(frei)   // unter Sichtschutz und Sperre fließt kein Live-Bild
+            if !frei { startUniversum?.beenden() }
+        }
     }
     fileprivate var nimmtWeitereZieleAn: Bool { aktiv && frei && !verdeckt && !chatSchutz.wartet }
     private var seite = UUID()
@@ -1470,7 +1473,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         oben.present(vc, animated: true)
     }
 
-    private weak var startUniversum: UIViewController?
+    private weak var startUniversum: StartUniversum?
 
     private var universumMoeglich: Bool {
         leiste.neu && geladen && nimmtWeitereZieleAn && !chatWechsel &&
@@ -1501,12 +1504,17 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
                 self.js("window.hubaiUniversumZu?.(" + Self.jsText(webID) + ")")
             }
             self.startUniversum = blatt
-            self.present(blatt, animated: !ruhig) { [weak blatt] in
+            self.present(blatt, animated: !ruhig) { [weak self, weak blatt] in
+                guard let self, let blatt, self.startUniversum === blatt else { return }
                 // Pause noch während der Einblendung. UIKit kann dann das
                 // erste Schließen ablehnen. Kein unsichtbares Blatt behalten.
-                if let blatt, blatt.viewIfLoaded?.isHidden == true, !blatt.isBeingDismissed {
-                    blatt.dismiss(animated: false)
+                if blatt.viewIfLoaded?.isHidden == true || blatt.zurueckNachStart {
+                    if !blatt.isBeingDismissed { blatt.dismiss(animated: false) { [weak self] in self?.weitergeben() } }
+                    return
                 }
+                blatt.einblenden(in: self.viewIfLoaded?.window, freigegeben:
+                    self.presentedViewController === blatt && self.seite == dokument &&
+                    self.geladen && self.nimmtWeitereZieleAn)
             }
             self.antwort(id, [:])
         }
@@ -1515,7 +1523,8 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
     private func universumZu(einstellungen: Bool = false) {
         guard let blatt = startUniversum, presentedViewController === blatt,
               !blatt.isBeingDismissed else { return }
-        let bewegt = !leiste.ruhig && !UIAccessibility.isReduceMotionEnabled && (blatt as? StartUniversum)?.ort != nil
+        if !blatt.eingeblendet { blatt.zurueckNachStart = true; return }
+        let bewegt = !leiste.ruhig && !UIAccessibility.isReduceMotionEnabled && blatt.ort != nil
         blatt.dismiss(animated: bewegt) { [weak self] in
             guard let self else { return }
             if einstellungen { self.uebergabe("leiste", #"{"b":"kikonten"}"#) }

@@ -16,8 +16,8 @@ test('Startkugel öffnet eine eigene Ansicht nach erneuter Freigabe und ohne Cha
   assert.match(auf,/presentedViewController == nil && linkLaeuft == nil/);
   assert.match(auf,/guard universumMoeglich[\s\S]+chatWechsel = true[\s\S]+uebergabe\("chat", "universum"\)[\s\S]+guard ok, self\.universumMoeglich/);
   assert.match(auf,/Universum\(sichtbar: true,[\s\S]+zugang: Universum\.Bereichszugang\(\), vonStartseite: true/);
-  assert.match(blatt,/class StartUniversum: UIHostingController<Universum>, UIViewControllerTransitioningDelegate \{\s*override var supportedInterfaceOrientations: UIInterfaceOrientationMask \{ \.portrait \}/);
-  assert.match(blatt,/super\.init\(rootView: inhalt\)\s*modalPresentationStyle = \.overFullScreen/);
+  assert.match(blatt,/class StartUniversum: UIHostingController<UniversumStartansicht>, UIViewControllerTransitioningDelegate \{\s*override var supportedInterfaceOrientations: UIInterfaceOrientationMask \{ \.portrait \}/);
+  assert.match(blatt,/super\.init\(rootView: UniversumStartansicht\(inhalt: inhalt\)\)\s*modalPresentationStyle = \.overFullScreen/);
   assert.match(auf,/StartUniversum\(inhalt, ort: ort\)[\s\S]*self\.present\(blatt, animated: !ruhig\)/);
   assert.doesNotMatch(auf,/ChatController|chatOeffnen|hubaiEntwurfWeg|auftragOffen|hubaiZurueck/);
   const pause=app.split('func pausieren() {')[1].split('func fortsetzen(')[0];
@@ -26,7 +26,7 @@ test('Startkugel öffnet eine eigene Ansicht nach erneuter Freigabe und ohne Cha
 
 test('Direkter Einstieg ohne zweite Kugel, Rückweg auch bei Ladefehlern',()=>{
   assert.match(ui,/var vonStartseite = false/);
-  assert.match(ui,/\.onAppear \{ if imThread \|\| vonStartseite \{ innen = true \} \}/);
+  assert.match(ui,/private var innen: Bool \{ vonStartseite \|\| eingetaucht \}[\s\S]*\.onAppear \{ if imThread \{ eingetaucht = true \} \}/);
   assert.match(ui,/vonStartseite \? "Zur Startseite"/);
   assert.equal((ui.match(/Button\(rueckweg, action: uebersicht\)/g)||[]).length,2);
   assert.match(ui,/if \(!imThread && !vonStartseite\) \|\| !weg.isEmpty/);

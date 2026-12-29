@@ -540,6 +540,7 @@ struct Universum: View {
         let titel: String
         let seit: ContinuousClock.Instant
         let aktivMs: Int
+        var punkt: Int? = nil
         var ende: ContinuousClock.Instant { seit.advanced(by: .seconds(5)) }
         var aktivBis: ContinuousClock.Instant { seit.advanced(by: .milliseconds(min(3000, max(0, aktivMs)))) }
 
@@ -988,7 +989,12 @@ struct Universum: View {
                             VStack(alignment: .leading) {
                                 Text(verbatim: auftrag.name).font(.caption).foregroundStyle(.secondary)
                                 Text(verbatim: t.name).font(.headline)
-                                if t.aktiv { Label("Aktiv", systemImage: "bolt.fill").foregroundStyle(.mint) }
+                                if t.aktiv { Label("Thread aktiv", systemImage: "bolt.fill").foregroundStyle(.mint) }
+                                if !nurAktiv, let nr = thread?.punkt {
+                                    Label("Punkt \(nr) · offen", systemImage: "circle")
+                                        .font(.subheadline).foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                             }
                             Spacer()
                             Image(systemName: "chevron.right")

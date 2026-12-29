@@ -1152,6 +1152,38 @@ final class ChatModell: ObservableObject {
         let id = UUID()
         let stand: ChatStand
     }
+    // Eine Position gilt nur für die gerade sichtbare, vollständige Liste.
+    // Der Text bleibt in der Checkliste, auch beim Wechsel ins Universum.
+    struct Punktwahl: Equatable {
+        let stand: ChatStand
+        fileprivate let liste: UUID
+        let position: Int
+    }
+    @Published private var listenID: UUID?
+    @Published private(set) var bestaetigterPunkt: Int?
+    private var naechsterPunkt: (wahl: Punktwahl, abruf: Int, seit: ContinuousClock.Instant)?
+
+    func punktwahl(_ index: Int) -> Punktwahl? {
+        guard let liste = listenID, let punkte = team?.punkte, punkte.indices.contains(index),
+              punkte[index].stand == "offen", let titel = bestaetigterTitel,
+              titel.stand == menueStand, titel.marke == marke, titel.thread == self.titel,
+              titel.projekt == projekt?.name, ort.tid != nil, projekt?.id == ort.pid,
+              team?.archiv == false, neuesAussehen, !gesperrt, !loescht, geladen, fehler == nil else { return nil }
+        return Punktwahl(stand: menueStand, liste: liste, position: index + 1)
+    }
+
+    private func listePasst(_ roh: Any?) -> Bool {
+        guard let liste = roh as? [[String: Any]], !liste.isEmpty,
+              let punkte = team?.punkte, liste.count == punkte.count else { return false }
+        // compactMap der normalen Anzeige kann einzelne Zeilen ausgelassen haben.
+        return zip(liste, punkte).allSatisfy { zeile, punkt in
+            guard zeile.count == 2, let text = zeile["text"] as? String,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  text.utf8.elementsEqual(punkt.text.utf8), let stand = zeile["stand"] as? String,
+                  ["offen","laeuft","fertig"].contains(stand) else { return false }
+            return stand == punkt.stand
+        }
+    }
     struct Einzelnachweis {
         let ziel: UUID
         let seit: ContinuousClock.Instant
@@ -1163,27 +1195,35 @@ final class ChatModell: ObservableObject {
     @Published private(set) var einzelnachweis: Einzelnachweis?
     private var bestaetigterTitel: (stand: ChatStand, marke: String, projekt: String, thread: String)?
 
-    func imUniversumZeigen(_ stand: ChatStand) {
+    func imUniversumZeigen(_ stand: ChatStand, punkt: Punktwahl? = nil) {
         guard stand == menueStand, !gesperrt, neuesAussehen, geladen, !loescht, fehler == nil,
               universumZiel == nil, ort.tid != nil, projekt?.id == ort.pid, team?.archiv == false else { return }
+        if let punkt {
+            guard geladenerAbruf == abruf, punktwahl(punkt.position - 1) == punkt else { return }
+            naechsterPunkt = (punkt, abruf + 1, .now)
+        }
         universumZiel = UniversumZiel(stand: stand)
     }
     func universumSchliessen() {
+        naechsterPunkt = nil
+        if bestaetigterPunkt != nil { bestaetigterPunkt = nil }
         if einzelnachweis != nil { einzelnachweis = nil }
         if universumZiel != nil { universumZiel = nil }
     }
     // Der Server bestätigt die Verwendung der zwei bereits sichtbaren Titel
     // nur für diesen Abruf. Bei "gleich" beide an die letzte volle Antwort binden.
     private func universumEmpfangen(_ j: [String: Any], anfrage: String?, ziel: UUID?,
-                                     seit: ContinuousClock.Instant, gleich: Bool) {
+                                     seit: ContinuousClock.Instant, gleich: Bool, punkt: Punktwahl? = nil) {
         defer { if universumZiel?.stand != menueStand || team?.archiv != false { universumSchliessen() } }
         if !gleich {
             bestaetigterTitel = nil
+            if listenID != nil { listenID = nil }
             if neuesAussehen, ort.tid != nil, j["art"] as? String == "thread", j["id"] as? String == id,
                let p = j["projekt"] as? [String: Any], let pid = p["id"] as? String, pid == ort.pid,
                let name = p["name"] as? String, let thread = j["titel"] as? String,
                let marke, !marke.isEmpty, team?.archiv == false {
                 bestaetigterTitel = (menueStand, marke, name, thread)
+                if listePasst(j["checkliste"]) { listenID = UUID() }
             }
         }
         guard let ziel, let anfrage, let auswahl = universumZiel, auswahl.id == ziel,
@@ -1201,6 +1241,14 @@ final class ChatModell: ObservableObject {
         einzelnachweis = Einzelnachweis(ziel: ziel, seit: seit,
             aktivMs: laeuft && !wartetAufEigenesJa && !abrufWartet ? dauer : 0,
             projekt: vorher.projekt, thread: vorher.thread)
+        // Nur eine bestätigte Position darf beim nächsten Takt erneut
+        // angefragt werden. Ein fehlender Beleg beendet diese Auswahl.
+        if gleich, j.count == 3, beleg.count == 3, let punkt, punktwahl(punkt.position - 1) == punkt,
+           let nr = beleg["punkt"] as? NSNumber, CFGetTypeID(nr) != CFBooleanGetTypeID(),
+           Int(exactly: nr.doubleValue) == punkt.position {
+            bestaetigterPunkt = punkt.position
+            naechsterPunkt = (punkt, abruf + 1, seit)
+        }
     }
     private var menueAktiv = false
     /// Im Feld steht noch etwas, das beim Schließen verloren ginge (setzt die Ansicht)
@@ -1208,7 +1256,9 @@ final class ChatModell: ObservableObject {
     @Published private(set) var loescht = false
     // Ein Wechsel A → B → A ist für einen ausstehenden Download ebenfalls ein Wechsel.
     var dateiStand: Int? { gesperrt ? nil : generation }
-    private var abruf = 0
+    private var abruf = 0 {
+        didSet { if bestaetigterPunkt != nil { bestaetigterPunkt = nil } }
+    }
     @Published var rueckgabe: SendeRueckgabe?   // Inhalt einer zurückgenommenen Sendung, die View legt ihn ins Feld
     private var vorgaenge: [SendeVorgang] = []    // nur Arbeitsspeicher: keine Nachrichtentexte auf dem Gerät
     private var neuToken = 0
@@ -1339,6 +1389,13 @@ final class ChatModell: ObservableObject {
         let ziel = universumZiel.flatMap { $0.stand == menueStand ? $0.id : nil }
         let anfrage = ziel.map { _ in UUID().uuidString }
         if let anfrage { frage["universum"] = anfrage }
+        let punkt: Punktwahl?
+        if takt, anfrage != nil, let n = naechsterPunkt, n.abruf == nummer,
+           n.seit.duration(to: .now) < .seconds(5), punktwahl(n.wahl.position - 1) == n.wahl {
+            punkt = n.wahl
+            frage["punkt"] = n.wahl.position
+        } else { punkt = nil }
+        naechsterPunkt = nil
         if imProjekt {
             if let marke { frage["marke"] = marke }
             if let abNachricht { frage["ab"] = abNachricht }
@@ -1350,7 +1407,8 @@ final class ChatModell: ObservableObject {
             guard gen == generation, nummer == abruf else { return }
             teamAbfrage = beginn // Auch eine leere Änderungsantwort bestätigt den Stand.
             if let gleich = j["gleich"] as? Bool, gleich, geladen {
-                universumEmpfangen(j, anfrage: anfrage, ziel: ziel, seit: versand, gleich: stimmt(j["gleich"], true))
+                universumEmpfangen(j, anfrage: anfrage, ziel: ziel, seit: versand,
+                                    gleich: stimmt(j["gleich"], true), punkt: punkt)
                 fehler = nil
                 geladenerAbruf = nummer
                 unklaresKlaeren()
@@ -2488,6 +2546,8 @@ struct ChatAnsicht: View {
     @State private var loeschZiel: ChatStand?
     @State private var universumStart = true
     @State private var checklisteAuf = false
+    @State private var gewaehlterPunkt: ChatModell.Punktwahl?
+    @Environment(\.scenePhase) private var chatPhase
     @State private var schritteAuf = false
     @State private var pruefverlaufAuf = false
     @State private var antippZeit = Date.distantPast
@@ -2781,7 +2841,26 @@ struct ChatAnsicht: View {
         .background {
             // Eigene Ebene: Mehr Blätter an derselben Ansicht überfordern den Übersetzer.
             Color.clear
-                .sheet(isPresented: $checklisteAuf) { ChecklisteBlatt(modell: m).modifier(BlattGrund(stil: stil)) }
+                .sheet(isPresented: $checklisteAuf, onDismiss: punktOeffnen) {
+                    ChecklisteBlatt(modell: m, auswahlErlaubt: punktErlaubt) { wahl in
+                        guard punktErlaubt, gewaehlterPunkt == nil,
+                              menuePasst(wahl.stand), m.punktwahl(wahl.position - 1) == wahl else { return }
+                        gewaehlterPunkt = wahl
+                        checklisteAuf = false
+                    }.modifier(BlattGrund(stil: stil))
+                }
+                // Zwischen den beiden Blättern gibt es noch kein
+                // ThreadUniversum, das den Wechsel beobachten könnte.
+                .onChange(of: chatPhase) {
+                    if $0 != .active {
+                        gewaehlterPunkt = nil
+                        m.universumSchliessen()
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                    gewaehlterPunkt = nil
+                    m.universumSchliessen()
+                }
                 .sheet(item: Binding(get: { m.universumZiel }, set: { if $0 == nil { m.universumSchliessen() } })) { ziel in
                     ThreadUniversum(m: m, ziel: ziel, ruhig: stil.wenigBewegung) {
                         guard menuePasst(ziel.stand) else { return }
@@ -2833,6 +2912,7 @@ struct ChatAnsicht: View {
             fokusFolge &+= 1
             sprungFolge &+= 1
             m.stopp()
+            gewaehlterPunkt = nil
             // Verdeckt ist nicht verworfen: Das Gesagte kommt ins Feld. Schließt der Chat, beendet ChatController alles.
             // Nur die alte Ansicht bricht wie bisher ab, sonst ginge nach langem Druck ein ausstehender Versand noch hinaus.
             if !umgebung.neu { mic.abbrechen() }
@@ -3054,6 +3134,21 @@ struct ChatAnsicht: View {
             guard menuePasst(stand) else { return }
             umgebung.teilenText(m.alsText)
         } label: { Label("Teilen", systemImage: "square.and.arrow.up") }
+    }
+
+    private var punktErlaubt: Bool {
+        chatPhase == .active && umgebung.neu && !wechselGesperrt && !geteiltDabei &&
+            !m.laedtHoch && !sprachmodus && !m.loescht && !m.gesperrt
+    }
+
+    // Erst anbieten, wenn das vorherige Blatt wirklich geschlossen ist.
+    private func punktOeffnen() {
+        guard let wahl = gewaehlterPunkt else { return }
+        gewaehlterPunkt = nil
+        guard punktErlaubt, menuePasst(wahl.stand), m.universumZiel == nil else { return }
+        fokus = false
+        m.imUniversumZeigen(wahl.stand, punkt: wahl)
+        if m.universumZiel == nil { m.melden("Bitte wähle den Punkt in der aktuellen Checkliste erneut.") }
     }
 
     @ViewBuilder private func threadMenue(_ stand: ChatStand) -> some View {
@@ -5624,7 +5719,8 @@ private struct ThreadUniversum: View {
         guard offen, phase == .active, m.fehler == nil, let n = m.einzelnachweis,
               n.ziel == ziel.id, n.projekt == m.projekt?.name, n.thread == m.titel else { return nil }
         return Universum.Threadstand(projekt: n.projekt, titel: n.thread, seit: n.seit,
-            aktivMs: m.laeuft && !m.abrufWartet && !m.wartetAufEigenesJa ? n.aktivMs : 0)
+            aktivMs: m.laeuft && !m.abrufWartet && !m.wartetAufEigenesJa ? n.aktivMs : 0,
+            punkt: m.bestaetigterPunkt)
     }
     private func schliessen() {
         if m.universumZiel?.id == ziel.id { m.universumSchliessen() }

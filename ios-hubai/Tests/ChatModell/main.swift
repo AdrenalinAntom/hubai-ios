@@ -9,6 +9,122 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
 @MainActor func warte(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
 @MainActor var gut = 0, schlecht = 0
 @MainActor func p(_ b: Bool, _ t: String) { print(b ? "ok    " : "FEHLER", t); if b { gut += 1 } else { schlecht += 1 } }
+@MainActor func pruefePunktwahl() async {
+  let vorher = HubaiAPI.antwort
+  defer { HubaiAPI.antwort = vorher }
+  let id = "projekt:bc12345678/de12345678"
+  let m = ChatModell(id:id, titel:"Probe")
+  m.neuesAussehen = true
+  let a = ["text":"Nur im Chat A","stand":"offen"]
+  let b = ["text":"Nur im Chat B","stand":"offen"]
+  let c = ["text":"Früher aktiv","stand":"laeuft"]
+  var liste = [a,b,c], marke = "m1"
+  var gleich = false, antwort: Any? = 2, falsch = false, wechsel = false, fehler = false, pause = false
+  var fragen = [[String:Any]]()
+  var letzte: String?
+  HubaiAPI.antwort = { weg, daten in
+    precondition(weg == "chat" && !String(describing:daten).contains("Nur im Chat"))
+    precondition(m.bestaetigterPunkt == nil)
+    fragen.append(daten)
+    if fehler { throw netz(-1009) }
+    var r: [String:Any] = gleich ? ["gleich":true, "marke":marke] :
+      ["id":id,"art":"thread","projekt":["id":"bc12345678","name":"Garten"],
+       "titel":"Pflanzen","nachrichten":[],"laeuft":true,"marke":marke,"checkliste":liste]
+    if let anfrage = daten["universum"] as? String {
+      precondition(anfrage != letzte)
+      var beleg: [String:Any] = ["anfrage":falsch ? letzte ?? "alt" : anfrage,"aktivMs":1900]
+      if let antwort { beleg["punkt"] = antwort }
+      r["universum"] = beleg
+      letzte = anfrage
+    }
+    if wechsel { m.universumSchliessen(); m.imUniversumZeigen(m.menueStand) }
+    if pause { m.universumSchliessen() }
+    return r
+  }
+  await m.laden()
+  p(m.punktwahl(-1) == nil && m.punktwahl(2) == nil && m.punktwahl(3) == nil, "Nur ursprünglich offene Positionen")
+  m.imUniversumZeigen(m.menueStand)
+  gleich = true
+  await m.laden(takt:true)
+  p(fragen.last?["punkt"] == nil && m.bestaetigterPunkt == nil, "Keine automatische Auswahl beim Titelaufruf")
+  m.universumSchliessen()
+  let wahl = m.punktwahl(1)!
+  m.imUniversumZeigen(m.menueStand, punkt:wahl)
+  for _ in 0..<2 {
+    await m.laden(takt:true)
+    p(fragen.last?["punkt"] as? Int == 2 && m.bestaetigterPunkt == 2 &&
+      m.einzelnachweis?.aktivMs == 1900, "Nur ausdrückliche Auswahl beim nächsten Abruf mit eigener Kennung")
+  }
+  falsch = true
+  await m.laden(takt:true)
+  p(m.bestaetigterPunkt == nil && m.einzelnachweis == nil, "Alte Kennung verwirft beide Belege")
+  falsch = false
+  await m.laden(takt:true)
+  p(fragen.last?["punkt"] == nil && m.bestaetigterPunkt == nil && m.einzelnachweis != nil, "Nur der Titel kehrt zurück")
+  for wert: Any? in [nil, true, 1, 2.1, "2", [2]] {
+    m.universumSchliessen()
+    m.imUniversumZeigen(m.menueStand, punkt:wahl)
+    antwort = wert
+    await m.laden(takt:true)
+    p(fragen.last?["punkt"] as? Int == 2 && m.bestaetigterPunkt == nil &&
+      m.einzelnachweis?.aktivMs == 1900, "Ungültige Position lässt nur den Titel stehen")
+  }
+  antwort = 2
+  m.universumSchliessen()
+  m.imUniversumZeigen(m.menueStand, punkt:wahl)
+  wechsel = true
+  await m.laden(takt:true)
+  wechsel = false
+  p(m.bestaetigterPunkt == nil && m.einzelnachweis == nil, "Schließen und Wiederöffnen während der Anfrage")
+  // ChatAnsicht verliert die Aktivität, ehe das Zielblatt erscheinen kann.
+  m.universumSchliessen()
+  m.imUniversumZeigen(m.menueStand, punkt:wahl)
+  m.universumSchliessen()
+  await m.laden(takt:true)
+  p(fragen.last?["punkt"] == nil && fragen.last?["universum"] == nil && m.universumZiel == nil,
+    "Pause vor dem ersten Takt entfernt die vorgemerkte Auswahl")
+  m.imUniversumZeigen(m.menueStand, punkt:wahl)
+  pause = true
+  await m.laden(takt:true)
+  pause = false
+  p(fragen.last?["punkt"] as? Int == 2 && m.bestaetigterPunkt == nil &&
+    m.einzelnachweis == nil && m.universumZiel == nil, "Pause während des ersten Takts verwirft die Antwort")
+  await m.laden(takt:true)
+  p(fragen.last?["punkt"] == nil && fragen.last?["universum"] == nil, "Keine Auswahl bei Rückkehr in den Chat")
+  m.universumSchliessen()
+  m.imUniversumZeigen(m.menueStand, punkt:wahl)
+  fehler = true
+  await m.laden(takt:true)
+  fehler = false
+  await m.laden(takt:true)
+  p(fragen.last?["punkt"] == nil && m.bestaetigterPunkt == nil, "Nach Funkloch keine Wiederaufnahme der Auswahl")
+  m.universumSchliessen()
+  m.imUniversumZeigen(m.menueStand, punkt:wahl)
+  gleich = false
+  marke = "m2"; liste = [b,a,c]
+  await m.laden(takt:true)
+  marke = "m1"; liste = [a,b,c]
+  await m.laden(takt:true)
+  p(m.bestaetigterPunkt == nil && m.einzelnachweis != nil, "Volle Antwort gibt keine alte Position frei")
+  m.universumSchliessen()
+  m.imUniversumZeigen(m.menueStand, punkt:wahl)
+  p(m.universumZiel == nil, "Auch vor dem Öffnen gilt der Wechsel m1 zu m2 zu m1")
+  for defekt in [[["stand":"offen"],a,b],[a,b,["text":" ","stand":"offen"]],
+                 [a,b,["text":"X","stand":"offen","intern":"ja"]],[a,b,["text":"X","stand":"neu"]]] {
+    liste = defekt
+    await m.laden()
+    p(m.punktwahl(1) == nil, "Fehlende, verkürzte und unbekannte Nachbarzeilen")
+  }
+  liste = [a,b,c]
+  await m.laden()
+  m.imUniversumZeigen(m.menueStand, punkt:m.punktwahl(1)!)
+  gleich = true
+  await m.laden(takt:true)
+  p(m.bestaetigterPunkt == 2, "Erneute bewusste Auswahl")
+  m.sperren()
+  p(m.bestaetigterPunkt == nil && m.punktwahl(1) == nil, "Sperre verwirft Punkt und Auswahl")
+}
+
 @MainActor func lauf() async {
   let s = S(); let jetzt = Date().timeIntervalSince1970 * 1000
   HubaiAPI.antwort = { t, d in
@@ -83,6 +199,7 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
     p(m.universumZiel == nil && m.einzelnachweis == nil, "Wechsel verwirft auch die alte Auswahl")
     m.sperren()
   }
+  await pruefePunktwahl()
   // Dieselbe Karte kann im Koordinator einem anderen Thread gehören. Die
   // Zuordnung kommt aus der Antwort, unabhängig von der Liste der Ja-Karten.
   for id in ["projekt:p1", "projekt:p1/t1", "A"] {

@@ -50,22 +50,39 @@ struct LetzteChats: View {
 @MainActor
 struct ChecklisteBlatt: View {
     @ObservedObject var modell: ChatModell
+    let auswahlErlaubt: Bool
+    let zeigen: (ChatModell.Punktwahl) -> Void
     @Environment(\.dismiss) private var schliessen
 
     var body: some View {
         let punkte = modell.team?.punkte ?? []
+        // Die verzögert erzeugten Zeilen müssen zur selben Liste gehören
+        // wie ihre Schaltflächen, auch bei einer Änderung beim Scrollen.
+        let wahlen = punkte.indices.map { auswahlErlaubt ? modell.punktwahl($0) : nil }
         NavigationStack {
             List(punkte.indices, id: \.self) { i in
                 let p = punkte[i]
                 let stand = modell.checkStand(p)
-                Label {
-                    Text(verbatim: p.text).fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    Image(systemName: stand == "fertig" ? "checkmark.circle.fill" : stand == "laeuft" ? "circle.dotted" : "circle")
-                        .foregroundColor(stand == "fertig" ? .green : stand == "laeuft" ? .accentColor : .secondary)
+                HStack {
+                    Label {
+                        Text(verbatim: p.text).fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: stand == "fertig" ? "checkmark.circle.fill" : stand == "laeuft" ? "circle.dotted" : "circle")
+                            .foregroundColor(stand == "fertig" ? .green : stand == "laeuft" ? .accentColor : .secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityValue(stand == "fertig" ? "fertig" : stand == "laeuft" ? "läuft" : "offen")
+                    if let wahl = wahlen[i] {
+                        Spacer(minLength: 0)
+                        Button { zeigen(wahl) } label: {
+                            Image(systemName: "sparkles")
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Punkt \(wahl.position) im Universum zeigen")
+                        .accessibilityHint("Zeigt nur die Nummer im aktuellen Thread")
+                    }
                 }
-                .accessibilityElement(children: .combine)
-                .accessibilityValue(stand == "fertig" ? "fertig" : stand == "laeuft" ? "läuft" : "offen")
             }
             .listStyle(.plain)
             .navigationTitle("Checkliste")

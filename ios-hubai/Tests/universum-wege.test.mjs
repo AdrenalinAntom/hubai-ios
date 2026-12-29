@@ -26,6 +26,30 @@ test('Das Titelmenü öffnet den Eintrag nur für einen geladenen Projektthread'
   assert.match(menue, /m\.imUniversumZeigen\(stand\)\s*\} label: \{ Label\("Universum", systemImage: "sparkles"\)/);
 });
 
+test('Eine offene Position führt aus dem geschlossenen Checklistenblatt in denselben Thread', () => {
+  const check = readFileSync(new URL('../Hubai/ChatProjekt.swift', import.meta.url), 'utf8');
+  const nativ = readFileSync(new URL('../Hubai/Nativ.swift', import.meta.url), 'utf8');
+  const ansicht = check.slice(check.indexOf('struct ChecklisteBlatt:'), check.indexOf('struct PruefverlaufBlatt:'));
+  assert.match(ansicht, /let wahlen = punkte.indices\.map[^]*let wahl = wahlen\[i\][^]*Button \{ zeigen\(wahl\) \}/);
+  assert.match(ansicht, /frame\(width: 44, height: 44\)[^]*im Universum zeigen/);
+  assert.doesNotMatch(ansicht, /HubaiAPI|\.laden\(|\.senden\(/);
+  assert.match(nativ, /onDismiss: punktOeffnen[^]*gewaehlterPunkt = wahl\s+checklisteAuf = false/);
+  assert.match(nativ, /onChange\(of: chatPhase\)\s*\{\s*if \$0 != \.active \{\s*gewaehlterPunkt = nil\s*m\.universumSchliessen\(\)/);
+  assert.match(nativ, /guard punktErlaubt, menuePasst\(wahl.stand\), m.universumZiel == nil[^]*?m.imUniversumZeigen\(wahl.stand, punkt: wahl\)/);
+  assert.match(nativ, /chatPhase == \.active && umgebung.neu && !wechselGesperrt && !geteiltDabei/);
+  const zeile = ui.slice(ui.indexOf('if let auftrag, let t = auftrag.aufgaben'),ui.indexOf('Kein bestätigter Thread verfügbar'));
+  assert.match(zeile, /Button\(action: uebersicht\)[^]*Thread aktiv[^]*if !nurAktiv, let nr = thread\?\.punkt[^]*· offen/);
+  assert.doesNotMatch(zeile, /checkliste|\.text\b|HubaiAPI/);
+});
+
+test('Inaktiv zwischen Checkliste und Universum verwirft auch die Auswahl im Modell', () => {
+  const nativ = readFileSync(new URL('../Hubai/Nativ.swift', import.meta.url), 'utf8');
+  const rahmen = nativ.slice(nativ.indexOf('struct ChatAnsicht:'),nativ.indexOf('private struct ThreadUniversum:'));
+  assert.match(rahmen, /\.onChange\(of: chatPhase\)\s*\{\s*if \$0 != \.active \{\s*gewaehlterPunkt = nil\s*m\.universumSchliessen\(\)/);
+  assert.match(rahmen, /willResignActiveNotification[^]*?gewaehlterPunkt = nil\s*m\.universumSchliessen\(\)/);
+  assert.match(nativ, /func universumSchliessen\(\) \{\s*naechsterPunkt = nil[^]*?bestaetigterPunkt = nil[^]*?einzelnachweis = nil[^]*?universumZiel = nil/);
+});
+
 test('Schutz, Fehler und vorhandene Threadanzeige gehen vor', () => {
   assert.match(ui, /if \(innen \|\| imThread \|\| vonStartseite\) && !empfangen[\s\S]*?else if innen && \(!eingang.erlaubt \|\| !eingang.verbunden\)[\s\S]*?Ladeansicht[\s\S]*?else if innen \{\s*netz/);
   assert.match(ui, /private var bereichAktuell: Bool \{\s*guard empfangen, eingang.erlaubt, eingang.verbunden, anzeige.stand != nil,\s*let ende = anzeige.frist else \{ return false \}\s*return ContinuousClock.now < ende/);

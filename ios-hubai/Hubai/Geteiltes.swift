@@ -13,7 +13,8 @@ struct AnhangInfo: Equatable {
 struct GeteilterInhalt: Equatable {
     var ids: [String] = []                  // solange die Nachricht nicht angekommen ist, hebt hubai es darunter auf
     var links: [String] = []
-    var infos: [String: AnhangInfo] = [:]   // jede geteilte Datei
+    // Zwei gleich aussehende Namen können auf dem Server verschiedene Pfade sein.
+    var infos: [Data: AnhangInfo] = [:]     // Originalbytes des jeweiligen Pfads
     var mitText = false                     // geteilter Text steht im Feld
 
     /// Was hubai dazu schickt (/z/geteilt, chat-oeffnen)
@@ -23,7 +24,7 @@ struct GeteilterInhalt: Equatable {
         let roh = infos as? [Any] ?? []
         for (i, pfad) in anhaenge.enumerated() {
             let d = i < roh.count ? roh[i] as? [String: Any] ?? [:] : [:]
-            g.infos[pfad] = AnhangInfo(bytes: (d["bytes"] as? NSNumber)?.intValue ?? 0, sek: (d["sek"] as? NSNumber)?.intValue ?? 0)
+            g.infos[Data(pfad.utf8)] = AnhangInfo(bytes: (d["bytes"] as? NSNumber)?.intValue ?? 0, sek: (d["sek"] as? NSNumber)?.intValue ?? 0)
         }
         g.mitText = !g.ohneLinks(text).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return g

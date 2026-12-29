@@ -19,7 +19,7 @@ test('Geteiltes sperrt den Chatwechsel nicht, nur mitten im Senden oder Aufnehme
   assert.match(nativ, /var umzugGesperrt: Bool \{\s+geteiltDabei \? m\.sendet \|\| m\.schreibtMit \|\| mic\.hoert \|\| mic\.prueft : wechselGesperrt/);
   const dabei = teil(nativ, 'private var geteiltDabei: Bool', '\n    }\n');
   assert.match(dabei, /guard umgebung\.neu else \{ return false \}\s+if !links\.isEmpty \{ return true \}/, 'ein Link hat nur hier seine Zeile und reist nie ungesehen mit');
-  assert.match(dabei, /return !m\.geteilt\.isEmpty && \(m\.geteilterText && !eingabe\.isEmpty \|\| anhangEntwuerfe\.contains \{ \$0\.pfad\.map \{ anhangInfos\[\$0\] != nil \} \?\? false \}\)/, 'ein gewöhnlicher Entwurf bleibt in seinem Chat');
+  assert.match(dabei, /return !m\.geteilt\.isEmpty && \(m\.geteilterText && !eingabe\.isEmpty \|\| anhangEntwuerfe\.contains \{ \$0\.pfad\.map \{ anhangInfos\[Data\(\$0\.utf8\)\] != nil \} \?\? false \}\)/, 'ein gewöhnlicher Entwurf bleibt in seinem Chat');
   const l = teil(nativ, 'private var schickenLeiste: some View', '/// Was wirklich gesendet wird');
   assert.match(l, /guard schickenAuf else \{ return \}\s+schicken\(auf: false\)\s+guard id != m\.id, !umzugGesperrt else \{ return \}/, 'ein zweiter Tipp während der Bewegung zählt nicht');
   assert.doesNotMatch(l, /beginnen\(|senden|HubaiAPI/, 'die Auswahl springt nur, sie sendet nie');

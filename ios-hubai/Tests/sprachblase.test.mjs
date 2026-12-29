@@ -18,7 +18,7 @@ const pfeil = block(nativ, 'private func aufnahmeSenden()');
 
 test('Pfeil: erst hält die Blase den Inhalt, dann wird das Feld frei und die Aufnahme abgegeben', () => {
   assert.match(pfeil, /guard aufnahmeSendbar else \{ return \}/);
-  assert.match(pfeil, /if umgebung\.neu, mic\.abgebbar, diktatStand != nil, anhaenge\.count <= 10,\s+let k = m\.diktatBeginnen\([^\n]+\s+entwurf: GeteilterInhalt\(links: links, infos: anhangInfos\)\) \{\s+eingabe = ""\s+ausSprache = false\s+anhangEntwuerfe = \[\]\s+links = \[\]\s+entwurfFehler = nil\s+Ansage\.sagen\([^\n]+\s+mic\.abgeben\(/);
+  assert.match(pfeil, /if umgebung\.neu, mic\.abgebbar, diktatStand != nil, anhaenge\.count <= 10,\s+let k = m\.diktatBeginnen\([^\n]+\s+entwurf: GeteilterInhalt\(links: links, infos: anhangInfos\)\) \{\s+eingabe = ""\s+ausSprache = false\s+anhangEntwuerfe = \[\]\s+links = \[\]\s+anhangInfos = \[:\]\s+entwurfFehler = nil\s+Ansage\.sagen\([^\n]+\s+mic\.abgeben\(/);
   // Sonst bleibt der bisherige Weg: Das Diktat wartet in der Eingabe.
   assert.match(pfeil, /return\s+\}\s+diktatVergleich = diktatStand\s+mic\.sendenNachStopp = true\s+mic\.stop\(\)/);
 });

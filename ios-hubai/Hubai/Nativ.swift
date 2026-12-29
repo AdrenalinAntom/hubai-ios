@@ -2725,7 +2725,7 @@ struct ChatAnsicht: View {
     private var offeneAnhaenge: Bool { anhangEntwuerfe.contains { $0.pfad == nil } }
     // Geteiltes (Geteiltes.swift): Links haben ihre eigene Zeile und gehen beim Senden vor den Text.
     @State private var links: [String] = []
-    @State private var anhangInfos: [String: AnhangInfo] = [:]
+    @State private var anhangInfos: [Data: AnhangInfo] = [:]
     @State private var schickenAuf = false
     @ScaledMetric(relativeTo: .body) private var zeilenHoehe: CGFloat = 56
     @State private var verlassen = false
@@ -2874,7 +2874,7 @@ struct ChatAnsicht: View {
     private var geteiltDabei: Bool {
         guard umgebung.neu else { return false }
         if !links.isEmpty { return true }
-        return !m.geteilt.isEmpty && (m.geteilterText && !eingabe.isEmpty || anhangEntwuerfe.contains { $0.pfad.map { anhangInfos[$0] != nil } ?? false })
+        return !m.geteilt.isEmpty && (m.geteilterText && !eingabe.isEmpty || anhangEntwuerfe.contains { $0.pfad.map { anhangInfos[Data($0.utf8)] != nil } ?? false })
     }
     /// Mit Geteiltem darf er wechseln, nur nicht mitten im Senden oder Aufnehmen
     private var umzugGesperrt: Bool {
@@ -2929,11 +2929,8 @@ struct ChatAnsicht: View {
     }
     @ViewBuilder private func geteilteZeile(_ teil: AnhangEntwurf) -> some View {
         if let p = teil.pfad {
-            GeteiltZeile(zeile: .datei(p, anhangInfos[p]), bild: ChatParser.istBild(p) ? p : nil, hoehe: zeilenHoehe, stil: stil, oeffnen: {
-                let bilder = anhaenge.filter(ChatParser.istBild)
-                if let i = bilder.firstIndex(of: p) { vollbild = VollbildAuswahl(pfade: bilder, start: i) }
-                else { umgebung.oeffnen(HubaiAPI.dateiURL(p)) }
-            }, entfernen: { anhangEntwuerfe.removeAll { $0.id == teil.id } })
+            GeteiltZeile(zeile: .datei(p, anhangInfos[Data(p.utf8)]), bild: ChatParser.istBild(p) ? p : nil, hoehe: zeilenHoehe, stil: stil,
+                         oeffnen: { entwurfsDateiOeffnen(teil) }, entfernen: { entwurfsDateiEntfernen(teil) })
         } else { // hier dazu ausgesucht, lädt noch hoch
             anhangKachel(teil, 48, 8).frame(maxWidth: .infinity, minHeight: zeilenHoehe, maxHeight: zeilenHoehe, alignment: .leading)
         }
@@ -2969,10 +2966,19 @@ struct ChatAnsicht: View {
         gesendetUm = Date()
         Task { _ = await m.ausfuehren(kennung) }
     }
+    // Zurückgegebene Dateien stehen vorne. Unfertige Uploads behalten ihren Platz dahinter.
+    private func anhaengeZuruecknehmen(_ pfade: [String]) {
+        let zurueck = Set(pfade.map { Data($0.utf8) })
+        anhangEntwuerfe = pfade.map { AnhangEntwurf(pfad: $0) } + anhangEntwuerfe.filter { e in
+            guard let p = e.pfad else { return true }
+            return !zurueck.contains(Data(p.utf8))
+        }
+    }
+
     private func rueckgabeNehmen(_ r: SendeRueckgabe?) {
         guard let r else { return }
         eingabe = [r.text, eingabe].filter { !$0.isEmpty }.joined(separator: "\n")
-        anhangEntwuerfe = r.anhaenge.map { AnhangEntwurf(pfad: $0) } + anhangEntwuerfe.filter { e in !r.anhaenge.contains { $0 == e.pfad } }
+        anhaengeZuruecknehmen(r.anhaenge)
         if r.sprache { ausSprache = true }
         links += r.geteilt.links.filter { !links.contains($0) }
         anhangInfos.merge(r.geteilt.infos) { _, neu in neu }
@@ -3209,7 +3215,7 @@ struct ChatAnsicht: View {
             var z = z; if z["b"] as? String == "hubai", !imProjekt { z["id"] = mid }; seiteOeffnen(z) }
         a.senden = { t, frage, abgelehnt in m.antworten(t, frage: frage, abgelehnt: abgelehnt) }
         a.fragen = { p in
-            if !anhaenge.contains(p) {
+            if !anhaenge.contains(where: { $0.utf8.elementsEqual(p.utf8) }) {
                 guard hatAnhangplatz() else { return }
                 anhangEntwuerfe.append(AnhangEntwurf(pfad: p))
             }
@@ -3299,7 +3305,7 @@ struct ChatAnsicht: View {
     private func entwurfVerwerfen() {
         mic.vergleichBeenden()
         for laeuft in anhangLeser.values { laeuft.cancel() }
-        eingabe = ""; anhangEntwuerfe = []; links = []; entwurfFehler = nil; ausSprache = false
+        eingabe = ""; anhangEntwuerfe = []; links = []; anhangInfos = [:]; entwurfFehler = nil; ausSprache = false
     }
 
     private var kopfName: String {
@@ -4822,6 +4828,7 @@ struct ChatAnsicht: View {
             ausSprache = false
             anhangEntwuerfe = []
             links = []
+            anhangInfos = [:]
             entwurfFehler = nil
             Ansage.sagen("Sprachnachricht wird mitgeschrieben")
             mic.abgeben(text: { m.diktatText(k, mitDiktat($0, nach: davor)) },
@@ -5186,6 +5193,7 @@ struct ChatAnsicht: View {
         ausSprache = false
         anhangEntwuerfe = []
         links = []
+        anhangInfos = [:]
         Task { _ = await m.ausfuehren(kennung) }
     }
 
@@ -5216,13 +5224,9 @@ struct ChatAnsicht: View {
             let name = (p as NSString).lastPathComponent
             let ordner = (p as NSString).deletingLastPathComponent
             anhangPaar(name, "öffnen", hoehe, abstand, ordner: ordner, oeffnen: {
-                guard anhangEntwuerfe.contains(where: { $0.id == teil.id && $0.pfad == p }) else { return }
-                let bilder = anhaenge.filter(ChatParser.istBild)
-                if let i = bilder.firstIndex(of: p) {
-                    vollbild = VollbildAuswahl(pfade: bilder, start: i)
-                } else { umgebung.oeffnen(HubaiAPI.dateiURL(p)) }
+                entwurfsDateiOeffnen(teil)
             }, entfernen: {
-                anhangEntwuerfe.removeAll { $0.id == teil.id }
+                entwurfsDateiEntfernen(teil)
             }) {
                 if ChatParser.istBild(p) {
                     HubaiBild(pfad: p, kompakteVorschau: true)
@@ -5319,26 +5323,45 @@ struct ChatAnsicht: View {
         .background(RoundedRectangle(cornerRadius: 12).fill(stil.fl2))
     }
 
+    private func entwurfsDateiOeffnen(_ teil: AnhangEntwurf) {
+        guard let p = teil.pfad, anhangEntwuerfe.contains(where: {
+            $0.id == teil.id && $0.pfad?.utf8.elementsEqual(p.utf8) == true
+        }) else { return }
+        let bilder = anhangEntwuerfe.filter { $0.pfad.map(ChatParser.istBild) == true }
+        if let i = bilder.firstIndex(where: { $0.id == teil.id }) {
+            vollbild = VollbildAuswahl(pfade: bilder.compactMap(\.pfad), start: i)
+        } else { umgebung.oeffnen(HubaiAPI.dateiURL(p)) }
+    }
+
+    private func entwurfsDateiEntfernen(_ teil: AnhangEntwurf) {
+        guard let p = teil.pfad, let i = anhangEntwuerfe.firstIndex(where: {
+            $0.id == teil.id && $0.pfad?.utf8.elementsEqual(p.utf8) == true
+        }) else { return }
+        anhangEntwuerfe.remove(at: i)
+        if !anhaenge.contains(where: { $0.utf8.elementsEqual(p.utf8) }) {
+            anhangInfos.removeValue(forKey: Data(p.utf8))
+        }
+    }
+
     private var alterAnhangStreifen: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(anhaenge, id: \.self) { p in
+                ForEach(anhangEntwuerfe) { teil in
+                  if let p = teil.pfad {
                     ZStack(alignment: .topTrailing) {
                         vorschau(p).frame(width: 64, height: 64).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .onTapGesture {
                                 guard umgebung.neu else { return }
-                                let bilder = anhaenge.filter(ChatParser.istBild)
-                                if let i = bilder.firstIndex(of: p) {
-                                    vollbild = VollbildAuswahl(pfade: bilder, start: i)
-                                } else { umgebung.oeffnen(HubaiAPI.dateiURL(p)) }
+                                entwurfsDateiOeffnen(teil)
                             }
-                        Button { anhangEntwuerfe.removeAll { $0.pfad == p } } label: {
+                        Button { entwurfsDateiEntfernen(teil) } label: {
                             Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundColor(.white)
                                 .frame(width: 20, height: 20).background(Circle().fill(Color.black.opacity(0.6)))
                         }
                         .padding(4)
                         .accessibilityLabel("Entfernen")
                     }
+                  }
                 }
                 if hochladend > 0 {
                     ProgressView().frame(width: 64, height: 64).background(RoundedRectangle(cornerRadius: 12).fill(stil.fl2))
@@ -5418,7 +5441,7 @@ struct ChatAnsicht: View {
                     }
                     guard !pfad.isEmpty else { throw URLError(.badServerResponse) }
                     guard let i = anhangEntwuerfe.firstIndex(where: { $0.id == teil.id && $0.pfad == nil }) else { continue }
-                    guard !anhaenge.contains(pfad) else {
+                    guard !anhaenge.contains(where: { $0.utf8.elementsEqual(pfad.utf8) }) else {
                         anhangEntwuerfe[i].fehler = "Dieser Anhang ist schon im Entwurf."
                         continue
                     }
@@ -5502,7 +5525,7 @@ struct ChatAnsicht: View {
         do {
             let pfad = try await HubaiAPI.hochladen(daten, name: name)
             guard !pfad.isEmpty else { throw URLError(.badServerResponse) }
-            if !anhaenge.contains(pfad) { anhangEntwuerfe.append(AnhangEntwurf(pfad: pfad)) }
+            if !anhaenge.contains(where: { $0.utf8.elementsEqual(pfad.utf8) }) { anhangEntwuerfe.append(AnhangEntwurf(pfad: pfad)) }
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch {
             if umgebung.neu { entwurfFehler = error.localizedDescription }

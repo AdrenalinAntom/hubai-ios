@@ -114,8 +114,8 @@ test('Gemischte Zustände verwenden aktuelle Identität und getrennte Aktionen',
   assert.match(neu, /anhangEntwuerfe\[i\].fehler == teil.fehler/);
   assert.match(neu, /anhaengeLaden\(\[teil\]\)/);
   assert.match(neu, /anhangEntwuerfe.removeAll.*\.id == teil.id/);
-  assert.match(neu, /anhangEntwuerfe.contains.*\.id == teil.id.*\.pfad == p/);
-  assert.match(neu, /bilder.firstIndex\(of: p\).*\n.*VollbildAuswahl/);
+  assert.match(neu, /anhangEntwuerfe\.contains\(where: \{\s*\$0\.id == teil\.id && \$0\.pfad\?\.utf8\.elementsEqual\(p\.utf8\) == true\s*\}\) else \{ return \}/);
+  assert.match(neu, /bilder\.firstIndex\(where: \{ \$0\.id == teil\.id \}\) \{\s*vollbild = VollbildAuswahl\(pfade: bilder\.compactMap\(\\\.pfad\), start: i\)/);
   assert.match(neu, /umgebung.oeffnen\(HubaiAPI.dateiURL\(p\)\)/);
   assert.match(neu, /Image\(uiImage: bild\).resizable\(\).scaledToFit\(\)/);
   assert.match(neu, /HubaiBild\(pfad: p, kompakteVorschau: true\)/);
@@ -144,11 +144,11 @@ test('Alle neuen Quellen reservieren ihre Plätze vor dem Upload, Versand nur be
   assert.match(laden, /anhangLesen\(teil.id\) \{ try AnhangImport.lesen\(u\) \}\s*guard .*teil.id.*else \{ continue \}\s*pfad = try await HubaiAPI.hochladen/);
   assert.doesNotMatch(laden, /Data\(contentsOf:/);
   assert.match(laden, /guard !pfad.isEmpty else/);
-  assert.match(laden, /guard let i = .*\.id == teil.id.*\.pfad == nil.*\n\s*guard !anhaenge.contains\(pfad\) else \{[^}]*continue[^}]*\}\s*anhangEntwuerfe\[i\] = AnhangEntwurf\(id: teil.id, pfad: pfad\)/);
+  assert.match(laden, /guard let i = .*\.id == teil.id.*\.pfad == nil.*\n\s*guard !anhaenge\.contains\(where: \{ \$0\.utf8\.elementsEqual\(pfad\.utf8\) \}\) else \{[^}]*continue[^}]*\}\s*anhangEntwuerfe\[i\] = AnhangEntwurf\(id: teil.id, pfad: pfad\)/);
   assert.match(laden, /catch \{\s*guard let i = .*\.id == teil.id.*\.pfad == nil.*\n\s*anhangEntwuerfe\[i\].fehler = teil.datei.map.*lastPathComponent.*error.localizedDescription/);
   assert.doesNotMatch(laden, /anhangEntwuerfe\.(append|remove)/);
   // Übergabe an die Sendeblase ohne await dazwischen: Es kann kein neuer Anhang dazugekommen sein.
-  assert.match(swift, /guard let kennung = m\.beginnen\(t, anhaenge: mit, sprache: sprache, entwurf: GeteilterInhalt\(links: links, infos: anhangInfos\)\) else \{ return \}\s+gesendetUm = Date\(\)\s+eingabe = ""\s+ausSprache = false\s+anhangEntwuerfe = \[\]\s+links = \[\]\s+Task/);
+  assert.match(swift, /guard let kennung = m\.beginnen\(t, anhaenge: mit, sprache: sprache, entwurf: GeteilterInhalt\(links: links, infos: anhangInfos\)\) else \{ return \}\s+gesendetUm = Date\(\)\s+eingabe = ""\s+ausSprache = false\s+anhangEntwuerfe = \[\]\s+links = \[\]\s+anhangInfos = \[:\]\s+Task/);
 });
 
 test('Jeder Fehler verweist auf den aktuellen Platz im gesamten Entwurf', () => {
@@ -252,7 +252,7 @@ test('Neue Auswahl vor dem Laden als Ganzes gegen die freien Plätze prüfen', (
   assert.match(menue, /hatAnhangplatz\(\) \{ dateienAuf = true/);
   assert.match(menue, /guard hatAnhangplatz\(\) else \{ return \}\s*guard !umgebung\.neu \|\| kameraFrei/);
   assert.match(menue, /guard hatAnhangplatz\(\) else \{ return \}[\s\S]*?UIPasteboard\.general\.images[\s\S]*?guard hatAnhangplatz\(bilder\.count\) else \{ return \}\s*for bild in bilder \{ bildAnhaengen\(bild\) \}/);
-  assert.match(swift, /if !anhaenge\.contains\(p\) \{\s*guard hatAnhangplatz\(\) else \{ return \}\s*anhangEntwuerfe\.append\(AnhangEntwurf\(pfad: p\)\)/);
+  assert.match(swift, /if !anhaenge\.contains\(where: \{ \$0\.utf8\.elementsEqual\(p\.utf8\) \}\) \{\s*guard hatAnhangplatz\(\) else \{ return \}\s*anhangEntwuerfe\.append\(AnhangEntwurf\(pfad: p\)\)/);
   assert.match(swift, /guard mit\.count <= 10, t\.utf16\.count <= 20000/);
 });
 

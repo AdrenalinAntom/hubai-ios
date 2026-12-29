@@ -645,7 +645,7 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
     let m = ChatModell(id: "neu", titel: ""); m.neuesAussehen = true; vergessen = 0; weggelegt = []; s.post = []; s.wirft = nil; s.antwort = nil; s.dauert = 0
     m.entwurfWeg = { vergessen += 1 }; m.geteiltWeg = { weggelegt.append($0) }; m.geteiltesDazu(GeteilterInhalt(ids: ids, mitText: text)); return m
   }
-  let feld = GeteilterInhalt(links: [yt], infos: [ton: AnhangInfo(bytes: 9, sek: 4)])
+  let feld = GeteilterInhalt(links: [yt], infos: [Data(ton.utf8): AnhangInfo(bytes: 9, sek: 4)])
   s.chat = mitReaktion(); m = neu(); m.geteiltesDazu(GeteilterInhalt(ids: ["g1", "g2"])); p(m.geteilt == ["g1", "g2"], "Geteiltes gemerkt, nichts doppelt")
   m.wechseln("A"); await m.laden(); p(m.id == "A" && m.geteilt == ["g1", "g2"] && vergessen == 0 && s.post.isEmpty, "Chatwechsel: zieht mit um, gesendet ist nichts")
   m.hinein("projekt:p1/t9", titel: "Thread"); p(m.geteilt.count == 2 && m.zurueck() && m.id == "A" && m.geteilt.count == 2 && weggelegt.isEmpty, "In einen Thread und zurück: noch da")
@@ -659,7 +659,7 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
   p(m.geteilt == ["g1"] && weggelegt.isEmpty && vergessen == 0 && s.post.last?["geteiltes"] == nil, "Antwort auf eine Karte: Geteiltes und Entwurf bleiben im Feld")
   // hubai lehnt ab: alles wieder im Feld, der Link in seiner Zeile
   m = neu(text: true); let kN = m.beginnen(yt + "\nSchau mal", anhaenge: [ton], entwurf: feld)!; s.wirft = fehler(400, "Geht nicht.", "abgelehnt"); _ = await m.ausfuehren(kN)
-  let r = m.rueckgabe; p(r?.text == "Schau mal" && r?.anhaenge == [ton] && r?.geteilt.links == [yt] && r?.geteilt.infos[ton]?.sek == 4 && r?.grund == "Geht nicht.", "Abgelehnt: Text, Link und Datei stehen wieder an ihrem Platz")
+  let r = m.rueckgabe; p(r?.text == "Schau mal" && r?.anhaenge == [ton] && r?.geteilt.links == [yt] && r?.geteilt.infos[Data(ton.utf8)]?.sek == 4 && r?.grund == "Geht nicht.", "Abgelehnt: Text, Link und Datei stehen wieder an ihrem Platz")
   p(m.geteilt == ["g1"] && m.geteilterText && weggelegt.isEmpty, "Abgelehnt: hubai hebt es weiter auf")
   // Funkloch und Sperre: nichts bestätigt, nichts vergessen. Steht sie später im Verlauf, ist es erledigt
   m = neu(); let kF = m.beginnen(yt, entwurf: feld)!; s.wirft = netz(-1009); let faden = Task { _ = await m.ausfuehren(kF) }; await warte(0.1); p(weggelegt.isEmpty, "Funkloch: noch nicht erledigt")

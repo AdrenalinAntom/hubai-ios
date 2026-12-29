@@ -41,7 +41,7 @@ struct GeteiltesTests {
         // Was hubai mitschickt
         let wert: [String: Any] = ["ids": ["g1"], "links": ["https://youtu.be/x"], "infos": [["bytes": 9, "sek": 4], NSNull(), ["bytes": "x"]]]
         let g = GeteilterInhalt.aus(ids: wert["ids"], links: wert["links"], anhaenge: ["a", "b", "c", "d"], infos: wert["infos"], text: "https://youtu.be/x")
-        precondition(g.ids == ["g1"] && g.infos == ["a": AnhangInfo(bytes: 9, sek: 4), "b": AnhangInfo(), "c": AnhangInfo(), "d": AnhangInfo()] && !g.mitText, "jede Datei zählt als geteilt, auch ohne Größe")
+        precondition(g.ids == ["g1"] && g.infos == [Data("a".utf8): AnhangInfo(bytes: 9, sek: 4), Data("b".utf8): AnhangInfo(), Data("c".utf8): AnhangInfo(), Data("d".utf8): AnhangInfo()] && !g.mitText, "jede Datei zählt als geteilt, auch ohne Größe")
         gleich(g.ohneLinks("https://youtu.be/x\nSchau mal\n\n  eingerückt"), "Schau mal\n\n  eingerückt")
         gleich(g.ohneLinks("Schau https://youtu.be/x"), "Schau https://youtu.be/x")
         gleich(g.ohneLinks("https://youtu.be/x"), "")

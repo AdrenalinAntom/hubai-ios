@@ -1258,6 +1258,51 @@ final class ChatModell: ObservableObject {
         let position: Int
     }
     @Published private var listenID: UUID?
+    // Nur mit ausdrücklicher Wahl aus der gerade angezeigten
+    // Bestätigung zur identischen, schon geladenen Checkliste zurückgehen.
+    // Es wird keine Aufgabenbeschreibung gespeichert oder übertragen.
+    private var rueckkehr: (ziel: UUID, wahl: Punktwahl, abruf: Int, seit: ContinuousClock.Instant, geoeffnet: Bool)?
+
+    func punktAntippen(ziel: UUID, seit: ContinuousClock.Instant, position: Int) -> Bool {
+        guard position > 0, universumZiel?.id == ziel, universumZiel?.stand == menueStand,
+              let n = einzelnachweis, n.ziel == ziel, n.seit == seit,
+              n.projekt == projekt?.name, n.thread == titel,
+              seit <= .now, seit.duration(to: .now) < .seconds(5),
+              geladenerAbruf == abruf, bestaetigterPunkt == position,
+              let wahl = punktwahl(position - 1) else { return false }
+        let stand = abruf
+        universumSchliessen()
+        rueckkehr = (ziel, wahl, stand, seit, false)
+        return true
+    }
+
+    // Das Blatt und seine Zeile erscheinen zu verschiedenen Zeiten.
+    // Beide Male müssen Abruf, Ort, Liste und ursprüngliche Frist passen.
+    private func rueckkehrWahl(_ ziel: UUID) -> Punktwahl? {
+        guard let r = rueckkehr, r.ziel == ziel, universumErlaubt(r.wahl.stand),
+              r.abruf == abruf, r.seit.duration(to: .now) < .seconds(5),
+              punktwahl(r.wahl.position - 1) == r.wahl else { return nil }
+        return r.wahl
+    }
+
+    func rueckkehrVerwerfen(ziel: UUID) {
+        if rueckkehr?.ziel == ziel { rueckkehr = nil }
+    }
+
+    func rueckkehrOeffnen(ziel: UUID) -> Bool {
+        guard rueckkehr?.geoeffnet == false, rueckkehrWahl(ziel) != nil else { return false }
+        rueckkehr?.geoeffnet = true
+        return true
+    }
+
+    func rueckkehrNehmen(ziel: UUID, sichtbar: [Punktwahl?]) -> Punktwahl? {
+        guard rueckkehr?.ziel == ziel, rueckkehr?.geoeffnet == true else { return nil }
+        defer { rueckkehr = nil }
+        guard let wahl = rueckkehrWahl(ziel), sichtbar.indices.contains(wahl.position - 1),
+              sichtbar[wahl.position - 1] == wahl else { return nil }
+        return wahl
+    }
+
     @Published private(set) var bestaetigterPunkt: Int?
     private var naechsterPunkt: (wahl: Punktwahl, abruf: Int, seit: ContinuousClock.Instant)?
 
@@ -1303,10 +1348,12 @@ final class ChatModell: ObservableObject {
             guard geladenerAbruf == abruf, punktwahl(punkt.position - 1) == punkt else { return }
             naechsterPunkt = (punkt, abruf + 1, .now)
         }
+        rueckkehr = nil
         universumZiel = UniversumZiel(stand: stand)
     }
     func universumSchliessen() {
         naechsterPunkt = nil
+        rueckkehr = nil
         if bestaetigterPunkt != nil { bestaetigterPunkt = nil }
         if einzelnachweis != nil { einzelnachweis = nil }
         if universumZiel != nil { universumZiel = nil }
@@ -1358,7 +1405,10 @@ final class ChatModell: ObservableObject {
     // Ein Wechsel A → B → A ist für einen ausstehenden Download ebenfalls ein Wechsel.
     var dateiStand: Int? { gesperrt ? nil : generation }
     private var abruf = 0 {
-        didSet { if bestaetigterPunkt != nil { bestaetigterPunkt = nil } }
+        didSet {
+            rueckkehr = nil
+            if bestaetigterPunkt != nil { bestaetigterPunkt = nil }
+        }
     }
     @Published var rueckgabe: SendeRueckgabe?   // Inhalt einer zurückgenommenen Sendung, die View legt ihn ins Feld
     private var vorgaenge: [SendeVorgang] = []    // nur Arbeitsspeicher: keine Nachrichtentexte auf dem Gerät
@@ -2772,6 +2822,7 @@ struct ChatAnsicht: View {
     @State private var universumStart = true
     @State private var checklisteAuf = false
     @State private var gewaehlterPunkt: ChatModell.Punktwahl?
+    @State private var punktRueckweg: ChatModell.UniversumZiel?
     @Environment(\.scenePhase) private var chatPhase
     @State private var schritteAuf = false
     @State private var schrittZiel: ChatStand?
@@ -3067,7 +3118,7 @@ struct ChatAnsicht: View {
     private var projektBlaetter: some View {
         Color.clear
             .sheet(isPresented: $checklisteAuf, onDismiss: punktOeffnen) {
-                ChecklisteBlatt(modell: m, auswahlErlaubt: punktErlaubt) { wahl in
+                ChecklisteBlatt(modell: m, auswahlErlaubt: punktErlaubt, rueckweg: punktRueckweg) { wahl in
                     guard punktErlaubt, gewaehlterPunkt == nil,
                           menuePasst(wahl.stand), m.punktwahl(wahl.position - 1) == wahl else { return }
                     gewaehlterPunkt = wahl
@@ -3088,8 +3139,12 @@ struct ChatAnsicht: View {
                 m.universumSchliessen()
                 schrittZiel = nil
             }
-            .sheet(item: Binding<ChatModell.UniversumZiel?>(get: { m.universumZiel }, set: { if $0 == nil { m.universumSchliessen() } })) { ziel in
-                ThreadUniversum(m: m, ziel: ziel, ruhig: stil.wenigBewegung) {
+            .sheet(item: universumBlatt, onDismiss: nachUniversum) { ziel in
+                ThreadUniversum(m: m, ziel: ziel, ruhig: stil.wenigBewegung, punktZeigen: { seit, nr in
+                    guard punktErlaubt, !checklisteAuf, punktRueckweg == nil, menuePasst(ziel.stand),
+                          m.punktAntippen(ziel: ziel.id, seit: seit, position: nr) else { return }
+                    punktRueckweg = ziel
+                }) {
                     guard menuePasst(ziel.stand) else { return }
                     arbeitsSeite(["b": "kikonten"], stand: ziel.stand)
                 }
@@ -3161,6 +3216,7 @@ struct ChatAnsicht: View {
             sprungFolge &+= 1
             m.stopp()
             gewaehlterPunkt = nil
+            rueckwegVerwerfen()
             schrittZiel = nil
             // Verdeckt ist nicht verworfen: Das Gesagte kommt ins Feld. Schließt der Chat, beendet ChatController alles.
             // Nur die alte Ansicht bricht wie bisher ab, sonst ginge nach langem Druck ein ausstehender Versand noch hinaus.
@@ -3390,8 +3446,34 @@ struct ChatAnsicht: View {
             !m.laedtHoch && !sprachmodus && !m.loescht && !m.gesperrt
     }
 
+    // Ein verspätetes nil nach dem bewussten Wechsel darf die vorgemerkte
+    // Position nicht löschen oder ein anderes Universum schließen.
+    private var universumBlatt: Binding<ChatModell.UniversumZiel?> {
+        let modell = m
+        let id = modell.universumZiel?.id
+        return Binding(get: { modell.universumZiel }, set: { neu in
+            if neu == nil, let id, modell.universumZiel?.id == id { modell.universumSchliessen() }
+        })
+    }
+
+    private func rueckwegVerwerfen() {
+        if let ziel = punktRueckweg { m.rueckkehrVerwerfen(ziel: ziel.id) }
+        punktRueckweg = nil
+    }
+
+    private func nachUniversum() {
+        guard let ziel = punktRueckweg, !checklisteAuf else { return }
+        guard punktErlaubt, menuePasst(ziel.stand), !schritteAuf, !pruefverlaufAuf,
+              m.rueckkehrOeffnen(ziel: ziel.id) else {
+            rueckwegVerwerfen()
+            return
+        }
+        checklisteAuf = true
+    }
+
     // Erst anbieten, wenn das vorherige Blatt wirklich geschlossen ist.
     private func punktOeffnen() {
+        rueckwegVerwerfen()
         guard let wahl = gewaehlterPunkt else { return }
         gewaehlterPunkt = nil
         guard punktErlaubt, menuePasst(wahl.stand), m.universumZiel == nil else { return }
@@ -3428,7 +3510,7 @@ struct ChatAnsicht: View {
             .disabled(wechselGesperrt || geteiltDabei || m.fehler != nil)
         }
         if let team = m.team, !team.punkte.isEmpty {
-            Button { checklisteAuf = true } label: { Label("Checkliste", systemImage: "checklist") }
+            Button { rueckwegVerwerfen(); checklisteAuf = true } label: { Label("Checkliste", systemImage: "checklist") }
         }
         if m.laeuft {
             Button { schritteAuf = true } label: { Label("Schritte", systemImage: "list.bullet") }
@@ -6016,6 +6098,7 @@ private struct ThreadUniversum: View {
     @ObservedObject var m: ChatModell
     let ziel: ChatModell.UniversumZiel
     let ruhig: Bool
+    let punktZeigen: (ContinuousClock.Instant, Int) -> Void
     let einstellungen: () -> Void
     @Environment(\.scenePhase) private var phase
     @StateObject private var zugang = Universum.Bereichszugang()
@@ -6037,7 +6120,8 @@ private struct ThreadUniversum: View {
     var body: some View {
         Universum(sichtbar: offen && phase == .active, sprache: schliessen, uebersicht: schliessen,
                   einstellungen: { guard offen else { return }; schliessen(); einstellungen() },
-                  ohneBewegung: ruhig, zugang: zugang, imThread: true, thread: nachweis)
+                  ohneBewegung: ruhig, zugang: zugang, imThread: true, thread: nachweis,
+                  punktZeigen: punktZeigen)
             .onChange(of: phase) { if $0 != .active { schliessen() } }
             .onChange(of: offen) { if !$0 { schliessen() } }
             .onDisappear { schliessen() }

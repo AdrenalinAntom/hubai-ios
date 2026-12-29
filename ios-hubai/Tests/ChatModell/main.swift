@@ -9,6 +9,128 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
 @MainActor func warte(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
 @MainActor var gut = 0, schlecht = 0
 @MainActor func p(_ b: Bool, _ t: String) { print(b ? "ok    " : "FEHLER", t); if b { gut += 1 } else { schlecht += 1 } }
+// Nur die ausdrücklich gewählte Position, auch bei 24 identischen Texten.
+@MainActor func pruefeRueckkehr() async {
+    let vorher = HubaiAPI.antwort
+    defer { HubaiAPI.antwort = vorher }
+    let id = "projekt:bc12345678/de12345678"
+    let m = ChatModell(id:id, titel:"Probe")
+    m.neuesAussehen = true
+    let liste = Array(repeating:["text":"Identischer Punkt","stand":"offen"], count:24)
+    var gleich = false, antwort = 21, zahl = 0
+    HubaiAPI.antwort = { weg, daten in
+        precondition(weg == "chat" && !String(describing:daten).contains("Identischer Punkt"))
+        zahl += 1
+        var r: [String:Any] = gleich ? ["gleich":true, "marke":"m1"] :
+          ["id":id,"art":"thread","projekt":["id":"bc12345678","name":"Garten"],
+           "titel":"Pflanzen","nachrichten":[],"laeuft":false,"marke":"m1","checkliste":liste]
+        if let anfrage = daten["universum"] as? String {
+            r["universum"] = ["anfrage":anfrage,"aktivMs":0,"punkt":antwort] as [String:Any]
+        }
+        return r
+    }
+    await m.laden()
+    gleich = true
+    let erste = m.punktwahl(20)!
+    @MainActor func zeige() async -> ChatModell.Einzelnachweis {
+        m.imUniversumZeigen(m.menueStand, punkt:m.punktwahl(20)!)
+        await m.laden(takt:true)
+        return m.einzelnachweis!
+    }
+    @MainActor func antippen(_ n: ChatModell.Einzelnachweis, _ nr:Int=21) -> Bool {
+        m.punktAntippen(ziel:n.ziel, seit:n.seit, position:nr)
+    }
+    @MainActor func sichtbar() -> [ChatModell.Punktwahl?] {
+        liste.indices.map { m.punktwahl($0) }
+    }
+    @MainActor func nehmen(_ n: ChatModell.Einzelnachweis) -> ChatModell.Punktwahl? {
+        _ = m.rueckkehrOeffnen(ziel:n.ziel)
+        return m.rueckkehrNehmen(ziel:n.ziel, sichtbar:sichtbar())
+    }
+    var n = await zeige()
+    let beginn = zahl
+    p(!antippen(n,20) && !antippen(n,Int.min) && !antippen(n,Int.max), "Keine fremde Position")
+    p(!m.punktAntippen(ziel:UUID(),seit:n.seit,position:21), "Kein fremdes Blatt")
+    p(antippen(n) && !antippen(n) && m.universumZiel == nil, "Genau ein Wechsel")
+    p(m.rueckkehrNehmen(ziel:n.ziel, sichtbar:sichtbar()) == nil, "Kein Sprung vor dem Öffnen")
+    p(!m.rueckkehrOeffnen(ziel:UUID()), "Kein Öffnen eines anderen Ziels")
+    p(m.rueckkehrOeffnen(ziel:n.ziel) && !m.rueckkehrOeffnen(ziel:n.ziel), "Nur ein Öffnen")
+    p(m.rueckkehrNehmen(ziel:UUID(), sichtbar:sichtbar()) == nil, "Keine fremde Rückmeldung")
+    p(nehmen(n) == erste && nehmen(n) == nil, "Punkt 21 genau einmal bei 24 gleichen Namen")
+    p(zahl == beginn, "Kein zusätzliches Nachladen")
+    for versuch in 0...2 {
+        n = await zeige()
+        precondition(antippen(n) && m.rueckkehrOeffnen(ziel:n.ziel))
+        var zeilen = sichtbar()
+        if versuch == 0 { zeilen.removeLast(4) }
+        if versuch == 1 { zeilen[20] = zeilen[19] }
+        if versuch == 2 { zeilen[20] = nil }
+        p(m.rueckkehrNehmen(ziel:n.ziel, sichtbar:zeilen) == nil && nehmen(n) == nil,
+          "Veränderte Ansicht verbraucht Sprung ohne Nachholen")
+    }
+    n = await zeige()
+    precondition(antippen(n) && m.rueckkehrOeffnen(ziel:n.ziel))
+    await m.laden(takt:true)
+    p(nehmen(n) == nil, "Zwischen Blatt und Erscheinen zählt auch ein gleicher Abruf")
+    n = await zeige()
+    precondition(antippen(n) && m.rueckkehrOeffnen(ziel:n.ziel))
+    m.rueckkehrVerwerfen(ziel:n.ziel)
+    p(nehmen(n) == nil, "Manuell geöffnete Liste springt nicht")
+    n = await zeige()
+    m.universumSchliessen()
+    p(!antippen(n) && nehmen(n) == nil, "Normales Schließen wählt nichts")
+    n = await zeige()
+    await m.laden(takt:true)
+    p(!antippen(n) && m.bestaetigterPunkt == 21, "Alter Tipp ist nach erneuter Bestätigung ungültig")
+    n = m.einzelnachweis!
+    precondition(antippen(n))
+    await m.laden(takt:true)
+    p(nehmen(n) == nil, "Unveränderter Abruf während des Wechsels verwirft den Tipp")
+    n = await zeige()
+    precondition(antippen(n))
+    m.universumSchliessen()
+    p(nehmen(n) == nil, "Abbruch zwischen beiden Blättern")
+    antwort = 20
+    n = await zeige()
+    p(!antippen(n) && nehmen(n) == nil, "Falsche Position vom Server")
+    m.universumSchliessen()
+    antwort = 21
+    n = await zeige()
+    precondition(antippen(n))
+    m.imUniversumZeigen(m.menueStand)
+    m.universumSchliessen()
+    p(nehmen(n) == nil, "Kein Nachholen nach erneutem Öffnen")
+    n = await zeige()
+    precondition(antippen(n))
+    gleich = false
+    await m.laden()
+    p(m.punktwahl(20) != erste && nehmen(n) == nil, "Neue Liste mit identischen Texten")
+    gleich = true
+    n = await zeige()
+    await warte(2.0)
+    precondition(antippen(n))
+    precondition(m.rueckkehrOeffnen(ziel:n.ziel))
+    await warte(3.2)
+    p(nehmen(n) == nil, "Tipp verlängert die Frist seit Versand nicht")
+    n = await zeige()
+    await warte(5.1)
+    p(!antippen(n) && nehmen(n) == nil, "Tipp nach Ablauf verworfen")
+    m.universumSchliessen()
+    n = await zeige()
+    precondition(antippen(n))
+    gleich = false
+    m.wechseln("projekt:bc12345678/abcdef1234")
+    m.wechseln(id)
+    await warte(0.1)
+    await m.laden()
+    p(m.menueStand != erste.stand && m.punktwahl(20) != nil && nehmen(n) == nil, "A nach B nach A")
+    gleich = true
+    n = await zeige()
+    precondition(antippen(n))
+    m.sperren()
+    p(nehmen(n) == nil, "Gesperrt")
+}
+
 @MainActor func pruefePunktwahl() async {
   let vorher = HubaiAPI.antwort
   defer { HubaiAPI.antwort = vorher }
@@ -349,6 +471,7 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
     m.sperren()
   }
   await pruefePunktwahl()
+  await pruefeRueckkehr()
   await pruefeAnhangfolge()
   // Dieselbe Karte kann im Koordinator einem anderen Thread gehören. Die
   // Zuordnung kommt aus der Antwort, unabhängig von der Liste der Ja-Karten.

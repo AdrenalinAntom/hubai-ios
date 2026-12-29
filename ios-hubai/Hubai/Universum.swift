@@ -570,6 +570,7 @@ struct Universum: View {
     var vonStartseite = false
     var imThread = false
     var thread: Threadstand? = nil
+    var punktZeigen: ((ContinuousClock.Instant, Int) -> Void)? = nil
     @State private var weckzeit = ContinuousClock.now
     private var quelle: Bereichsquelle? { zugang.quelle }
     @State private var freigabe: Freigabe? = nil
@@ -1081,23 +1082,43 @@ struct Universum: View {
                         .accessibilityValue("Aktiv").transition(.identity)
                 }
                 if let auftrag, let t = auftrag.aufgaben?.first {
-                    Button(action: uebersicht) {
-                        HStack(spacing: 12) {
-                            Image(systemName: "folder").foregroundStyle(.mint)
-                            VStack(alignment: .leading) {
-                                Text(verbatim: auftrag.name).font(.caption).foregroundStyle(.secondary)
-                                Text(verbatim: t.name).font(.headline)
-                                if t.aktiv { Label("Thread aktiv", systemImage: "bolt.fill").foregroundStyle(.mint) }
-                                if !nurAktiv, let nr = thread?.punkt {
-                                    Label("Punkt \(nr) · offen", systemImage: "circle")
-                                        .font(.subheadline).foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(spacing: 0) {
+                        Button(action: uebersicht) {
+                            HStack(spacing: 12) {
+                                Image(systemName: "folder").foregroundStyle(.mint)
+                                VStack(alignment: .leading) {
+                                    Text(verbatim: auftrag.name).font(.caption).foregroundStyle(.secondary)
+                                    Text(verbatim: t.name).font(.headline)
+                                    if t.aktiv { Label("Thread aktiv", systemImage: "bolt.fill").foregroundStyle(.mint) }
                                 }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                            }.padding().contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityHint("Zurück zum Thread").transition(.identity)
+                        if !nurAktiv, let nr = thread?.punkt, let seit = thread?.seit, let punktZeigen {
+                            Divider().padding(.leading, 16)
+                            Button {
+                                let filter = suche.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard imThread, weg.isEmpty, bereichAktuell, !nurAktiv,
+                                      thread?.zeile(um: .now, suche: filter, nurAktiv: false) != nil else { return }
+                                punktZeigen(seit, nr)
+                            } label: {
+                                HStack {
+                                    Label("Punkt \(nr) · offen", systemImage: "checklist")
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Spacer()
+                                    Image(systemName: "chevron.right").accessibilityHidden(true)
+                                }
+                                .font(.subheadline.weight(.medium)).foregroundStyle(.mint)
+                                .padding(.horizontal).padding(.vertical, 8)
+                                .frame(minHeight: 48).contentShape(Rectangle())
                             }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                        }.padding().background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
-                    }.buttonStyle(.plain).accessibilityHint("Zurück zum Thread").transition(.identity)
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Zeigt den Punkt in der Checkliste")
+                        }
+                    }
+                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+                    .transition(.identity)
                 } else if imThread && weg.isEmpty && begriff.isEmpty && !nurAktiv {
                     Text("Kein bestätigter Thread verfügbar").font(.footnote).foregroundStyle(.secondary)
                 } else if !imThread && weg.isEmpty && begriff.isEmpty && !nurAktiv && quelle == nil && bereichAktuell {

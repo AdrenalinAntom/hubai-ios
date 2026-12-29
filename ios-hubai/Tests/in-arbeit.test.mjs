@@ -17,10 +17,11 @@ test('„In Arbeit“ bleibt auf der Startseite. In den Listen bleiben die Kugel
   assert.doesNotMatch(ui + chat + lies('Bausteine'), /"In Arbeit\b|zeigtArbeit|arbeitsKnopf/i);
   assert.match(ui, /\{ suchfeld \}\s+zeilen\(laufSichtbar\)\s+if !neu \{ fusszeile \}/);
   assert.doesNotMatch(liste, /gehe\(|Arbeitspunkte|\.inArbeit\(/);
-  assert.match(liste, /marken: offen \? Marken\(\) : g\.summe\(liste\.projektMarken\), gruppenKugel: kugel/);
+  assert.match(liste, /marken: offen \? liste\.projektMarken\[p\.id\] \?\? Marken\(\) : g\.summe\(liste\.projektMarken\),\s+gruppenKugel: kugel/);
+  assert.match(liste, /case \.ziel\(let p, let stufe\):\s+ListenZeile\(titel: p\.name, marken: liste\.projektMarken\[p\.id\] \?\? Marken\(\),[^]*gruppenKugel: kugel/);
   assert.match(liste, /private func laeuft\(_ c: ChatEintrag\) -> Bool \{ c\.marken\.laeuft && \(c\.id != aktuell \|\| arbeitetHier\) \}/);
   assert.match(chat, /let aktiv = m\.laeuft && m\.geladen && !m\.gesperrt && m\.arbeitsPause == nil\s+return ChatSeitenleiste\([^\n]*laeuftHier: m\.laeuft, arbeitetHier: aktiv/);
-  assert.match(liste, /ListenZeile\(titel: t\.titel, marken: t\.marken,[^\n]*waehlen\("projekt:" \+ pid \+ "\/" \+ t\.id, t\.titel\)/);
+  assert.match(liste, /ListenZeile\(titel: t\.titel, marken: t\.marken,[^\n]*\n\s+guard appAktiv, threads == pid, let i = liste\.threadPosition\[t\.id\],\s+let zeilen = liste\.threads, zeilen\.indices\.contains\(i\), zeilen\[i\]\.id == t\.id else \{ return \}\s+let t = zeilen\[i\]\s+waehlen\("projekt:" \+ pid \+ "\/" \+ t\.id, t\.titel\)/);
 });
 
 test('Chatliste und Suchtreffer trennen Kugel und Ansage vom Löschschutz, auch im offenen Chat', t => {

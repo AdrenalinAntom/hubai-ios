@@ -3289,6 +3289,7 @@ struct ChatAnsicht: View {
                 if let stand = m.frischerStand(am: zeit.date), let erster = stand.aktiveThreads.first {
                     threadArbeit(stand.aktiveThreads, erster: erster)
                         .padding(.horizontal, 14)
+                        .padding(.bottom, umgebung.neu ? -4 : 0) // Vier Punkte Luft zur Eingabe, volle Tippfläche.
                 }
             }
         }

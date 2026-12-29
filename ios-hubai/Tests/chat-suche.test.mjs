@@ -14,7 +14,8 @@ const zeile=bausteine.slice(bausteine.indexOf('struct ListenZeile:'),bausteine.i
 
 test('Bei Chats nur Chats, bei Projekten nur Projekte, Threads sehen genauso aus',()=>{
   assert.match(neueListe,/if let threads \{ threadZeilen\(threads\) \}\s+else if zeigtProjekte \{ projektZeilen \}\s+else \{ chatZeilen \}/);
-  assert.equal(neueListe.match(/ListenZeile\(/g).length,5,'Lokaler Projektchat, Bereichsthread, Thread, Projekt, Chat. Hauptkoordinator steht einmal im Kopf');
+  assert.equal(neueListe.match(/ListenZeile\(/g).length,6,'Lokaler Projektchat, weitere Hinweise, Bereichsthread, Thread, Projekt, Chat. Hauptkoordinator steht einmal im Kopf');
+  assert.equal(neueListe.match(/ListenZeile\(titel: "Mehr anzeigen", marken: weitere/g).length,1);
   assert.match(neueListe,/waehlen\("projekt:" \+ pid \+ "\/" \+ t\.id, t\.titel\)/);
   assert.match(neueListe,/waehlen\("projekt:" \+ p\.id, p\.name\)/);
   assert.match(neueListe,/waehlen\(c\.id, c\.titel\)/);
@@ -118,14 +119,14 @@ test('Projektname im geschlossenen Zweig bleibt lokal. Leeren stellt die Gruppe 
     'let l = Liste(); var w = ProjektAuswahl()',
     'func ids() -> [String] { let alle = l.sucht ? l.passendeProjekte.map { ProjektGruppe(haupt:$0) } : ProjektGruppe.aus(l.projekte)',
     'return w.zeilen(alle,bis:50).map { $0.id } }',
-    'precondition(ids() == ["gruppe:p"])',
-    'l.suchen("  s  "); precondition(ids() == ["gruppe:p"])',
+    'precondition(ids() == ["p"])',
+    'l.suchen("  s  "); precondition(ids() == ["p"])',
     'l.suchen("  SUche  "); let alt = l.suchlauf; await l.trefferLaden(alt,chats:false)',
     'precondition(ids() == ["t"] && HubaiAPI.anfragen.isEmpty)',
     'l.suchen("werk"); precondition(ids() == ["p"])',
     'l.suchen("nichts"); precondition(ids().isEmpty)',
-    'l.suchen(""); precondition(ids() == ["gruppe:p"])',
-    'w.klappen("p"); l.suchen("suche"); l.suchen(""); precondition(ids() == ["gruppe:p","p","t"])',
+    'l.suchen(""); precondition(ids() == ["p"])',
+    'w.klappen("p"); l.suchen("suche"); precondition(ids() == ["t"]); l.suchen(""); precondition(ids() == ["p","t"])',
     'l.suchen("Hallo"); await l.trefferLaden(alt,chats:true); precondition(HubaiAPI.anfragen.isEmpty)',
     'await l.trefferLaden(l.suchlauf,chats:true)',
     'precondition(HubaiAPI.anfragen == ["Hallo"] && l.treffer?.first?.titel == "Treffer")',
@@ -181,6 +182,6 @@ test('Ablaufmodell für vertauschte Antworten, Leeren, Abbruch, Ausfall und neue
   assert.deepEqual(anzeige,['Plan neu']);
 });
 test('Wer die Threadliste schließt, hat ihre Zahlen gesehen',()=>{
-  assert.match(sicht,/\.onDisappear \{[\s\S]+if let threads, !neu \|\| liste\.bereichsListe\?\.vollstaendig\(threads, bis: threadAnzahl, aktuell: aktuell\) != false \{\s+liste\.threadsGesehen\(threads\)/);
+  assert.match(sicht,/\.onDisappear \{[\s\S]+if appAktiv, let threads, !neu \|\| liste\.bereichsListe\?\.ansicht\(gesamt: gesamtverlauf\)\.vollstaendig\(threads, bis: threadAnzahl, aktuell: aktuell\) != false \{\s+liste\.threadsGesehen\(threads\)/);
   assert.match(modell,/func threadsGesehen\(_ pid: String\) \{\s+guard threads != nil, threadsStand > 0 else \{ return \}\s+let bis = threadsStand[^\n]*\s+Task \{ _ = try\? await HubaiAPI\.post\("projekt", \["pid": pid, "nurAufgaben": true, "threadsGesehen": bis\]\) \}/);
 });

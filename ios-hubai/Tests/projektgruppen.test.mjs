@@ -44,7 +44,7 @@ test('iPhone-Startliste übergibt auch die aufgeklappte fünfte Gruppe an den ri
     '() => zuletztMalen(box,wechsel,{ch:{},pj:{projekte}})'
   ].join('\n'), {
     window: {}, document: { documentElement: { classList: { add() {} } } }, NATIV: true, neuAn: () => true,
-    projekte, ziele, box, h: x => x, pjAnzeige: x => x, markenSumme: () => ({}), listenZeile: x => x.attr + x.name,
+    projekte, ziele, box, pfeil:'<svg></svg>', h: x => x, pjAnzeige: x => x, markenSumme: () => ({}), listenZeile: x => x.attr + x.name,
     $: () => fenster, $$: s => s === '[data-pjgruppe]' ? [kopf] : box.zeilen,
     startSatz() {}, pjArbeitBinden() {}, pjKugelnAnhalten() {}, pjKugelStart() {}, pjKugelGleiten() {},
     LISTEN: {pjSeit:0,chSeit:0}, performance: { now: () => 1 }, history: { replaceState() {} }, location: { href: '' },
@@ -52,9 +52,12 @@ test('iPhone-Startliste übergibt auch die aufgeklappte fünfte Gruppe an den ri
     Unterwegs: { in: () => [] }
   });
   laden();
-  assert.equal(box.zeilen.length, 4);
+  assert.deepEqual(box.zeilen.map(b => b.dataset.recent), ['p0','p1','p2','p3','p4']);
+  await box.zeilen[4].onclick();
+  assert.deepEqual(ziele.splice(0), ['projekt:p4']);
   fenster.scrollTop = 56;
   kopf.onclick();
+  assert.deepEqual(ziele, []);
   assert.equal(fenster.scrollTop, 56);
   projekte[5].name = 'Neuer Titel';
   laden();
@@ -68,15 +71,20 @@ test('iPhone-Startliste übergibt auch die aufgeklappte fünfte Gruppe an den ri
   assert.deepEqual(ziele, ['projekt:p4', 'projekt:kind']);
 });
 
-test('Nur der Gruppenkopf klappt, jede Projektzeile öffnet ihre eigene ID und behält die Symbolwahl', () => {
+test('Name und Klappschalter sind getrennt. Jede Projektzeile öffnet die eigene ID und behält die Symbolwahl', () => {
   const zeile = ui.slice(ui.indexOf('private func projektZeile('), ui.indexOf('private func laeuft(_ c:'));
   const [kopf, ziel] = zeile.split('case .ziel(let p, let stufe):');
-  assert.match(kopf, /ProjektGruppenKopf\(projekt: p, zeichen: liste\.projektZeichen\[p\.id\][^]*marken: offen \? Marken\(\) : g\.summe\(liste\.projektMarken\)/);
+  assert.match(kopf, /ProjektGruppenKopf\(projekt: p, zeichen: liste\.projektZeichen\[p\.id\][^]*gemeint: gemeint == p\.id, marken: offen \? liste\.projektMarken\[p\.id\] \?\? Marken\(\) : g\.summe\(liste\.projektMarken\)/);
+  assert.match(kopf, /let hier = p\.id == pid \|\| \(!offen && g\.bereiche\.contains \{ \$0\.id == pid \}\)/);
+  assert.match(kopf, /oeffnen: \{ waehlen\("projekt:" \+ p\.id, p\.name\) \}\) \{\s+aufgetreten = true/);
   assert.match(kopf, /withAnimation\(gruppenRuhig \? nil : \.easeInOut\(duration: 0\.34\)\) \{ auswahl\.klappen\(p\.id\) \}/);
-  assert.doesNotMatch(kopf, /waehlen\(|HubaiAPI|projektAnlegen/);
-  assert.match(ziel, /ListenZeile\(titel: p\.name, marken: liste\.projektMarken\[p\.id\][^]*fund: stufe == \.haupt \? "Hauptprojekt" : nil/);
+  assert.equal(kopf.match(/waehlen\(/g).length, 1);
+  assert.doesNotMatch(kopf, /HubaiAPI|projektAnlegen/);
+  assert.match(kopf, /\.modifier\(projektSymbol\(p\)\)/);
+  assert.match(ziel, /ListenZeile\(titel: p\.name, marken: liste\.projektMarken\[p\.id\][^]*hier: pid == p\.id/);
+  assert.doesNotMatch(ziel, /"Hauptprojekt"|\.klappen\(/);
   assert.match(ziel, /gemeint: gemeint == p\.id\) \{ waehlen\("projekt:" \+ p\.id, p\.name\) \}/);
-  assert.match(ziel, /SymbolMenue\(titel: p\.name, da: liste\.zeichenAendern\)[^]*SymbolZiel\(art: \.projekt, id: p\.id/);
+  assert.match(ziel, /\.modifier\(projektSymbol\(p\)\)[^]*func projektSymbol\(_ p: ProjektInfo\) -> SymbolMenue[^]*SymbolMenue\(titel: p\.name, da: liste\.zeichenAendern\)[^]*SymbolZiel\(art: \.projekt, id: p\.id/);
   assert.match(ui, /var projektListe: \[ProjektInfo\] \{\s+projektGruppen\.flatMap \{ \[\$0\.haupt\] \+ \$0\.bereiche \}/);
   assert.match(ui, /liste\.projektListe\.map \{ \(\$0\.id, \$0\.name, liste\.projektMarken\[\$0\.id\]/);
   assert.match(lies('Hubai/Geteiltes'), /sucht \? liste\.passendeProjekte : liste\.projektListe/);
@@ -91,12 +99,14 @@ test('Nur eine Projektkugel gleitet, ruhig und in der Suche bleibt sie am jeweil
   assert.equal(teile.match(/if marken\.laeuft, let gruppenKugel \{ gruppenKugel \}\s+else if marken\.laeuft \{ PulsKugel/g).length, 2);
 });
 
-test('Der Gruppenknopf hat eine große Tippfläche, Symbol, Pfeil und eine vollständige Ansage', () => {
+test('Hauptprojekt und Pfeil haben eigene Tippflächen, Symbol, Status und getrennte Ansagen', () => {
   const kopf = teile.slice(teile.indexOf('struct ProjektGruppenKopf:'), teile.indexOf('// MARK: - Schwebender Kopf'));
-  assert.match(kopf, /Button\(action: klappen\)[^]*ZeichenBild\.Feld[^]*ProjektIcon\(info: projekt/);
+  assert.deepEqual([...kopf.matchAll(/Button\(action: (\w+)\)/g)].map(m => m[1]), ['oeffnen', 'klappen']);
+  assert.match(kopf, /HStack\(spacing: 0\) \{\s+Button\(action: oeffnen\)[^]*ZeichenBild\.Feld[^]*ProjektIcon\(info: projekt[^]*Text\("Hauptprojekt"\)/);
   assert.match(kopf, /PulsKugel[^]*MarkenZahl[^]*offen \? "chevron\.down" : "chevron\.forward"/);
   assert.match(kopf, /minHeight: 56[^]*contentShape\(Rectangle\(\)\)/);
-  assert.match(kopf, /accessibilityLabel\(Text\(verbatim: "Projektgruppe " \+ projekt\.name\)\)[^]*"Aufgeklappt" : "Zugeklappt", marken\.gesprochen/);
+  assert.match(kopf, /accessibilityLabel\(Text\(verbatim: projekt\.name \+ ", Hauptprojekt"\)\)[^]*accessibilityValue\(marken\.gesprochen\)[^]*accessibilityHint\("Projektchat öffnen"\)/);
+  assert.match(kopf, /Button\(action: klappen\)[^]*frame\(width: 44, height: 56\)\.contentShape\(Rectangle\(\)\)[^]*accessibilityLabel\(Text\(verbatim: "Bereiche von " \+ projekt\.name\)\)[^]*"Aufgeklappt" : "Zugeklappt"/);
   assert.match(kopf, /accessibilityAddTraits\(hier \? \[\.isButton, \.isHeader, \.isSelected\]/);
 });
 
@@ -115,18 +125,19 @@ test('Echte Swift-Auswahl mit ruhenden Kindern, Suche, Gruppenwechsel und Sprung
     'let an = Marken(laeuft:true)',
     'let laufend = ["c":an,"b":an,"s":an,"u":an,"allein":an,"waise":an]',
     'func kugeln(_ bis: Int) -> [String:String] { w.kugelZiele(gruppen,bis:bis,marken:laufend) }',
-    'precondition(kugeln(50) == ["gruppe:h":"c","gruppe:u":"u"])',
-    'precondition(kugeln(1) == ["gruppe:h":"c"])',
+    'precondition(kugeln(50) == ["h":"c","u":"u"])',
+    'precondition(kugeln(1) == ["h":"c"])',
     'precondition(w.kugelZiele(gruppen,bis:50,marken:[:]).isEmpty)',
-    'precondition(ids(50) == ["gruppe:h","allein","gruppe:u","waise"])',
+    'precondition(ids(50) == ["h","allein","u","waise"])',
+    'guard case .kopf(let haupt) = w.zeilen(gruppen,bis:1)[0], haupt.haupt.id == "h" else { fatalError() }',
     'w.klappen("h")',
-    'precondition(kugeln(50) == ["c":"c","gruppe:u":"u"])',
+    'precondition(kugeln(50) == ["c":"c","u":"u"])',
     'precondition(ids(1).contains("b") && laufend["b"]?.laeuft == true)',
-    'precondition(ids(1) == ["gruppe:h","h","c","a","b"])',
-    'guard case .ziel(_, .haupt) = w.zeilen(gruppen,bis:1)[1] else { fatalError() }',
+    'precondition(ids(1) == ["h","c","a","b"])',
+    'guard case .kopf(let aufgeklappt) = w.zeilen(gruppen,bis:1)[0], aufgeklappt.haupt.id == "h", case .ziel(_, .bereich) = w.zeilen(gruppen,bis:1)[1] else { fatalError() }',
     'w.klappen("u"); w.klappen("h")',
-    'precondition(kugeln(50) == ["gruppe:h":"c","u":"u"])',
-    'precondition(ids(50) == ["gruppe:h","allein","gruppe:u","u","s","waise"])',
+    'precondition(kugeln(50) == ["h":"c","u":"u"])',
+    'precondition(ids(50) == ["h","allein","u","s","waise"] && laufend["s"]?.laeuft == true)',
     'let suche = alle.map { ProjektGruppe(haupt: $0) }',
     'precondition(w.kugelZiele(suche,bis:50,marken:laufend).isEmpty)',
     'precondition(w.zeilen(suche, bis: 50).map { $0.id } == alle.map { $0.id })',
@@ -137,7 +148,7 @@ test('Echte Swift-Auswahl mit ruhenden Kindern, Suche, Gruppenwechsel und Sprung
     'let ziele = gruppen.flatMap { [$0.haupt] + $0.bereiche }.map { ($0.id,marken[$0.id] ?? Marken()) }',
     'let ziel = Marken.naechstes(ziele,nach:nil)!',
     'precondition(ziel == "b" && w.zeigen(ziel,in:gruppen) == 0 && ids(1).last == ziel)',
-    'w.klappen("h"); precondition(w.zeigen("h",in:gruppen) == 0 && ids(1)[1] == "h")',
+    'w.klappen("h"); precondition(w.zeigen("h",in:gruppen) == 0 && ids(1).first == "h" && ids(1).last == "b")',
     'precondition(w.zeigen("weg",in:gruppen) == nil && w.zeigen("waise",in:gruppen) == 3)',
     'precondition(w.zeilen(ProjektGruppe.aus([p("h")]),bis:1).first?.id == "h")',
     'let davor = (0..<50).map { p(String($0)) }',
@@ -146,7 +157,7 @@ test('Echte Swift-Auswahl mit ruhenden Kindern, Suche, Gruppenwechsel und Sprung
     'let platz = w.zeigen("p79",in:lang)!',
     'precondition(platz == 50 && w.zeilen(lang,bis:50).count == 50)',
     'let offen = w.zeilen(lang,bis:(platz / 50 + 1) * 50).map { $0.id }',
-    'precondition(offen.count == 132 && Set(offen).count == offen.count && offen.last == "p79")',
+    'precondition(offen.count == 131 && Set(offen).count == offen.count && offen[50] == "x" && offen.last == "p79")',
     '} }'
   ].join('\n');
   const r = swiftLauf({ 'Projekte.swift': lies('Gemeinsam/ProjektInfo').split('#if canImport')[0], 'Probe.swift': probe });

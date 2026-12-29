@@ -605,16 +605,11 @@ struct Universum: View {
                 // Keine ausblendenden Inhalte im App-Umschalter.
                 Color.black.ignoresSafeArea().accessibilityHidden(true)
             } else if innen && (!eingang.erlaubt || !eingang.verbunden) {
-                VStack(spacing: 16) {
-                    if laedt { ProgressView("Netz laden …") }
-                    else {
-                        Label(eingang.erlaubt ? "Netz nicht erreichbar" : "Keine Berechtigung",
-                              systemImage: eingang.erlaubt ? "wifi.slash" : "lock.fill")
-                        Button("Erneut versuchen") { versuch += 1 }
-                    }
-                    if !imThread && !vonStartseite { Button("Zurück zur Kugel") { innen = false } }
-                    Button(rueckweg, action: uebersicht)
-                }.buttonStyle(.bordered)
+                Ladeansicht(sitzung: sitzung, laedt: laedt, erlaubt: eingang.erlaubt, ruhig: ruhig,
+                             rueckweg: rueckweg, uebersicht: uebersicht,
+                             zurKugel: imThread || vonStartseite ? nil : { innen = false },
+                             erneut: { versuch += 1 })
+                    .transition(ruhig ? .identity : .opacity)
             } else if innen {
                 netz
                     .id(sitzung)
@@ -677,6 +672,128 @@ struct Universum: View {
 
     private var empfangen: Bool { innen && sichtbar && phase == .active }
     private var rueckweg: String { vonStartseite ? "Zur Startseite" : (imThread ? "Zum Thread" : "Übersicht") }
+
+    enum Ladezustand: Hashable {
+        case laden, erneut, verbindung, gesperrt
+
+        init(laedt: Bool, erlaubt: Bool, neuerVersuch: Bool, fehlerSichtbar: Bool) {
+            if laedt || (erlaubt && !fehlerSichtbar) {
+                self = neuerVersuch ? .erneut : .laden
+            } else {
+                self = erlaubt ? .verbindung : .gesperrt
+            }
+        }
+
+        var titel: String {
+            switch self {
+            case .laden: return "Universum wird geladen …"
+            case .erneut: return "Neuer Versuch …"
+            case .verbindung: return "Keine Verbindung zum Universum"
+            case .gesperrt: return "Keine Berechtigung für das Universum"
+            }
+        }
+
+        var fehler: Bool { self == .verbindung || self == .gesperrt }
+    }
+
+    struct Ladeansicht: View {
+        let sitzung: UUID
+        let laedt: Bool
+        let erlaubt: Bool
+        let ruhig: Bool
+        let rueckweg: String
+        let uebersicht: () -> Void
+        let zurKugel: (() -> Void)?
+        let erneut: () -> Void
+        @State private var wiederholung: UUID? = nil
+        @State private var fehlerSichtbar = false
+        @AccessibilityFocusState private var meldungImFokus: Ladezustand?
+
+        var body: some View {
+            let neuerVersuch = wiederholung == sitzung
+            let lage = Ladezustand(laedt: laedt || neuerVersuch, erlaubt: erlaubt,
+                                    neuerVersuch: neuerVersuch, fehlerSichtbar: fehlerSichtbar)
+            VStack(spacing: 0) {
+                Button(rueckweg, action: uebersicht)
+                    .buttonStyle(Ruecktaste())
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                GeometryReader { platz in
+                    ScrollView {
+                        VStack(spacing: 20) {
+                            symbol(lage)
+                                .frame(minHeight: 44)
+                                .accessibilityHidden(true)
+                            Text(lage.titel)
+                                .font(.title2.weight(.semibold))
+                                .accessibilityAddTraits(.isHeader)
+                                .accessibilityFocused($meldungImFokus, equals: lage)
+                            if lage.fehler {
+                                Button {
+                                    wiederholung = sitzung
+                                    fehlerSichtbar = false
+                                    erneut()
+                                } label: {
+                                    Text("Erneut versuchen").frame(maxWidth: .infinity, minHeight: 44)
+                                }
+                                .buttonStyle(.borderedProminent).tint(.indigo)
+                            }
+                            if let zurKugel {
+                                Button("Zurück zur Kugel", action: zurKugel)
+                                    .buttonStyle(Ruecktaste())
+                            }
+                        }
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 380)
+                        .padding(20)
+                        .frame(maxWidth: .infinity, minHeight: platz.size.height, alignment: .center)
+                    }
+                }
+            }
+            .background {
+                RadialGradient(colors: [.white.opacity(0.13), .cyan.opacity(0.13),
+                                        .indigo.opacity(0.24), .clear],
+                               center: .init(x: 0.32, y: 0.25), startRadius: 0, endRadius: 360)
+                    .ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .onChange(of: lage) { meldungImFokus = $0 }
+            // Vor dem ersten Abruf sind Verbindung und Ladeflag noch beide aus.
+            // Nur die Fehlermeldung kurz zurückhalten, niemals den Rückweg.
+            .task(id: laedt || !erlaubt ? nil : sitzung) {
+                guard !laedt, erlaubt, !fehlerSichtbar else { return }
+                do { try await ContinuousClock().sleep(for: .milliseconds(180)) }
+                catch { return }
+                guard !Task.isCancelled else { return }
+                fehlerSichtbar = true
+            }
+        }
+
+        @ViewBuilder private func symbol(_ lage: Ladezustand) -> some View {
+            if !lage.fehler && !ruhig {
+                ProgressView().tint(.cyan).controlSize(.large)
+            } else {
+                Image(systemName: lage == .gesperrt ? "lock.fill" :
+                        (lage == .verbindung ? "wifi.slash" : "hourglass"))
+                    .font(.largeTitle).foregroundStyle(.cyan)
+            }
+        }
+
+        private struct Ruecktaste: ButtonStyle {
+            func makeBody(configuration: Configuration) -> some View {
+                HStack(spacing: 10) {
+                    Image(systemName: "chevron.backward").accessibilityHidden(true)
+                    configuration.label.fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.headline)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .background(.white.opacity(configuration.isPressed ? 0.24 : 0.12),
+                            in: RoundedRectangle(cornerRadius: 16))
+                .contentShape(Rectangle())
+            }
+        }
+    }
 
     private func leeren(gesperrt: Bool = false) {
         sitzung = UUID()
@@ -1322,6 +1439,23 @@ extension Universum {
 }
 
 #if DEBUG
+private struct UniversumLadeVorschau: PreviewProvider {
+    static var previews: some View {
+        Group {
+            Universum.Ladeansicht(sitzung: UUID(), laedt: true, erlaubt: true, ruhig: false,
+                rueckweg: "Zum Thread", uebersicht: {}, zurKugel: nil, erneut: {})
+            Universum.Ladeansicht(sitzung: UUID(), laedt: false, erlaubt: true, ruhig: true,
+                rueckweg: "Zur Startseite", uebersicht: {}, zurKugel: nil, erneut: {})
+                .environment(\.dynamicTypeSize, .accessibility5)
+            Universum.Ladeansicht(sitzung: UUID(), laedt: false, erlaubt: false, ruhig: true,
+                rueckweg: "Übersicht", uebersicht: {}, zurKugel: {}, erneut: {})
+                .environment(\.dynamicTypeSize, .accessibility3)
+        }
+        .background(Color.black).foregroundStyle(.white)
+        .previewLayout(.fixed(width: 320, height: 568))
+    }
+}
+
 // Isolierte Vorschau ohne Startseite, Netzabruf oder Bedienung von Geräten.
 private struct UniversumBereicheVorschau: PreviewProvider {
     typealias Daten = Universum.Freigabe

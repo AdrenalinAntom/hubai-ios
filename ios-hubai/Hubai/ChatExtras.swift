@@ -149,14 +149,14 @@ extension ProjektGruppe {
 /// Seiten zählen ganze Gruppen. Die Zeilen bleiben flach, damit auch ein
 /// noch nicht sichtbares Ziel eine eigene Scroll-ID hat.
 struct ProjektAuswahl {
-    enum Stufe { case einzeln, haupt, bereich }
+    enum Stufe { case einzeln, bereich }
     enum Zeile: Identifiable {
         case kopf(ProjektGruppe)
         case ziel(ProjektInfo, Stufe)
 
         var id: String {
             switch self {
-            case .kopf(let g): return "gruppe:" + g.haupt.id
+            case .kopf(let g): return g.haupt.id
             case .ziel(let p, _): return p.id
             }
         }
@@ -199,7 +199,6 @@ struct ProjektAuswahl {
             } else {
                 ausgabe.append(.kopf(g))
                 if offen.contains(g.haupt.id) {
-                    ausgabe.append(.ziel(g.haupt, .haupt))
                     ausgabe += g.bereiche.map { .ziel($0, .bereich) }
                 }
             }
@@ -383,7 +382,8 @@ final class ChatListe: ObservableObject {
         if ladeFehler { ladeFehler = false }
         threadAbruf &+= 1
         let nr = threadAbruf
-        let j = try? await HubaiAPI.post("projekt", ["pid": pid, "nurAufgaben": true, "mitBaustand": true, "mitBereichen": true, "mitVerbund": verbund], frist: 8)
+        let j = try? await HubaiAPI.post("projekt", ["pid": pid, "nurAufgaben": true, "mitBaustand": true, "mitBereichen": true,
+                                                   "mitVerbund": verbund, "mitBereichsThreads": verbund], frist: 8)
         guard nr == threadAbruf, !Task.isCancelled else { return }
         if !geladen { geladen = true }
         guard let j, j["id"] as? String == pid else {
@@ -585,6 +585,8 @@ struct ChatSeitenleiste: View {
     @Environment(\.accessibilityReduceMotion) private var systemRuhe
     private var gruppenRuhig: Bool { stil.wenigBewegung || systemRuhe }
     @State private var threadAnzahl = 50
+    @State private var gesamtverlauf = false
+    @State private var offeneBereiche: [String: Int] = [:]
     @State private var neuesProjekt = false
     @State private var symbolFuer: SymbolZiel?
     @State private var projektFehler: String?
@@ -656,7 +658,7 @@ struct ChatSeitenleiste: View {
             // Der Server kann nur die gesamte Liste quittieren. Solange
             // noch direkte Threads hinter „Mehr anzeigen“ liegen, bleiben
             // deren Hinweise beim nächsten Öffnen erhalten.
-            if let threads, !neu || liste.bereichsListe?.vollstaendig(threads, bis: threadAnzahl, aktuell: aktuell) != false {
+            if appAktiv, let threads, !neu || liste.bereichsListe?.ansicht(gesamt: gesamtverlauf).vollstaendig(threads, bis: threadAnzahl, aktuell: aktuell) != false {
                 liste.threadsGesehen(threads)
             }
         }
@@ -664,7 +666,14 @@ struct ChatSeitenleiste: View {
         .task(id: laufSichtbar) { if !neu { await liste.laeufeBeobachten(sichtbar: laufSichtbar) } }
         .task(id: suchlauf) { await liste.trefferLaden(suchlauf, chats: chatsSuchen) }
         .sheet(item: $symbolFuer) { z in
-            SymbolBlatt(ziel: z, stil: stil) { Task { if let threads { await liste.threadsLaden(threads, verbund: neu) } else { await liste.laden(nachAenderung: true) } } }
+            SymbolBlatt(ziel: z, stil: stil) {
+                Task {
+                    if let threads {
+                        guard appAktiv else { return }
+                        await liste.threadsLaden(threads, verbund: neu)
+                    } else { await liste.laden(nachAenderung: true) }
+                }
+            }
         }
         .alert("Umbenennen", isPresented: Binding(get: { umbenennen != nil }, set: { if !$0 { umbenennen = nil } }), presenting: umbenennen) { c in
             TextField("Name", text: $neuerName)
@@ -818,24 +827,24 @@ struct ChatSeitenleiste: View {
 // MARK: Neues Aussehen (Antonius 25.12.): bei Chats nur Chats, bei Projekten nur Projekte. Eine Zeile ist ein Titel, rechts höchstens Kugel und Zahl.
 extension ChatSeitenleiste {
     private var zielListe: BereichsListe? {
-        guard let blick = liste.bereichsListe, blick.hauptBekannt else { return nil }
+        guard appAktiv, let blick = liste.bereichsListe, blick.pid == threads, blick.hauptBekannt else { return nil }
         return blick
     }
 
-    private func zielOeffnen(_ ziel: BereichsListe.Ziel) {
+    private func zielOeffnen(_ ziel: BereichsListe.Ziel, imBereich id: String? = nil) {
         guard appAktiv, let blick = liste.bereichsListe, blick.pid == threads else { return }
         if ChatOrt(ziel.id).pid != blick.pid && !blick.hauptBekannt { return }
-        let frisch = ziel.istKoordinator
-            ? blick.bereiche.first { $0.koordinator.id == ziel.id }?.koordinator
-            : blick.verlauf.first { $0.id == ziel.id }
-        if let frisch { waehlen(frisch.id, frisch.titel) }
+        if let frisch = blick.ziel(ziel, imBereich: id) { waehlen(frisch.id, frisch.titel) }
     }
 
     private var kopf: some View {
         HStack(spacing: 10) {
             if let threads {
                 Hauptziel(liste: zielListe, pid: threads, name: liste.projektName,
-                          aktuell: aktuell, stil: stil, waehlen: waehlen, schliessen: schliessen)
+                          aktuell: aktuell, stil: stil, waehlen: { id, _ in
+                    guard let blick = zielListe, id == "projekt:" + (blick.haupt?.id ?? threads) else { return }
+                    waehlen(id, blick.haupt?.name ?? liste.projektName)
+                }, schliessen: schliessen)
             } else {
                 ListenUmschalter(projekte: Binding(get: { zeigtProjekte }, set: { projekteAuf = $0; aufgetreten = true; suchFokus = false; liste.suchen("") }),
                                  chatsMarken: liste.chatsMarken, projekteMarken: liste.projekteMarken, stil: stil) { weiterSpringen() }
@@ -888,7 +897,8 @@ extension ChatSeitenleiste {
 
     /// Die direkten Projektchats bleiben getrennt von den Arbeitsthreads.
     /// Für fremde Ziele gilt hier dieselbe geprüfte Zuordnung wie im Verlauf.
-    @ViewBuilder private func projektChats(_ blick: BereichsListe, _ threads: String) -> some View {
+    @ViewBuilder private func projektChats(_ quelle: BereichsListe, _ threads: String) -> some View {
+        let blick = quelle.ansicht(gesamt: gesamtverlauf)
         if let haupt = blick.haupt {
             let id = "projekt:" + threads
             ListenZeile(titel: "Bereich · " + liste.projektName, marken: liste.koordinator, stil: stil, hier: aktuell == id) {
@@ -898,7 +908,19 @@ extension ChatSeitenleiste {
             .padding(.horizontal, 8)
             .accessibilityHint(aktuell == id ? "Seitenleiste schließen" : "Projektchat öffnen")
         }
-        if !blick.bereiche.isEmpty {
+        if blick.hatGesamtverlauf {
+            Toggle("Gesamtverlauf", isOn: $gesamtverlauf)
+                .frame(minHeight: 44).padding(.horizontal, 22)
+                .accessibilityHint("Threads aller Bereiche gemeinsam anzeigen")
+        }
+        if blick.haupt == nil && !blick.bereiche.isEmpty && !(blick.hatGesamtverlauf && gesamtverlauf) {
+            ForEach(blick.bereiche) { b in
+                bereich(b)
+            }
+            gruppenLinie
+            Text("Eigene Threads").font(.caption.weight(.semibold))
+                .padding(.horizontal, 22).accessibilityAddTraits(.isHeader)
+        } else if !blick.bereiche.isEmpty {
             let hinweis = blick.bereiche.contains { !$0.koordinator.marken.gesprochen.isEmpty || !$0.marken.gesprochen.isEmpty }
             DisclosureGroup {
                 ForEach(blick.bereiche) { b in
@@ -933,6 +955,35 @@ extension ChatSeitenleiste {
                     .fixedSize(horizontal: false, vertical: true).frame(minHeight: 44)
             }
             .padding(.horizontal, 22)
+        }
+    }
+
+    @ViewBuilder private func bereich(_ b: BereichsListe.Bereich) -> some View {
+        let umfang = offeneBereiche[b.id]
+        Bereichskopf(bereich: b, offen: umfang != nil, stil: stil, oeffnen: {
+            zielOeffnen(b.koordinator, imBereich: b.id)
+        }, klappen: {
+            guard let blick = zielListe, blick.ziel(b.koordinator, imBereich: b.id) != nil else { return }
+            offeneBereiche[b.id] = offeneBereiche[b.id] == nil ? 10 : nil
+        })
+        .padding(.horizontal, 8)
+        if let umfang {
+            if b.zweig.isEmpty {
+                leer("Hier sind keine Threads sichtbar. Tippe auf den Namen, um den Bereich zu öffnen.")
+            }
+            ForEach(b.zweig.prefix(umfang)) { z in
+                BereichsThread(ziel: z, stil: stil) { zielOeffnen(z, imBereich: b.id) }
+                    .padding(.horizontal, 8)
+            }
+            if b.zweig.count > umfang {
+                let weitere = b.weitere(ab: umfang)
+                ListenZeile(titel: "Mehr anzeigen", marken: weitere, stil: stil) {
+                    guard offeneBereiche[b.id] == umfang else { return }
+                    offeneBereiche[b.id] = umfang + 50
+                }
+                .padding(.horizontal, 8)
+                .accessibilityHint(Text(verbatim: "Mehr Threads in " + b.name + " anzeigen"))
+            }
         }
     }
 
@@ -980,7 +1031,7 @@ extension ChatSeitenleiste {
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
         }
-        if let blick = liste.bereichsListe {
+        if let blick = liste.bereichsListe?.ansicht(gesamt: gesamtverlauf) {
             let bis = blick.anzahl(threadAnzahl)
             let seite = blick.seite(bis: bis, aktuell: aktuell)
             ForEach(Array(seite.enumerated()), id: \.element.id) { nr, z in
@@ -1011,7 +1062,12 @@ extension ChatSeitenleiste {
 
     private func direkteZeile(_ t: ThreadEintrag, pid: String, nr: Int, symbole: Bool, trenner: Bool) -> some View {
         let hier = ChatOrt(aktuell)
-        return gleitend(ListenZeile(titel: t.titel, marken: t.marken, stil: stil, hier: hier.pid == pid && hier.tid == t.id, fund: t.hinweis, zeichen: t.zeichen, mitZeichen: symbole, trenner: trenner) { waehlen("projekt:" + pid + "/" + t.id, t.titel) }
+        return gleitend(ListenZeile(titel: t.titel, marken: t.marken, stil: stil, hier: hier.pid == pid && hier.tid == t.id, fund: t.hinweis, zeichen: t.zeichen, mitZeichen: symbole, trenner: trenner) {
+                    guard appAktiv, threads == pid, let i = liste.threadPosition[t.id],
+                          let zeilen = liste.threads, zeilen.indices.contains(i), zeilen[i].id == t.id else { return }
+                    let t = zeilen[i]
+                    waehlen("projekt:" + pid + "/" + t.id, t.titel)
+                }
                 .modifier(SymbolMenue(titel: t.titel, da: liste.zeichenAendern) { symbolFuer = SymbolZiel(art: .thread, id: "projekt:" + pid + "/" + t.id, titel: t.titel, zeichen: t.zeichen) }), nr)
     }
 
@@ -1052,19 +1108,26 @@ extension ChatSeitenleiste {
         case .kopf(let g):
             let p = g.haupt
             let offen = auswahl.offen.contains(p.id)
-            let hier = !offen && (p.id == pid || g.bereiche.contains { $0.id == pid })
+            let hier = p.id == pid || (!offen && g.bereiche.contains { $0.id == pid })
             ProjektGruppenKopf(projekt: p, zeichen: liste.projektZeichen[p.id], stil: stil, offen: offen, hier: hier,
-                               marken: offen ? Marken() : g.summe(liste.projektMarken), gruppenKugel: kugel) {
+                               gemeint: gemeint == p.id, marken: offen ? liste.projektMarken[p.id] ?? Marken() : g.summe(liste.projektMarken),
+                               gruppenKugel: kugel, oeffnen: { waehlen("projekt:" + p.id, p.name) }) {
                 aufgetreten = true
                 withAnimation(gruppenRuhig ? nil : .easeInOut(duration: 0.34)) { auswahl.klappen(p.id) }
             }
+            .modifier(projektSymbol(p))
         case .ziel(let p, let stufe):
             ListenZeile(titel: p.name, marken: liste.projektMarken[p.id] ?? Marken(), stil: stil, hier: pid == p.id,
-                        fund: stufe == .haupt ? "Hauptprojekt" : nil,
                         zeichen: liste.projektZeichen[p.id], mitZeichen: !liste.projektZeichen.isEmpty,
                         gruppenKugel: kugel, trenner: trenner, gemeint: gemeint == p.id) { waehlen("projekt:" + p.id, p.name) }
-                .modifier(SymbolMenue(titel: p.name, da: liste.zeichenAendern) { symbolFuer = SymbolZiel(art: .projekt, id: p.id, titel: p.name, zeichen: liste.projektZeichen[p.id]) })
+                .modifier(projektSymbol(p))
                 .padding(.leading, stufe == .einzeln ? 0 : 20)
+        }
+    }
+
+    private func projektSymbol(_ p: ProjektInfo) -> SymbolMenue {
+        SymbolMenue(titel: p.name, da: liste.zeichenAendern) {
+            symbolFuer = SymbolZiel(art: .projekt, id: p.id, titel: p.name, zeichen: liste.projektZeichen[p.id])
         }
     }
 

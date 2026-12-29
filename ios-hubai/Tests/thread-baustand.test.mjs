@@ -213,12 +213,8 @@ ${ziel}
 test('Bereiche und direkte Threads bleiben getrennt. Aktivität und Zeit gelten über alle Bereiche.', t => {
   const r = swiftLauf({'Bereiche.swift':bereiche.split('#if canImport')[0], 'Probe.swift': `import Foundation
 ${zielTyp}
-struct Marken {
-  var laeuft: Bool
-  var eine: Int?
-  var neu=0, fehler=0
-  init(_ d: Any?) { let m=d as? [String:Any]; neu=m?["neu"] as? Int ?? 0; fehler=m?["fehler"] as? Int ?? 0; eine = m?["frage"] as? Int ?? (neu+fehler>0 ? 1 : nil); laeuft = (d as? [String:Any])?["laeuft"] as? Bool ?? false }
-}
+enum ChatNachricht { static func ganz(_ wert: Any?) -> Int? { wert as? Int } }
+${readFileSync(new URL('../Hubai/Bausteine.swift',import.meta.url),'utf8').match(/struct Marken: Equatable \{[\s\S]*?\n\}/)[0]}
 @main struct Probe {
   static func main() {
     func thread(_ id: String, _ ms: Double, _ aktiv: Bool = false) -> [String:Any] {

@@ -214,46 +214,61 @@ struct ListenUmschalter: View {
     }
 }
 
-/// Die ganze Kopfzeile klappt die Projekte auf. Nur die Ziele darunter öffnen Chats.
+/// Der Name führt immer zum Hauptchat. Der Pfeil schaltet nur die Bereiche um.
 struct ProjektGruppenKopf: View {
     let projekt: ProjektInfo
     let zeichen: Zeichen?
     let stil: ChatStil
-    let offen, hier: Bool
+    let offen, hier, gemeint: Bool
     let marken: Marken
     let gruppenKugel: GruppenKugel?
+    let oeffnen: () -> Void
     let klappen: () -> Void
     @Environment(\.dynamicTypeSize) private var schrift
     @ScaledMetric(relativeTo: .body) private var groesse: CGFloat = 32
 
     var body: some View {
         let symbol = min(groesse, 44)
-        Button(action: klappen) {
-            HStack(spacing: 10) {
-                if let zeichen { ZeichenBild.Feld(zeichen: zeichen, hell: stil.hell, groesse: symbol) }
-                else { ProjektIcon(info: projekt, groesse: symbol) }
-                Text(verbatim: projekt.name).font(.body.weight(.semibold)).foregroundColor(stil.text)
-                    .lineLimit(schrift.isAccessibilitySize ? nil : 2).multilineTextAlignment(.leading)
+        HStack(spacing: 0) {
+            Button(action: oeffnen) {
+                HStack(spacing: 8) {
+                    if !schrift.isAccessibilitySize {
+                        if let zeichen { ZeichenBild.Feld(zeichen: zeichen, hell: stil.hell, groesse: symbol) }
+                        else { ProjektIcon(info: projekt, groesse: symbol) }
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: projekt.name).font(.body.weight(.semibold)).foregroundColor(stil.text)
+                            .lineLimit(schrift.isAccessibilitySize ? nil : 2)
+                        Text("Hauptprojekt").font(.caption).foregroundColor(stil.leise)
+                        if let p = marken.prozent { DuennerBalken(prozent: p, stil: stil).frame(maxWidth: 160) }
+                    }
+                    .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if marken.laeuft, let gruppenKugel { gruppenKugel }
-                else if marken.laeuft { PulsKugel(wenigBewegung: stil.wenigBewegung) }
-                MarkenZahl(marken: marken, stil: stil)
+                    if marken.laeuft, let gruppenKugel { gruppenKugel }
+                    else if marken.laeuft { PulsKugel(wenigBewegung: stil.wenigBewegung) }
+                    MarkenZahl(marken: marken, stil: stil)
+                }
+                .padding(.leading, 14).padding(.vertical, 7)
+                .frame(maxWidth: .infinity, minHeight: 56)
+                .contentShape(Rectangle())
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: projekt.name + ", Hauptprojekt"))
+            .accessibilityValue(marken.gesprochen)
+            .accessibilityHint("Projektchat öffnen")
+            .accessibilityAddTraits(hier ? [.isButton, .isHeader, .isSelected] : [.isButton, .isHeader])
+            Button(action: klappen) {
                 Image(systemName: offen ? "chevron.down" : "chevron.forward")
                     .font(.subheadline.weight(.semibold)).foregroundColor(stil.leise)
+                    .frame(width: 44, height: 56).contentShape(Rectangle())
             }
-            .padding(.horizontal, 14).padding(.vertical, 9)
-            .frame(maxWidth: .infinity, minHeight: 56)
-            .background(RoundedRectangle(cornerRadius: stil.eckig ? 8 : 16, style: .continuous)
-                .fill(hier ? stil.fl2 : Color.clear).padding(.vertical, 2))
-            .contentShape(Rectangle())
+            .accessibilityLabel(Text(verbatim: "Bereiche von " + projekt.name))
+            .accessibilityValue(offen ? "Aufgeklappt" : "Zugeklappt")
+            .accessibilityHint(offen ? "Bereiche ausblenden" : "Bereiche anzeigen")
         }
+        .background(RoundedRectangle(cornerRadius: stil.eckig ? 8 : 16, style: .continuous)
+            .fill(gemeint ? stil.akzent.opacity(0.16) : hier ? stil.fl2 : Color.clear).padding(.vertical, 2))
         .buttonStyle(DruckStil(ruhig: stil.wenigBewegung, skala: 0.98))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: "Projektgruppe " + projekt.name))
-        .accessibilityValue(Text(verbatim: [offen ? "Aufgeklappt" : "Zugeklappt", marken.gesprochen]
-            .filter { !$0.isEmpty }.joined(separator: ", ")))
-        .accessibilityHint(offen ? "Projekte ausblenden" : "Projekte anzeigen")
-        .accessibilityAddTraits(hier ? [.isButton, .isHeader, .isSelected] : [.isButton, .isHeader])
     }
 }
 
@@ -416,16 +431,18 @@ struct ThreadBogen: View {
         let marken = Marken(frage: threads.filter(\.frage).count)
         let text = threads.count == 1 ? "1 Thread" : "\(threads.count) Threads"
         Button(action: oeffnen) {
-            HStack(spacing: 8) {
-                Bogen().stroke(stil.leise.opacity(0.7), style: StrokeStyle(lineWidth: 1.5, lineCap: .round)).frame(width: 14, height: 14).offset(y: 6)
+            HStack(alignment: stil.neu ? .bottom : .center, spacing: 8) {
+                Bogen().stroke(stil.leise.opacity(0.7), style: StrokeStyle(lineWidth: 1.5, lineCap: .round)).frame(width: 14, height: 14).offset(y: stil.neu ? 0 : 6)
                 Text(text).font(.subheadline).foregroundColor(stil.leise)
+                    .padding(.bottom, stil.neu ? 2 : 0)
                 MarkenZahl(marken: marken, stil: stil)
+                    .padding(.bottom, stil.neu ? 2 : 0)
             }
             .padding(.leading, 22).padding(.trailing, 12)
-            .frame(minHeight: 44).contentShape(Rectangle())
+            .frame(minHeight: 44, alignment: stil.neu ? .bottom : .center).contentShape(Rectangle())
         }
         .buttonStyle(DruckStil(ruhig: stil.wenigBewegung))
-        .padding(.bottom, -14)   // sitzt direkt auf der Antwort darunter
+        .padding(.bottom, stil.neu ? -12 : -14) // Nur den Zeilenabstand aufheben.
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(text).accessibilityValue(marken.gesprochen)
         .accessibilityHint(threads.count == 1 ? "Öffnet den Thread" : "Öffnet die Threads")

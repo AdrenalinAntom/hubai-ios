@@ -57,12 +57,13 @@ enum HubaiAPI {
     }
 
     /// Datei in die Ablage (Ordner Eingang), Antwort: abgelegter Pfad
-    static func hochladen(_ daten: Data, name: String) async throws -> String {
+    static func hochladen(_ daten: Data, name: String, kennung: UUID? = nil) async throws -> String {
         var k = URLComponents(url: basis.appendingPathComponent("z/hochladen"), resolvingAgainstBaseURL: false)!
         k.queryItems = [URLQueryItem(name: "ordner", value: "Eingang"), URLQueryItem(name: "name", value: name)]
         var r = URLRequest(url: k.url!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 120)
         r.httpMethod = "POST"
         r.setValue("1", forHTTPHeaderField: "x-zentrale")
+        if let kennung { r.setValue(kennung.uuidString, forHTTPHeaderField: "x-hubai-upload") }
         r.httpBody = daten
         let (d, antwort) = try await URLSession.shared.data(for: r)
         let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] ?? [:]
@@ -2655,8 +2656,11 @@ private struct AnhangEntwurf: Identifiable {
     var pfad: String?
     var daten: Data?
     var bild: UIImage?
+    // Nach einer verlorenen Antwort erwartet der Server dieselbe Kennung und denselben Namen.
+    var medienname: String?
     var fehler: String?
     var zuGross = false
+    var neuWaehlen = false
 }
 
 // Nachrichten-IDs sind nur innerhalb eines Chats eindeutig. Der alte Bestand
@@ -4670,7 +4674,8 @@ struct ChatAnsicht: View {
             }
             ForEach(anhangEntwuerfe) { teil in
                 if let fehler = teil.fehler, let i = anhangEntwuerfe.firstIndex(where: { $0.id == teil.id }) {
-                    Text(verbatim: "Anhang \(i + 1) · " + fehler + (teil.zuGross ? " Bitte entfernen oder verkleinern." : " Zum Wiederholen antippen oder entfernen."))
+                    let hinweis = teil.zuGross ? " Bitte entfernen oder verkleinern." : " Zum Wiederholen antippen oder entfernen."
+                    Text(verbatim: "Anhang \(i + 1) · " + fehler + (teil.neuWaehlen ? "" : hinweis))
                 }
             }
         }
@@ -5250,10 +5255,11 @@ struct ChatAnsicht: View {
         } else if let index = anhangEntwuerfe.firstIndex(where: { $0.id == teil.id }) {
             let nummer = index + 1
             let name = teil.datei?.lastPathComponent ?? "Medium"
-            let aktion = teil.fehler != nil ? "erneut hochladen" :
+            let aktion = teil.neuWaehlen ? "neu auswählen" : teil.fehler != nil ? "erneut hochladen" :
                 (teil.bild == nil ? "wird geladen" : "wird hochgeladen, vergrößern")
-            anhangPaar(name, aktion, hoehe, abstand, nummer: nummer, mitDetails: teil.datei != nil, oeffnen: {
+            anhangPaar(name, aktion, hoehe, abstand, nummer: nummer, mitDetails: teil.datei != nil, gesperrt: teil.neuWaehlen, oeffnen: {
                 guard let i = anhangEntwuerfe.firstIndex(where: { $0.id == teil.id && $0.pfad == nil }),
+                      !anhangEntwuerfe[i].neuWaehlen,
                       anhangEntwuerfe[i].fehler == teil.fehler else { return }
                 if teil.fehler != nil {
                     anhangEntwuerfe[i].fehler = nil
@@ -5274,7 +5280,7 @@ struct ChatAnsicht: View {
                     VStack(spacing: 1) {
                         if teil.fehler != nil {
                             HStack(spacing: 2) {
-                                Image(systemName: "arrow.clockwise.circle.fill").font(.system(size: 22))
+                                Image(systemName: teil.neuWaehlen ? "exclamationmark.triangle.fill" : "arrow.clockwise.circle.fill").font(.system(size: 22))
                                 Text(verbatim: String(nummer)).font(.system(size: 15, weight: .bold)).monospacedDigit()
                             }
                             .fixedSize().padding(.leading, 2).padding(.trailing, 6).padding(.vertical, 2)
@@ -5293,7 +5299,7 @@ struct ChatAnsicht: View {
     }
 
     private func anhangPaar<Inhalt: View>(_ name: String, _ aktion: String, _ hoehe: CGFloat, _ abstand: CGFloat,
-                                          ordner: String = "", nummer: Int? = nil, mitDetails: Bool = true,
+                                          ordner: String = "", nummer: Int? = nil, mitDetails: Bool = true, gesperrt: Bool = false,
                                           oeffnen: @escaping () -> Void, entfernen: @escaping () -> Void,
                                           @ViewBuilder inhalt: () -> Inhalt) -> some View {
         let platz = nummer.map { "Anhang \($0), " } ?? ""
@@ -5305,6 +5311,7 @@ struct ChatAnsicht: View {
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("\(bezeichnung), \(aktion)")
+            .disabled(gesperrt)
             .contextMenu {
                 if mitDetails {
                     Button {
@@ -5435,7 +5442,7 @@ struct ChatAnsicht: View {
                         defer { if zugriff { u.stopAccessingSecurityScopedResource() } }
                         let daten = try await anhangLesen(teil.id) { try AnhangImport.lesen(u) }
                         guard anhangEntwuerfe.contains(where: { $0.id == teil.id }) else { continue }
-                        pfad = try await HubaiAPI.hochladen(daten, name: u.lastPathComponent)
+                        pfad = try await HubaiAPI.hochladen(daten, name: u.lastPathComponent, kennung: teil.id)
                     } else {
                         pfad = try await fotoLaden(teil)
                     }
@@ -5452,6 +5459,11 @@ struct ChatAnsicht: View {
                     anhangEntwuerfe[i].fehler = teil.datei.map { "\($0.lastPathComponent) – \(error.localizedDescription)" }
                         ?? (error as? AnhangImport)?.errorDescription
                         ?? "Anhang konnte nicht geladen werden."
+                    let fehler = error as NSError
+                    if fehler.domain == "Hubai", fehler.code == 409 {
+                        anhangEntwuerfe[i].fehler = "Bitte entferne diesen Anhang und wähle ihn neu aus."
+                        anhangEntwuerfe[i].neuWaehlen = true
+                    }
                     if let grund = error as? AnhangImport {
                         anhangEntwuerfe[i].zuGross = grund == .zuGross
                         Ansage.sagen("Anhang \(i + 1). " + grund.localizedDescription)
@@ -5488,8 +5500,10 @@ struct ChatAnsicht: View {
         anhangEntwuerfe[i].daten = daten
         anhangEntwuerfe[i].bild = klein
         let kennung = String(teil.id.uuidString.prefix(8))
-        let name = (video ? "Video " : "Foto ") + Self.stempel() + "-" + kennung + (video ? ".mov" : ".jpg")
-        return try await HubaiAPI.hochladen(daten, name: name)
+        let name = anhangEntwuerfe[i].medienname
+            ?? ((video ? "Video " : "Foto ") + Self.stempel() + "-" + kennung + (video ? ".mov" : ".jpg"))
+        anhangEntwuerfe[i].medienname = name
+        return try await HubaiAPI.hochladen(daten, name: name, kennung: teil.id)
     }
 
     private func fotoHochladen(_ item: PhotosPickerItem) async {

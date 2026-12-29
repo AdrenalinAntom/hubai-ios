@@ -996,9 +996,12 @@ struct Universum: View {
                     }.buttonStyle(.plain).accessibilityHint("Zurück zum Thread").transition(.identity)
                 } else if imThread && weg.isEmpty && begriff.isEmpty && !nurAktiv {
                     Text("Kein bestätigter Thread verfügbar").font(.footnote).foregroundStyle(.secondary)
-                } else if !imThread && weg.isEmpty && begriff.isEmpty && !nurAktiv && quelle == nil {
-                    Text("Einzelne Geräte, Räume, Projekte und Dateien sind hier noch nicht verfügbar.")
+                } else if !imThread && weg.isEmpty && begriff.isEmpty && !nurAktiv && quelle == nil && bereichAktuell {
+                    Text("Tippe in einem Projektthread oben auf den Titel und wähle „Universum“.\nEinzelne Geräte, Räume und Dateien sind hier noch nicht verfügbar.")
                         .font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .transition(.identity)
                 }
                 // Eine ausstehende Bestätigung entfernt nur die Inhalte.
                 // Neue oder entzogene Rechte ersetzen auch den Bedienzustand.

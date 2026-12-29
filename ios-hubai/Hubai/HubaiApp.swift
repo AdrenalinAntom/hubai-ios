@@ -314,6 +314,11 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         deckel.image = nil
         frei = false
         leiste.isUserInteractionEnabled = false
+        // Keine alte Universum-Ansicht während der erneuten Zugangsprüfung.
+        if let blatt = startUniversum {
+            blatt.viewIfLoaded?.isHidden = true
+            blatt.dismiss(animated: false)
+        }
     }
 
     func fortsetzen(_ schutz: UIView) {
@@ -612,6 +617,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         // Feste App-Seite (Antonius 27.11.: „lässt sich immer noch easy verschieben … Gefühl, ich nutze einen Browser“):
         // die Seite weiß schon vor dem ersten Zeichnen, dass sie in der App läuft, und baut sich als feste Oberfläche auf
         cfg.userContentController.addUserScript(WKUserScript(source: "document.documentElement.classList.add('nativ','fest');window.HUBAI_HUELLE=10;window.HUBAI_MIKRO_ID=true;window.HUBAI_EINCHAT=1;", injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        cfg.userContentController.addUserScript(WKUserScript(source: "window.HUBAI_UNIVERSUM=1;", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // App-gebundene Domain (Info.plist WKAppBoundDomains): erlaubt den Service Worker, der die Oberfläche auf dem iPhone speichert
         if #available(iOS 14.0, *) { cfg.limitsNavigationsToAppBoundDomains = true }
         cfg.userContentController.addUserScript(WKUserScript(source: Uebergabe.skript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -657,7 +663,7 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         leiste.lang = { [weak self] in self?.uebergabe("lang") }
         leiste.fabMenue = { [weak self] art in self?.uebergabe("fab", art) }
         leiste.verdeckt = { [weak self] in
-            guard let oben = self?.presentedViewController, oben is ChatController || oben is KugelGespräch else { return false }
+            guard let oben = self?.presentedViewController, oben is ChatController || oben is KugelGespräch || oben is StartUniversum else { return false }
             return !oben.isBeingPresented && !oben.isBeingDismissed
         }
         view.addSubview(leiste)
@@ -1309,6 +1315,12 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
                 }
                 self.chatOeffnen(d, chat: chat, anfrage: anfrage)
             }
+        case "universum-start":
+            // id ist der interne Antwortschlüssel. Die Startseite kennt
+            // nur die von Rueckmeldungen.beginnen geprüfte Webnummer.
+            guard let id, let webID = d["id"] as? String else { return }
+            let ort = StartUniversum.kugel(d, in: web.bounds).map { web.convert($0, to: nil) }
+            universumOeffnen(id, webID: webID, ort: ort)
         case "live-start":
             // Blase auf der Seite gedrückt gehalten: gleich das Gespräch, ohne den neuen Chat davor (Antonius 25.12.)
             var ort: CGRect?
@@ -1456,6 +1468,59 @@ final class HubaiController: UIViewController, WKNavigationDelegate, WKUIDelegat
         vc.popoverPresentationController?.sourceRect = CGRect(x: oben.view.bounds.midX, y: oben.view.bounds.maxY - 80, width: 1, height: 1)
         vc.completionWithItemsHandler = { _, ok, _, _ in fertig?(ok) }
         oben.present(vc, animated: true)
+    }
+
+    private weak var startUniversum: UIViewController?
+
+    private var universumMoeglich: Bool {
+        leiste.neu && geladen && nimmtWeitereZieleAn && !chatWechsel &&
+        presentedViewController == nil && linkLaeuft == nil && viewIfLoaded?.window != nil
+    }
+
+    private func universumOeffnen(_ id: String, webID: String, ort: CGRect?) {
+        guard universumMoeglich else { fehler(id, "Gerade nicht möglich"); return }
+        chatWechsel = true
+        uebergabe("chat", "universum") { [weak self] ok in
+            guard let self else { return }
+            self.chatWechsel = false
+            guard ok, self.universumMoeglich else {
+                self.fehler(id, "Startseite nicht bereit")
+                self.weitergeben()
+                return
+            }
+            self.view.endEditing(true)
+            let ruhig = self.leiste.ruhig || UIAccessibility.isReduceMotionEnabled || ort == nil
+            let inhalt = Universum(sichtbar: true, sprache: {},
+                uebersicht: { [weak self] in self?.universumZu() },
+                einstellungen: { [weak self] in self?.universumZu(einstellungen: true) },
+                ohneBewegung: ruhig, zugang: Universum.Bereichszugang(), vonStartseite: true)
+            let blatt = StartUniversum(inhalt, ort: ort)
+            let dokument = self.seite
+            blatt.geschlossen = { [weak self] in
+                guard let self, self.seite == dokument else { return }
+                self.js("window.hubaiUniversumZu?.(" + Self.jsText(webID) + ")")
+            }
+            self.startUniversum = blatt
+            self.present(blatt, animated: !ruhig) { [weak blatt] in
+                // Pause noch während der Einblendung. UIKit kann dann das
+                // erste Schließen ablehnen. Kein unsichtbares Blatt behalten.
+                if let blatt, blatt.viewIfLoaded?.isHidden == true, !blatt.isBeingDismissed {
+                    blatt.dismiss(animated: false)
+                }
+            }
+            self.antwort(id, [:])
+        }
+    }
+
+    private func universumZu(einstellungen: Bool = false) {
+        guard let blatt = startUniversum, presentedViewController === blatt,
+              !blatt.isBeingDismissed else { return }
+        let bewegt = !leiste.ruhig && !UIAccessibility.isReduceMotionEnabled && (blatt as? StartUniversum)?.ort != nil
+        blatt.dismiss(animated: bewegt) { [weak self] in
+            guard let self else { return }
+            if einstellungen { self.uebergabe("leiste", #"{"b":"kikonten"}"#) }
+            self.weitergeben()
+        }
     }
 
     /// ort (im Fenster): Kugel auf der Seite, von dort wächst das Gespräch auf. Sonst aus der Leiste.

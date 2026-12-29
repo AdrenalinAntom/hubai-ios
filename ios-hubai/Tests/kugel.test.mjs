@@ -42,7 +42,7 @@ test('Verdeckt oder weggescrollt zeichnet die Kugel nicht, und Fehlschläge halt
   assert.match(swift, /&& fehlschlaege < 3\s/);
   assert.match(swift, /selector\(neuVersuchen\), name: UIApplication\.didBecomeActiveNotification/);
   const app = readFileSync(new URL('../Hubai/HubaiApp.swift', import.meta.url), 'utf8');
-  assert.match(app, /leiste\.verdeckt = \{ \[weak self\] in\s+guard let oben = self\?\.presentedViewController, oben is ChatController \|\| oben is KugelGespräch else \{ return false \}\s+return !oben\.isBeingPresented && !oben\.isBeingDismissed/);
+  assert.match(app, /leiste\.verdeckt = \{ \[weak self\] in\s+guard let oben = self\?\.presentedViewController, oben is ChatController \|\| oben is KugelGespräch \|\| oben is StartUniversum else \{ return false \}\s+return !oben\.isBeingPresented && !oben\.isBeingDismissed/);
 });
 
 test('Das feste Bild weicht erst, wenn die Grafikkarte drei Bilder wirklich fertig hat', () => {

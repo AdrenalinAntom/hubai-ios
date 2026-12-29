@@ -566,6 +566,7 @@ struct Universum: View {
 
     var ohneBewegung = false
     @ObservedObject var zugang: Bereichszugang
+    var vonStartseite = false
     var imThread = false
     var thread: Threadstand? = nil
     @State private var weckzeit = ContinuousClock.now
@@ -600,7 +601,7 @@ struct Universum: View {
             LinearGradient(colors: [Color(red: 0.07, green: 0.10, blue: 0.22), .black],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
                 .ignoresSafeArea()
-            if (innen || imThread) && !empfangen {
+            if (innen || imThread || vonStartseite) && !empfangen {
                 // Keine ausblendenden Inhalte im App-Umschalter.
                 Color.black.ignoresSafeArea().accessibilityHidden(true)
             } else if innen && (!eingang.erlaubt || !eingang.verbunden) {
@@ -611,8 +612,8 @@ struct Universum: View {
                               systemImage: eingang.erlaubt ? "wifi.slash" : "lock.fill")
                         Button("Erneut versuchen") { versuch += 1 }
                     }
-                    if !imThread { Button("Zurück zur Kugel") { innen = false } }
-                    Button(imThread ? "Zum Thread" : "Übersicht", action: uebersicht)
+                    if !imThread && !vonStartseite { Button("Zurück zur Kugel") { innen = false } }
+                    Button(rueckweg, action: uebersicht)
                 }.buttonStyle(.bordered)
             } else if innen {
                 netz
@@ -646,7 +647,7 @@ struct Universum: View {
             await abrufen()
         }
         .onDisappear { leeren() }
-        .onAppear { if imThread { innen = true } }
+        .onAppear { if imThread || vonStartseite { innen = true } }
         .task(id: thread?.seit) {
             guard let thread else { return }
             for zeit in [thread.aktivBis, thread.ende] {
@@ -675,6 +676,7 @@ struct Universum: View {
     }
 
     private var empfangen: Bool { innen && sichtbar && phase == .active }
+    private var rueckweg: String { vonStartseite ? "Zur Startseite" : (imThread ? "Zum Thread" : "Übersicht") }
 
     private func leeren(gesperrt: Bool = false) {
         sitzung = UUID()
@@ -828,14 +830,14 @@ struct Universum: View {
         return ScrollView {
             VStack(spacing: 12) {
                 HStack {
-                    if !imThread || !weg.isEmpty { Button {
+                    if (!imThread && !vonStartseite) || !weg.isEmpty { Button {
                         if weg.isEmpty { withAnimation(animation) { innen = false } }
                         else { wechseln(Array(weg.dropLast())) }
                     } label: {
                         Label(weg.isEmpty ? "Kugel" : "Zurück", systemImage: "chevron.left")
                     } }
                     Spacer()
-                    Button(imThread ? "Zum Thread" : "Übersicht", action: uebersicht)
+                    Button(rueckweg, action: uebersicht)
                 }
                 Text(mitte.name).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 if !eingang.verbunden {

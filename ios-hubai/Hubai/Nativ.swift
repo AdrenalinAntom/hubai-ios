@@ -6412,6 +6412,48 @@ struct FertigSchritte: View {
     }
 }
 
+/// Die große Kugel auf der Startseite hat eine andere Lage als der Knopf in der Leiste.
+final class StartUniversum: UIHostingController<Universum>, UIViewControllerTransitioningDelegate {
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .portrait }
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+    let ort: CGRect?
+    var geschlossen: (() -> Void)?
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        geschlossen?()
+        geschlossen = nil
+    }
+
+    static func kugel(_ daten: [String: Any], in rahmen: CGRect) -> CGRect? {
+        guard let x = daten["x"] as? Double, let y = daten["y"] as? Double,
+              let b = daten["b"] as? Double, let h = daten["h"] as? Double,
+              x.isFinite, y.isFinite, b.isFinite, h.isFinite,
+              b >= 1, h >= 1, b <= rahmen.width, h <= rahmen.height, abs(b - h) <= 1 else { return nil }
+        let box = CGRect(x: x, y: y, width: b, height: h)
+        return rahmen.contains(CGPoint(x: box.midX, y: box.midY)) ? box : nil
+    }
+
+    init(_ inhalt: Universum, ort: CGRect?) {
+        self.ort = ort
+        super.init(rootView: inhalt)
+        modalPresentationStyle = .overFullScreen
+        modalPresentationCapturesStatusBarAppearance = true
+        transitioningDelegate = self
+        view.backgroundColor = .black
+        view.accessibilityViewIsModal = true
+    }
+
+    @MainActor required dynamic init?(coder: NSCoder) { fatalError() }
+
+    func animationController(forPresented presented: UIViewController, presenting: UIViewController, source: UIViewController) -> UIViewControllerAnimatedTransitioning? {
+        KugelUebergang(auf: true, leiste: nil, ort: ort, eintauchen: true)
+    }
+    func animationController(forDismissed dismissed: UIViewController) -> UIViewControllerAnimatedTransitioning? {
+        KugelUebergang(auf: false, leiste: nil, ort: ort, eintauchen: true)
+    }
+}
+
 /// Kugel unten gedrückt halten: dasselbe Gespräch wie oben (Antonius 25.12.). Es wächst aus der Kugel auf und fällt in sie zurück.
 /// Die Seite darunter bleibt mit allen Entwürfen stehen.
 final class KugelGespräch: UIHostingController<SprachModus>, UIViewControllerTransitioningDelegate {
@@ -6449,9 +6491,68 @@ private final class KugelUebergang: NSObject, UIViewControllerAnimatedTransition
     private let auf: Bool
     private weak var leiste: HubaiLeiste?
     private let von: CGRect?
-    init(auf: Bool, leiste: HubaiLeiste?, ort: CGRect? = nil) { self.auf = auf; self.leiste = leiste; von = ort }
+    private let eintauchen: Bool
+    init(auf: Bool, leiste: HubaiLeiste?, ort: CGRect? = nil, eintauchen: Bool = false) {
+        self.auf = auf; self.leiste = leiste; von = ort; self.eintauchen = eintauchen
+    }
 
-    func transitionDuration(using kontext: UIViewControllerContextTransitioning?) -> TimeInterval { auf ? 0.42 : 0.34 }
+    func transitionDuration(using kontext: UIViewControllerContextTransitioning?) -> TimeInterval {
+        eintauchen ? (auf ? 0.56 : 0.42) : (auf ? 0.42 : 0.34)
+    }
+
+    // Ein weicher Saum in den Farben der Kugel öffnet sich um den Inhalt.
+    // Verläufe und Lichtpunkte sind rein dekorativ. Keine Kopie des Bildschirms.
+    private func tiefe(in bild: UIView, ort: CGRect, weit: CGFloat, dauer: TimeInterval) -> CALayer {
+        let licht = CALayer()
+        licht.frame = bild.bounds
+        bild.layer.addSublayer(licht)
+        let farbe = CAGradientLayer()
+        farbe.type = .radial
+        farbe.bounds = CGRect(x: 0, y: 0, width: 2 * weit, height: 2 * weit)
+        farbe.position = CGPoint(x: ort.midX, y: ort.midY)
+        farbe.startPoint = CGPoint(x: 0.5, y: 0.5)
+        farbe.endPoint = CGPoint(x: 1, y: 1)
+        farbe.colors = [UIColor(red: 0.34, green: 0.68, blue: 1, alpha: 1).cgColor,
+                        UIColor(red: 0.27, green: 0.19, blue: 0.72, alpha: 1).cgColor,
+                        UIColor(red: 0.06, green: 0.08, blue: 0.22, alpha: 1).cgColor]
+        licht.addSublayer(farbe)
+        let blende = CAKeyframeAnimation(keyPath: "opacity")
+        blende.values = auf ? [1.0, 0.76, 0.0, 0.0] : [0.0, 0.0, 0.76, 1.0]
+        blende.keyTimes = auf ? [0, 0.21, 0.85, 1] : [0, 0.15, 0.79, 1]
+        blende.duration = dauer
+        farbe.opacity = auf ? 0 : 1
+        farbe.add(blende, forKey: "farbe")
+        // Drei Tiefenebenen. Die nahen Punkte ziehen schneller am Betrachter vorbei.
+        for ebene in 0..<3 {
+            let sterne = CAShapeLayer()
+            let pfad = UIBezierPath()
+            let radius = CGFloat(ebene + 2) * 0.45
+            for i in 0..<16 {
+                let winkel = CGFloat(i * 3 + ebene) * 2.39996323
+                let r = weit * (0.08 + CGFloat((i * 13 + ebene * 3) % 17) / 20)
+                pfad.append(UIBezierPath(ovalIn: CGRect(x: cos(winkel) * r - radius, y: sin(winkel) * r - radius,
+                                                       width: radius * 2, height: radius * 2)))
+            }
+            sterne.path = pfad.cgPath
+            sterne.fillColor = UIColor.white.cgColor
+            sterne.position = farbe.position
+            sterne.opacity = 0
+            licht.addSublayer(sterne)
+            let flug = CABasicAnimation(keyPath: "transform.scale")
+            let nah = 1.0 + Double(ebene) * 0.65
+            flug.fromValue = auf ? 0.08 : nah
+            flug.toValue = auf ? nah : 0.08
+            flug.duration = dauer
+            flug.timingFunction = CAMediaTimingFunction(name: auf ? .easeIn : .easeOut)
+            sterne.add(flug, forKey: "flug")
+            let glanz = CAKeyframeAnimation(keyPath: "opacity")
+            glanz.values = [0, 0.76, 0.55, 0]
+            glanz.keyTimes = [0, 0.28, 0.62, 1]
+            glanz.duration = dauer
+            sterne.add(glanz, forKey: "glanz")
+        }
+        return licht
+    }
 
     func animateTransition(using kontext: UIViewControllerContextTransitioning) {
         guard let vc = kontext.viewController(forKey: auf ? .to : .from), let bild = vc.view else {
@@ -6477,9 +6578,15 @@ private final class KugelUebergang: NSObject, UIViewControllerAnimatedTransition
         wachsen.duration = transitionDuration(using: kontext)
         wachsen.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0.24, 1)
         CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let licht = eintauchen ? tiefe(in: bild, ort: ort, weit: weit, dauer: wachsen.duration) : nil
+        if eintauchen && !auf {
+            wachsen.timingFunction = CAMediaTimingFunction(controlPoints: 0.76, 0, 0.68, 0.28)
+        }
         CATransaction.setCompletionBlock {
             bild.layer.mask = nil
-            if !self.auf { bild.removeFromSuperview() }
+            licht?.removeFromSuperlayer()
+            if self.auf == kontext.transitionWasCancelled { bild.removeFromSuperview() }
             kontext.completeTransition(!kontext.transitionWasCancelled)
         }
         maske.add(wachsen, forKey: "hubai.kreis")

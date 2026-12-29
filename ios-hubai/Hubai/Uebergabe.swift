@@ -107,6 +107,11 @@ enum Uebergabe {
             switch (art) {
             case 'rueckkehr': return true;
             case 'chat':
+                if (wert === 'universum') {
+                    const kugel = document.querySelector('.start5 .hubKern[data-eintauchen]');
+                    return !!kugel?.getClientRects().length && !document.hidden &&
+                        !document.querySelector('.nimmtauf,.aufnahme3:not([hidden]),dialog[open],.blatt2,.kioffen,.nativchat,#cAnh[aria-busy=true],#cs[data-busy]');
+                }
                 if (wert === 'live') return !document.querySelector('.nimmtauf,.aufnahme3:not([hidden])');
                 if (wert?.startsWith('fertig:')) {
                     // Nach dem Gespräch die Mitschrift zeigen, aber nie die Aufgabe einer Eingabe erzwingen.

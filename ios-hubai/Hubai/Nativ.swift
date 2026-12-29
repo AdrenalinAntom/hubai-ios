@@ -2804,7 +2804,9 @@ struct ChatAnsicht: View {
         }
     }
 
-    var body: some View {
+    // Xcode prüft diese Teile einzeln. Reihenfolge und gemeinsame
+    // Identität des Chatrahmens bleiben bei allen Blattwechseln erhalten.
+    private var chatMitVorschau: some View {
         chatRahmen
         // Im neuen Aussehen bleibt der Chat beim Zoomen in der Ansichtshierarchie.
         .overlay {
@@ -2828,6 +2830,42 @@ struct ChatAnsicht: View {
         .fullScreenCover(item: Binding<VollbildAuswahl?>(
             get: { umgebung.neu ? nil : vollbild }, set: { if !umgebung.neu { vollbild = $0 } }
         )) { v in galerie(v) }
+    }
+
+    private var projektBlaetter: some View {
+        Color.clear
+            .sheet(isPresented: $checklisteAuf, onDismiss: punktOeffnen) {
+                ChecklisteBlatt(modell: m, auswahlErlaubt: punktErlaubt) { wahl in
+                    guard punktErlaubt, gewaehlterPunkt == nil,
+                          menuePasst(wahl.stand), m.punktwahl(wahl.position - 1) == wahl else { return }
+                    gewaehlterPunkt = wahl
+                    checklisteAuf = false
+                }.modifier(BlattGrund(stil: stil))
+            }
+            // Zwischen den beiden Blättern gibt es noch kein
+            // ThreadUniversum, das den Wechsel beobachten könnte.
+            .onChange(of: chatPhase) {
+                if $0 != .active {
+                    gewaehlterPunkt = nil
+                    m.universumSchliessen()
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                gewaehlterPunkt = nil
+                m.universumSchliessen()
+            }
+            .sheet(item: Binding<ChatModell.UniversumZiel?>(get: { m.universumZiel }, set: { if $0 == nil { m.universumSchliessen() } })) { ziel in
+                ThreadUniversum(m: m, ziel: ziel, ruhig: stil.wenigBewegung) {
+                    guard menuePasst(ziel.stand) else { return }
+                    arbeitsSeite(["b": "kikonten"], stand: ziel.stand)
+                }
+            }
+            .sheet(isPresented: $pruefverlaufAuf) { PruefverlaufBlatt(modell: m, stil: stil) }
+            .sheet(isPresented: $schritteAuf) { ThreadSchritteBlatt(modell: m).modifier(BlattGrund(stil: stil)) }
+    }
+
+    private var chatMitDialogen: some View {
+        chatMitVorschau
         .confirmationDialog(verlustFrage, isPresented: $verlassen, titleVisibility: .visible) {
             Button(m.rueckweg.isEmpty ? "Trotzdem schließen" : "Verwerfen", role: .destructive) { weggehen() }
             Button("Weiter bearbeiten", role: .cancel) {}
@@ -2838,38 +2876,7 @@ struct ChatAnsicht: View {
         .sheet(item: $schrittAuswahl) { auswahl in
             ArbeitsschritteBlatt(modell: m, auswahl: auswahl).modifier(BlattGrund(stil: stil))
         }
-        .background {
-            // Eigene Ebene: Mehr Blätter an derselben Ansicht überfordern den Übersetzer.
-            Color.clear
-                .sheet(isPresented: $checklisteAuf, onDismiss: punktOeffnen) {
-                    ChecklisteBlatt(modell: m, auswahlErlaubt: punktErlaubt) { wahl in
-                        guard punktErlaubt, gewaehlterPunkt == nil,
-                              menuePasst(wahl.stand), m.punktwahl(wahl.position - 1) == wahl else { return }
-                        gewaehlterPunkt = wahl
-                        checklisteAuf = false
-                    }.modifier(BlattGrund(stil: stil))
-                }
-                // Zwischen den beiden Blättern gibt es noch kein
-                // ThreadUniversum, das den Wechsel beobachten könnte.
-                .onChange(of: chatPhase) {
-                    if $0 != .active {
-                        gewaehlterPunkt = nil
-                        m.universumSchliessen()
-                    }
-                }
-                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
-                    gewaehlterPunkt = nil
-                    m.universumSchliessen()
-                }
-                .sheet(item: Binding(get: { m.universumZiel }, set: { if $0 == nil { m.universumSchliessen() } })) { ziel in
-                    ThreadUniversum(m: m, ziel: ziel, ruhig: stil.wenigBewegung) {
-                        guard menuePasst(ziel.stand) else { return }
-                        arbeitsSeite(["b": "kikonten"], stand: ziel.stand)
-                    }
-                }
-                .sheet(isPresented: $pruefverlaufAuf) { PruefverlaufBlatt(modell: m, stil: stil) }
-                .sheet(isPresented: $schritteAuf) { ThreadSchritteBlatt(modell: m).modifier(BlattGrund(stil: stil)) }
-        }
+        .background { projektBlaetter }
         .alert("Umbenennen", isPresented: $umbenennenAuf, presenting: nameZiel) { ziel in
             TextField("Name", text: $neuerName)
             Button("Sichern") {
@@ -2883,6 +2890,10 @@ struct ChatAnsicht: View {
                 Task { await chatAktion(.loeschen, chat: ziel.id, von: ziel) }
             }
         }
+    }
+
+    var body: some View {
+        chatMitDialogen
         .onAppear {
             m.start()
             guard !gestartet else { return }

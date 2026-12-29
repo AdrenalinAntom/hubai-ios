@@ -236,7 +236,7 @@ enum ChatParser {
 
     static func bloecke(_ roh: String, live: Bool = false) -> [ChatBlock] {
         var aus: [ChatBlock] = []
-        var gezeigt = Set<String>()
+        var gezeigt = Set<Data>()
         var frageNr = 0
         for teil in codeTeile(roh) {
             if teil.code {
@@ -249,12 +249,12 @@ enum ChatParser {
     }
 
     /// Dieselbe Datei steht nur einmal als Karte da. Nennt Hubai sie im Satz noch einmal, reicht der Name.
-    private static func einmal(_ t: String, _ gezeigt: inout Set<String>) -> String {
+    private static func einmal(_ t: String, _ gezeigt: inout Set<Data>) -> String {
         let ns = t as NSString
         var doppelt: [(NSRange, String)] = []
         for m in karten.matches(in: t, range: NSRange(location: 0, length: ns.length)) where ["datei", "bild"].contains(ns.substring(with: m.range(at: 1))) {
             let p = ns.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespaces)
-            if !istBild(p), !gezeigt.insert(p).inserted { doppelt.append((m.range, "**" + DateiHelfer.name(p) + "**")) }
+            if !istBild(p), !gezeigt.insert(Data(p.utf8)).inserted { doppelt.append((m.range, "**" + DateiHelfer.name(p) + "**")) }
         }
         return doppelt.reversed().reduce(ns) { $0.replacingCharacters(in: $1.0, with: $1.1) as NSString } as String
     }
@@ -482,7 +482,7 @@ struct HubaiBild: View {
     var body: some View {
         // Auch bei gleicher Position im Raster gehört der Ladezustand nur zu diesem Pfad.
         ChatBildInhalt(pfad: pfad, fuellen: fuellen, kompakteVorschau: kompakteVorschau)
-            .id(pfad)
+            .id(Data(pfad.utf8))
     }
 }
 
@@ -709,7 +709,7 @@ struct AntwortInhalt: View {
         case .linie: Rectangle().fill(stil.rand).frame(height: 1).padding(.vertical, 4)
         case .link(let u, let t): LinkKarte(url: u, titel: t, stil: stil, aktionen: aktionen, live: live)
         case .bilder(let l): BilderAnsicht(pfade: l, stil: stil, aktionen: aktionen)
-        case .datei(let p): DateiKarte(pfad: p, stil: stil, aktionen: aktionen, nachricht: nachrichtID)
+        case .datei(let p): DateiKarte(pfad: p, stil: stil, aktionen: aktionen, nachricht: nachrichtID).id(Data(p.utf8))
         case .karte(let a, let w): KartenAnsicht(art: a, wert: w, stil: stil, aktionen: aktionen)
         case .frage(let a, let w, let n):
             let karte = FrageKarte(art: a, wert: w, nr: n, anzahl: fragen, antwort: antwort, stil: stil, aktionen: aktionen, gruppe: fragenGruppe)

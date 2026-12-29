@@ -11,7 +11,10 @@ const nativ = readFileSync(new URL('../Hubai/Nativ.swift', import.meta.url), 'ut
 
 test('Bildwechsel trennt Ladezustände und VoiceOver behält Fehler und Vollbildaktion', () => {
   const bild = swift.split('struct HubaiBild: View {')[1].split('// MARK: - Antwort zeichnen')[0];
-  assert.match(bild, /ChatBildInhalt\([^\n]+\)\s*\.id\(pfad\)/);
+  assert.match(bild, /ChatBildInhalt\([^\n]+\)\s*\.id\(Data\(pfad\.utf8\)\)/);
+  for (const gruppe of ['andere', 'videos']) {
+    assert.ok(nativ.includes('ForEach(ChatNachricht.dateiPlaetze(' + gruppe + ')) { platz in'));
+  }
   assert.match(bild, /struct ChatBildInhalt: View \{[^]*@State private var bild: UIImage\?[^]*@State private var fehler/);
   assert.match(bild, /\.accessibilityValue\(Text\(.*Bild konnte nicht geladen werden/);
   assert.match(bild, /\.task \{\s*guard bild == nil else \{ return \}\s*fehler = false; hakt = false\s*if let b = await BildLader\.shared\.geduldig\(u, hakt: \{ gibtAuf in fehler = gibtAuf; hakt = true \}\)/);

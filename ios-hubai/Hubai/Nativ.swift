@@ -697,13 +697,96 @@ enum FrischeAntworten {
 // MARK: - Hubai-Chat (Entwürfe N3, C1–C5, H2, H5)
 
 struct ChatNachricht: Identifiable, Equatable {
+    // Swift betrachtet etwa „Ä“ und „A“ mit folgendem Trema als gleich.
+    // Der Server kann unter diesen Pfaden zwei verschiedene Dateien halten.
+    // Auch im Antworttext können Dateikarten stehen.
+    @propertyWrapper
+    struct Wortlaut: Equatable {
+        let wrappedValue: String
+        init(wrappedValue: String) { self.wrappedValue = wrappedValue }
+        static func == (links: Self, rechts: Self) -> Bool {
+            links.wrappedValue.utf8.elementsEqual(rechts.wrappedValue.utf8)
+        }
+    }
+
+    @propertyWrapper
+    struct AntwortTeil: Equatable {
+        var wrappedValue: String?
+        static func == (links: Self, rechts: Self) -> Bool {
+            links.wrappedValue.map { Wortlaut(wrappedValue: $0) } == rechts.wrappedValue.map { Wortlaut(wrappedValue: $0) }
+        }
+    }
+
+    @propertyWrapper
+    struct AnhangPfade: Equatable {
+        var wrappedValue: [String]
+
+        static func == (links: Self, rechts: Self) -> Bool {
+            links.wrappedValue.elementsEqual(rechts.wrappedValue) { $0.utf8.elementsEqual($1.utf8) }
+        }
+    }
+
+    struct DateiPlatz: Identifiable {
+        struct ID: Hashable {
+            let pfad: Data
+            let vorkommen: Int
+        }
+        let id: ID
+        let pfad: String
+    }
+
+    static func dateiPlaetze(_ pfade: [String]) -> [DateiPlatz] {
+        var zaehler = [Data: Int]()
+        return pfade.map { pfad in
+            let bytes = Data(pfad.utf8)
+            let nr = zaehler[bytes, default: 0]
+            zaehler[bytes] = nr + 1
+            return DateiPlatz(id: .init(pfad: bytes, vorkommen: nr), pfad: pfad)
+        }
+    }
+
+    // Bei gleicher Sendezeit kann der Server die Kennungen im größeren
+    // Ausschnitt neu durchnummerieren. Nur die Lesestelle wiederfinden.
+    func lesestelle(in liste: [ChatNachricht]) -> String? {
+        // Ein früherer Thread kann beim Nachladen vor den bisherigen in
+        // denselben Bogen rücken. Der bisher erste bleibt die Lesestelle.
+        if wer == "threads" {
+            let ziele = liste.filter { n in
+                guard n.wer == wer else { return false }
+                guard let erster = threads.first?.id else { return n.id == id }
+                return n.threads.contains { $0.id == erster }
+            }
+            guard ziele.count == 1, let ziel = ziele.first,
+                  liste.lazy.filter({ $0.id == ziel.id }).count == 1 else { return nil }
+            return ziel.id
+        }
+        // Beim Übergang aus der lokalen Sendeblase vergibt der Server
+        // erstmals Zeit und ID. Die Sendekennung muss eindeutig bleiben.
+        let lokal = wer == "du" && sende != nil && zeit == nil &&
+            kennung?.isEmpty == false && id == "lokal-" + (kennung ?? "")
+        if lokal && liste.lazy.filter({ $0.kennung == self.kennung }).count != 1 { return nil }
+        let passend = liste.filter { n in
+            guard n.wer == wer, n.kennung == kennung, n.von == von, n.sprache == sprache,
+                  n.importStelle == importStelle, !importStelle || n.id == id else { return false }
+            guard n.zeit == zeit || (lokal && n.sende == nil) else { return false }
+            // Nur während einer lokalen Mitschrift kann der erkannte
+            // Wortlaut bis zum Versand noch ergänzt werden.
+            let diktiert = lokal && sprache && sende == .mitschrift && !anhaenge.isEmpty
+            return (n._text == _text || diktiert) && n._teil == _teil && n._anhaenge == _anhaenge
+        }
+        guard passend.count == 1, let ziel = passend.first,
+              zeit != nil || kennung?.isEmpty == false || ziel.id == id,
+              liste.lazy.filter({ $0.id == ziel.id }).count == 1 else { return nil }
+        return ziel.id
+    }
+
     let id: String
     let wer: String
-    let text: String
+    @Wortlaut var text: String
     let ki: String?
     var schritte: [ChatSchritt] = []
     var dauer: Int? = nil
-    var anhaenge: [String] = []
+    @AnhangPfade var anhaenge: [String] = []
     var sprache = false
     var gestoppt = false
     var abo: ChatAbo? = nil
@@ -715,7 +798,7 @@ struct ChatNachricht: Identifiable, Equatable {
     var live: [String] = []             // Geräte, die Hubai mit dieser Antwort live zeigt („pc“, „server“)
     var schirm: LiveSchirm? = nil       // was er dabei an einem Bildschirm getan hat
     var laufId: String? = nil
-    var teil: String? = nil             // was von der Antwort schon dastand, bevor sie abbrach
+    @AntwortTeil var teil: String? = nil // was von der Antwort schon dastand, bevor sie abbrach
     var startFehler = false             // gespeichert, aber die KI konnte gar nicht erst starten
     var imGespraech = false             // stammt aus einem Live-Gespräch: Darunter steht nie „Nochmal senden“
     var liveAuftrag = false             // dort erteilter Auftrag. Alles andere daraus ist nur mitgeschrieben, weder Frage noch Antwort
@@ -724,6 +807,9 @@ struct ChatNachricht: Identifiable, Equatable {
     var threads: [ThreadZeile] = []     // im Projekt: gestartete Threads, stehen als „2 Threads“ über der Antwort
     var weiter: Double? = nil           // im Projekt: Hubai schlägt vor, das hier an ein anderes Projekt zu geben
     var reaktionen: [Reaktion] = []
+    // Bei Importen ohne ursprüngliche Zeit enthält die ID die absolute
+    // Position. Mehrere Beiträge können die gleiche Ersatzzeit haben.
+    var importStelle = false
     var mitKennung = false              // hubai hat ihr eine feste Kennung gegeben: Darauf kann er reagieren
     var faden: String? = nil            // beim Koordinator: Frage eines Threads, „offen“ bis zur Antwort, dann „zu“. Steht auch an der Antwort selbst
 
@@ -1148,6 +1234,17 @@ final class ChatModell: ObservableObject {
     private var siehtNach = 0                     // so lange ruht der normale Takt, sonst verwerfen sich beide im langsamen Netz gegenseitig
     private var unklar: Set<String> = []          // Nachrichten und Ja-Karten, zu denen noch keine klare Antwort kam
     var menueStand: ChatStand { ChatStand(id: id, generation: generation) }
+    // Einzige Ausnahme vom Schließen beim Chatwechsel: Dieselbe erste
+    // Sendung wechselt vom Platzhalter auf ihre bestätigte Chatkennung.
+    private var ersterVersand: (stand: ChatStand, kennung: String)?
+    func ersteKarteBleibt(_ ursprung: ChatNachricht?, in chat: String) -> Bool {
+        guard !gesperrt, chat == id, let ersterVersand, ersterVersand.stand == menueStand,
+              let ursprung, ursprung.wer == "du", !ursprung.anhaenge.isEmpty,
+              ursprung.kennung == ersterVersand.kennung,
+              nachrichten.lazy.filter({ $0.kennung == ersterVersand.kennung }).count == 1
+        else { return false }
+        return ursprung.lesestelle(in: nachrichten) != nil
+    }
     struct UniversumZiel: Identifiable {
         let id = UUID()
         let stand: ChatStand
@@ -1316,6 +1413,7 @@ final class ChatModell: ObservableObject {
         gesperrt = true
         generation += 1; gegriffen = false
         vorgaenge.removeAll() // Texte nicht im Speicher behalten; der Server kennt die Kennungen weiter
+        ersterVersand = nil
         bestaetigterTitel = nil
         nachrichten.removeAll { $0.sende != nil }
         frischVergessen()
@@ -1354,6 +1452,7 @@ final class ChatModell: ObservableObject {
             melden("Bitte zuerst die offene Nachricht klären.")
             return
         }
+        ersterVersand = nil
         generation += 1; gegriffen = false
         if !vorgaenge.contains(where: { ChatOrt($0.chat).istNeu }) { neuToken += 1 } // Ungeklärte Sendung im neuen Chat bleibt sichtbar, bis sie geklärt ist
         sendet = false
@@ -1433,7 +1532,9 @@ final class ChatModell: ObservableObject {
                     teil: (n["teil"] as? String).flatMap { $0.isEmpty ? nil : $0 }, startFehler: n["startFehler"] as? Bool ?? false,
                     imGespraech: n["live"] as? Bool ?? false, liveAuftrag: n["liveAuftrag"] as? Bool ?? false,
                     geteilt: n["geteilt"] as? Bool ?? false, von: n["von"] as? String,
-                    threads: (n["threads"] as? [Any] ?? []).compactMap(ThreadZeile.init), weiter: n["weiter"] as? Double, reaktionen: Reaktion.liste(n["reaktionen"]), mitKennung: n["id"] is String, faden: n["faden"] as? String)
+                    threads: (n["threads"] as? [Any] ?? []).compactMap(ThreadZeile.init), weiter: n["weiter"] as? Double, reaktionen: Reaktion.liste(n["reaktionen"]),
+                    importStelle: (n["id"] as? String)?.hasPrefix("0-") == true && (n["zeit"] as? Double) != 0,
+                    mitKennung: n["id"] is String, faden: n["faden"] as? String)
             }
             angekommenErkennen(in: neu)
             kannReagieren = j["reagieren"] as? Bool == true
@@ -1464,7 +1565,7 @@ final class ChatModell: ObservableObject {
             if neuesAussehen { frischeErkennen(in: neu, entwurf: e) }
             if neuesAussehen && gemischt != nachrichten { nachrichten = gemischt }
             else if gemischt != nachrichten { withAnimation(.easeOut(duration: 0.25)) { nachrichten = gemischt } }
-            if e != entwurf { entwurf = e }
+            if !e.utf8.elementsEqual(entwurf.utf8) { entwurf = e }
             let f = (j["freigaben"] as? [[String: Any]] ?? []).map(ChatFreigabe.init)
             // Am Koordinator stehen auch Ja-Karten der Threads. Nur ein echtes
             // JSON-Bool darf die Zuordnung ersetzen, auch bei unveränderten Karten.
@@ -1519,12 +1620,13 @@ final class ChatModell: ObservableObject {
     /// Ältere Nachrichten eines langen Projekt-Gesprächs dazuholen. Zurück kommt die Nachricht, die bis dahin oben stand.
     func aeltereLaden() async -> String? {
         guard aeltere, !gesperrt else { return nil }
-        let oben = nachrichten.first?.id, gen = generation
+        let oben = nachrichten.first, gen = generation
         siehtNach += 1
         defer { siehtNach -= 1 }
         abNachricht = max(0, ab - 100)
         await laden()
-        return gen == generation ? oben : nil
+        guard gen == generation, !gesperrt, fehler == nil else { return nil }
+        return oben?.lesestelle(in: nachrichten)
     }
 
     /// Seine Reaktion steht sofort da. Kommt sie nicht an, gilt wieder, was vorher dort stand. nil nimmt sie weg.
@@ -1737,6 +1839,7 @@ final class ChatModell: ObservableObject {
             vorgaenge[f].geteilt = GeteilterInhalt()
             if let neu = e.chatID, neu != id, ChatOrt(vorgaenge[f].chat).istNeu {
                 generation += 1; id = neu; vorgaenge[f].chat = neu; kontext = nil
+                ersterVersand = (menueStand, kennung)
                 if titel.isEmpty { titel = String(vorgaenge[f].auftrag.text.prefix(60)) }
             }
             sendetAktualisieren(); blasenMischen()
@@ -2199,15 +2302,91 @@ enum ChatText {
 
     static let medienMuster = try! NSRegularExpression(pattern: "(?:^|[\\s(„\"`])((?:[\\wÄÖÜäöüß.\\-]+/)(?:[\\wÄÖÜäöüß.\\- ]+?/)*[\\wÄÖÜäöüß.\\- ]*?[\\wÄÖÜäöüß\\-]\\.(?:png|jpe?g|gif|webp|heic|mp4|mov|m4v))(?=$|[\\s),.;:!?“\"`])", options: [.caseInsensitive])
 
+    // Karten und Markdown-Links behalten ihren vollständigen Inhalt,
+    // auch wenn sie mit dem Namen eines anderen Films enden.
+    private static func medienLinks(_ text: String) -> [NSRange: NSRange] {
+        guard text.contains("](") else { return [:] }
+        // UTF-16 wie bei den Fundstellen der regulären Ausdrücke. Nur die
+        // äußere Klammer beendet den Link, auch bei Titeln wie „Film (alt)“.
+        let zeichen = Array(text.utf16)
+        var links: [NSRange: NSRange] = [:]
+        var offen: [Int] = [], i = 0
+        while i < zeichen.count {
+            let c = zeichen[i]
+            i += 1
+            if c == 10 || c == 13 { offen.removeAll(keepingCapacity: true); continue }
+            if c == 92, i < zeichen.count, zeichen[i] != 10, zeichen[i] != 13 { i += 1; continue }
+            if c == 91 { offen.append(i - 1); continue }
+            guard c == 93, let start = offen.popLast(), i < zeichen.count, zeichen[i] == 40 else { continue }
+            i += 1
+            let innen = i
+            var tiefe = 1, zitat: UInt16?
+            while i < zeichen.count {
+                let z = zeichen[i]
+                if z == 10 || z == 13 { break }
+                i += 1
+                if z == 92, i < zeichen.count, zeichen[i] != 10, zeichen[i] != 13 { i += 1; continue }
+                if let ende = zitat {
+                    if z == ende { zitat = nil }
+                    continue
+                }
+                if tiefe == 1, (z == 34 || z == 39), i > innen + 1, zeichen[i - 2] == 32 || zeichen[i - 2] == 9 {
+                    zitat = z
+                } else if z == 40 {
+                    tiefe += 1
+                } else if z == 41 {
+                    tiefe -= 1
+                    if tiefe == 0 { break }
+                }
+            }
+            // Ein noch nicht geschlossener Link bleibt bis zum Zeilenende
+            // unverändert und ist keine Quelle für weitere Dateikarten.
+            let span = NSRange(location: start, length: i - start)
+            links[span] = NSRange(location: innen, length: tiefe == 0 ? i - 1 - innen : 0)
+        }
+        return links
+    }
+
+    private static func medienStellen(_ t: String) -> [(pfad: String, stelle: NSRange?)] {
+        let ns = t as NSString
+        let alle = NSRange(location: 0, length: ns.length)
+        let funde = medienMuster.matches(in: t, range: alle)
+        guard !funde.isEmpty else { return [] }
+        let ziele = medienLinks(t)
+        let geschuetzt = (ChatParser.karten.matches(in: t, range: alle).map(\.range) + Array(ziele.keys))
+            .sorted { $0.location < $1.location }
+        var index = 0, stellen: [(String, NSRange?)] = []
+        for m in funde {
+            let r = m.range(at: 1)
+            while index < geschuetzt.count && NSMaxRange(geschuetzt[index]) <= r.location { index += 1 }
+            let p = ns.substring(with: r)
+            if p.lowercased().hasPrefix("http") || p.lowercased().hasPrefix("www") { continue }
+            if index < geschuetzt.count && geschuetzt[index].location < NSMaxRange(r) {
+                // Ein vollständiges lokales Linkziel bekommt seine bisherige
+                // Vorschau, der Markdown-Link selbst bleibt unverändert.
+                if let ziel = ziele[geschuetzt[index]], ziel.location <= r.location, NSMaxRange(r) <= NSMaxRange(ziel) {
+                    let davor = ns.substring(with: NSRange(location: ziel.location, length: r.location - ziel.location))
+                    let danach = ns.substring(with: NSRange(location: NSMaxRange(r), length: NSMaxRange(ziel) - NSMaxRange(r)))
+                    let titel = danach.trimmingCharacters(in: .whitespaces)
+                    guard davor.trimmingCharacters(in: .whitespaces).isEmpty,
+                          titel.isEmpty || (danach.first?.isWhitespace == true &&
+                            (titel.hasPrefix("\"") || titel.hasPrefix("'") || titel.hasPrefix("("))) else { continue }
+                    stellen.append((p, nil))
+                }
+                continue
+            }
+            stellen.append((p, r))
+        }
+        return stellen
+    }
+
     static func medien(_ t: String) -> [String] {
         var l: [String] = []
-        let ns = t as NSString
-        for m in medienMuster.matches(in: t, range: NSRange(location: 0, length: ns.length)) {
-            let p = ns.substring(with: m.range(at: 1))
-            if p.lowercased().hasPrefix("http") || p.lowercased().hasPrefix("www") { continue }
-            if !l.contains(p) { l.append(p) }
+        for (p, _) in medienStellen(t) {
+            if !l.contains(where: { $0.utf8.elementsEqual(p.utf8) }) { l.append(p) }
+            if l.count == 9 { break }
         }
-        return Array(l.prefix(9))
+        return l
     }
 
     // Nur der alte, eindeutige Versandvorspann ist Metadaten.
@@ -2230,7 +2409,7 @@ enum ChatText {
             for i in stride(from: 1, to: teile.count, by: 2) {
                 let p = teile[i]
                 guard lokal(p), istMedium(p) else { return (text, []) }
-                if !pfade.contains(p) { pfade.append(p) }
+                if !pfade.contains(where: { $0.utf8.elementsEqual(p.utf8) }) { pfade.append(p) }
             }
             return (ns.substring(from: NSMaxRange(m.range)), pfade)
         }
@@ -2246,15 +2425,24 @@ enum ChatText {
                 guard !p.contains("[["), !p.contains("]]") else { return (text, []) }
             } else if !p.hasPrefix("Eingang/") { return (text, []) }
             guard lokal(p), ChatParser.istBild(p), bilder.count < 10 else { return (text, []) }
-            if !bilder.contains(p) { bilder.append(p) }
+            if !bilder.contains(where: { $0.utf8.elementsEqual(p.utf8) }) { bilder.append(p) }
         }
         return ("", bilder)
     }
     /// Hubais Text ohne Pfade, die unten als Bild gezeigt werden
     static func ohnePfade(_ t: String, _ pfade: [String]) -> String {
-        var s = t
-        for p in pfade { s = s.replacingOccurrences(of: "`" + p + "`", with: "").replacingOccurrences(of: p, with: "") }
-        return s
+        let gezeigt = Set(pfade.map { Data($0.utf8) })
+        let s = NSMutableString(string: t)
+        for (p, stelle) in medienStellen(t).reversed() where gezeigt.contains(Data(p.utf8)) {
+            guard let r = stelle else { continue }
+            if r.location > 0, NSMaxRange(r) < s.length,
+               s.character(at: r.location - 1) == 96, s.character(at: NSMaxRange(r)) == 96 {
+                s.deleteCharacters(in: NSRange(location: r.location - 1, length: r.length + 2))
+            } else {
+                s.deleteCharacters(in: r)
+            }
+        }
+        return s as String
     }
     // Alte Nachrichten bestehen teils nur aus Pfadzeilen aus dem Eingang.
     static func mitBildern(_ text: String, karten: Bool = true) -> (String, [String]) {
@@ -2267,7 +2455,7 @@ enum ChatText {
             } else if !p.hasPrefix("Eingang/") { return true }
             guard ChatParser.istBild(p), !p.hasPrefix("/"), !p.contains("://"),
                   !p.components(separatedBy: "/").contains("..") else { return true }
-            if !bilder.contains(p) { bilder.append(p) }
+            if !bilder.contains(where: { $0.utf8.elementsEqual(p.utf8) }) { bilder.append(p) }
             return false
         }
         return (zeilen.joined(separator: "\n"), bilder)
@@ -2280,11 +2468,11 @@ enum ChatText {
         let texte = teile.map { teil -> String in
             guard !teil.code, neu else { return teil.text }
             let (text, pfade) = mitBildern(teil.text, karten: false)
-            for p in pfade where !bilder.contains(p) { bilder.append(p) }
+            for p in pfade where !bilder.contains(where: { $0.utf8.elementsEqual(p.utf8) }) { bilder.append(p) }
             return text
         }
         let prosa = teile.indices.map { teile[$0].code ? "\n" : texte[$0] }.joined()
-        let extra = bilder + medien(prosa).filter { !bilder.contains($0) }
+        let extra = bilder + medien(prosa).filter { p in !bilder.contains(where: { $0.utf8.elementsEqual(p.utf8) }) }
         guard !extra.isEmpty else { return (t, []) }
         let text = teile.indices.map { teile[$0].code ? texte[$0] : ohnePfade(texte[$0], extra) }.joined()
         return (text, extra)
@@ -2326,6 +2514,36 @@ enum ChatText {
         let rest = ende.map { ab.substring(from: $0) } ?? ""
         return (ns.substring(to: m.location), technik, rest.trimmingCharacters(in: .whitespacesAndNewlines))
     }
+    // Eine abspielbare Karte muss auch das Ziel des kleinen Players
+    // bleiben. Nur Text und Beispiele dürfen im Technikteil verschwinden.
+    static func technikKlappbar(_ vorn: String, _ technik: String, _ rest: String) -> Bool {
+        guard kartenPfade(technik).isEmpty else { return false }
+        // Getrennte Antwortansichten erkennen gleiche Karten nur im
+        // eigenen Abschnitt. Doppelte Ziele zusammenhängend zeichnen.
+        guard vorn.contains("[["), rest.contains("[[") else { return true }
+        return kartenPfade(vorn).isDisjoint(with: kartenPfade(rest))
+    }
+
+    private static func kartenPfade(_ text: String) -> Set<Data> {
+        guard text.contains("[[") else { return [] }
+        var gezeigt = Set<Data>()
+        for block in ChatParser.bloecke(text) {
+            switch block {
+            case .bilder(let bilder): for p in bilder { gezeigt.insert(Data(p.utf8)) }
+            case .datei(let p): gezeigt.insert(Data(p.utf8))
+            default: break
+            }
+        }
+        return gezeigt
+    }
+
+    /// Für Pfade im Freitext, die schon eine Karte besitzen, keine zweite anlegen.
+    static func ohneVorhandeneKarten(_ pfade: [String], in text: String) -> [String] {
+        guard !pfade.isEmpty else { return [] }
+        let gezeigt = kartenPfade(text)
+        return pfade.filter { !gezeigt.contains(Data($0.utf8)) }
+    }
+
     /// Videos spielen in ihrer eigenen Karte, im Bilderraster blieben sie leer.
     static func getrennt(_ l: [String]) -> (bilder: [String], videos: [String]) {
         (l.filter { !ChatParser.istVideo($0) }, l.filter(ChatParser.istVideo))
@@ -3468,6 +3686,7 @@ struct ChatAnsicht: View {
     private var verlauf: some View {
         ScrollViewReader { leser in
             verlaufListe(leser).modifier(MedienVerlauf(stil: stil) { zumMedium(leser) })
+                .onChange(of: m.nachrichten) { ChatMedien.shared.nachgeladen($0) }
                 .onReceive(ChatMedien.shared.gewachsen) { _ in if amEnde { DispatchQueue.main.async { leser.scrollTo("ende", anchor: .bottom) } } }
                 .safeAreaInset(edge: .top, spacing: 0) { VStack(spacing: 0) { fragenLeiste(leser) } }
         }
@@ -3491,13 +3710,18 @@ struct ChatAnsicht: View {
     /// Vom kleinen Player zurück zur Karte: erst die Zeile laden, dann genau hin
     private func zumMedium(_ leser: ScrollViewProxy) {
         let ort = ChatMedien.shared.ort
-        guard let n = m.nachrichten.last(where: { $0.id == ort.nachricht })
-                ?? m.nachrichten.last(where: { $0.text.contains(ort.pfad) || $0.anhaenge.contains(ort.pfad) }) else { return }
+        guard !m.gesperrt, let n = ort.ziel(in: m.nachrichten) else { return }
+        let chat = m.menueStand
         fokusFolge &+= 1
         sprungFolge &+= 1
         let stand = sprungFolge
         leser.scrollTo(n.id, anchor: .top)
-        DispatchQueue.main.async { if sprungFolge == stand { leser.scrollTo(MedienOrt(nachricht: n.id, pfad: ort.pfad), anchor: .center) } }
+        DispatchQueue.main.async {
+            guard sprungFolge == stand, !m.gesperrt, m.menueStand == chat,
+                  ChatMedien.shared.ort == ort, ort.ziel(in: m.nachrichten)?.id == n.id,
+                  ChatMedien.shared.ort.ziel(in: m.nachrichten)?.id == n.id else { return }
+            leser.scrollTo(MedienOrt(nachricht: n.id, pfad: ort.pfad), anchor: .center)
+        }
     }
 
     private var mitschriftText: String? { m.schreibtMit ? m.nachrichten.last?.text : nil }
@@ -3525,14 +3749,16 @@ struct ChatAnsicht: View {
                     let live: [LivePlatz] = umgebung.neu ? LivePlatz.alle(m.nachrichten, laeuft: m.laeuft, schirm: m.schirm, lauf: m.laufId, start: m.laufStart) : []
                     ForEach(Array(m.nachrichten.enumerated()), id: \.element.id) { i, n in
                         ForEach(live.filter { $0.nachricht == n.id }) { p in liveStelle(p, live, leser) }
-                        nachricht(n, i).id(n.id)
+                        nachricht(n, i).id(n.id).environment(\.medienBeitrag, n)
                     }
                     ForEach(live.filter { $0.nachricht == nil }) { p in liveStelle(p, live, leser) }
                     ForEach(m.freigaben.filter(\.zeigen)) { f in freigabeKarte(f).id(f.id) }
                     if let n = m.ohneReaktion, !m.freigaben.contains(where: \.zeigen) {
                         VStack(alignment: .trailing, spacing: 6) { nochmalKnopf(n, "Nochmal senden") }.frame(maxWidth: .infinity, alignment: .trailing)
                     }
-                    if m.laeuft || (m.sendet && !m.schreibtMit) { liveTeil.id("denkt").transition(umgebung.neu ? .identity : .opacity) }
+                    if m.laeuft || (m.sendet && !m.schreibtMit) {
+                        liveTeil.id(m.laufId).id(m.laufStart).id("denkt").transition(umgebung.neu ? .identity : .opacity)
+                    }
                     if let f = m.fehler {
                         Label(f, systemImage: "wifi.exclamationmark").font(.footnote)
                             .foregroundColor(f == ChatModell.funklochText ? stil.leise : .red).padding(.top, 4)
@@ -3623,7 +3849,9 @@ struct ChatAnsicht: View {
             }
             .onChange(of: m.id) { neueId in
                 schrittAuswahl = nil
-                ChatMedien.shared.schliessen()
+                if !m.ersteKarteBleibt(ChatMedien.shared.ort.ursprung, in: neueId) {
+                    ChatMedien.shared.schliessen()
+                }
                 angetippt = nil
                 fokusFolge &+= 1
                 sprungFolge &+= 1
@@ -3733,7 +3961,7 @@ struct ChatAnsicht: View {
         VStack(alignment: .leading, spacing: 10) {
             if let t = n.teil {
                 VStack(alignment: .leading, spacing: 6) {
-                    AntwortInhalt(text: t, stil: stil, aktionen: aktionen)
+                    AntwortInhalt(text: t, stil: stil, aktionen: aktionen, nachrichtID: n.id)
                     Text("So weit kam die Antwort").font(.caption).foregroundColor(stil.leise)
                 }
                 .antwortBlase(stil)
@@ -3766,7 +3994,7 @@ struct ChatAnsicht: View {
         let chat = m.id
         let inhalt = n.anhaenge.isEmpty ? ChatText.eigeneNachricht(n.text) : (n.text, [String]())
         let text = inhalt.0
-        let alle = n.anhaenge.filter(ChatText.istMedium) + inhalt.1.filter { !n.anhaenge.contains($0) }
+        let alle = n.anhaenge.filter(ChatText.istMedium) + inhalt.1
         let (bilder, videos) = umgebung.neu ? ChatText.getrennt(alle) : (alle, [])
         let andere = n.anhaenge.filter { !ChatText.istMedium($0) } + videos
         return VStack(alignment: .trailing, spacing: 6) {
@@ -3784,7 +4012,9 @@ struct ChatAnsicht: View {
                     }
                 }
             }
-            ForEach(andere, id: \.self) { p in DateiKarte(pfad: p, stil: stil, aktionen: aktionen, nachricht: n.id).frame(maxWidth: 260) }
+            ForEach(ChatNachricht.dateiPlaetze(andere)) { platz in
+                DateiKarte(pfad: platz.pfad, stil: stil, aktionen: aktionen, nachricht: n.id).frame(maxWidth: 260)
+            }
             if !text.isEmpty || n.sprache {
                 VStack(alignment: .leading, spacing: 3) {
                     if n.sprache {
@@ -3899,9 +4129,13 @@ struct ChatAnsicht: View {
             } else {
                 antwortKern(text, n, i)
             }
-            let (bilder, videos) = umgebung.neu ? ChatText.getrennt(extra) : (extra, [])
-            if !bilder.isEmpty { BilderAnsicht(pfade: bilder, stil: stil, aktionen: aktionen) }
-            ForEach(videos, id: \.self) { p in DateiKarte(pfad: p, stil: stil, aktionen: aktionen, nachricht: n.id) }
+            let (bilder, filme) = umgebung.neu ? ChatText.getrennt(extra) : (extra, [])
+            let galerie = ChatText.ohneVorhandeneKarten(bilder, in: text)
+            let videos = ChatText.ohneVorhandeneKarten(filme, in: text)
+            if !galerie.isEmpty { BilderAnsicht(pfade: galerie, stil: stil, aktionen: aktionen) }
+            ForEach(ChatNachricht.dateiPlaetze(videos)) { platz in
+                DateiKarte(pfad: platz.pfad, stil: stil, aktionen: aktionen, nachricht: n.id)
+            }
             if n.gestoppt { Text("Gestoppt").font(.caption).foregroundColor(stil.leise) }
             if vorleser.aktiv == n.id { VorleseLeiste(stil: stil).transition(.opacity) }
             if !umgebung.neu { aktionsZeile(n, letzte: letzte) }
@@ -3941,7 +4175,7 @@ struct ChatAnsicht: View {
     /// Alle Teile (auch „Technisch“) in EINEM Container, damit die Blase genau eine Fläche ist.
     private func antwortKern(_ text: String, _ n: ChatNachricht, _ i: Int) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            if umgebung.neu, let t = ChatText.technikTeile(text) {
+            if umgebung.neu, let t = ChatText.technikTeile(text), ChatText.technikKlappbar(t.vorn, t.technik, t.rest) {
                 if !t.vorn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { AntwortInhalt(text: t.vorn, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id) }
                 TechnikEinklapper(stil: stil) { AntwortInhalt(text: t.technik, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id, teil: "technik") }
                 if !t.rest.isEmpty { AntwortInhalt(text: t.rest, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id, teil: "rest") }

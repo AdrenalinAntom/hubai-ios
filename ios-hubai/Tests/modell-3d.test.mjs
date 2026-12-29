@@ -21,7 +21,10 @@ test('Name ohne Kennungen davor, dieselbe Datei nur einmal als Karte', (t) => {
   const r = swiftLauf({ 'Lauf.swift': 'import Foundation\n' + parser + helfer + `
 @main struct Lauf { static func main() {
     for n in ["x/c01a27e84 1ce4094bd Druckplatte.3mf", "c01a27e84-Haube.stl", "20261218 Rechnung.pdf", "00_Passprobe.stl", "c01a27e84.pdf", "3f2a37a6-683c-4674-b3a1-e9e838def9c8.pdf", "Hubai-A205-R4.22.zip"] { print(DateiHelfer.name(n)) }
-    var g = Set<String>()
+    var g = Set<Data>()
+    let eins = "[[datei:a/\\u{c4}.mov]]", zwei = "[[datei:a/A\\u{308}.mov]]"
+    precondition(ChatParser.einmal(eins + zwei + eins, &g).utf8.elementsEqual((eins + zwei + "**Ä**").utf8))
+    precondition(g.count == 2)
     print(ChatParser.einmal("[[datei:a/B.3mf]]\\nText\\n[[datei:a/B.3mf]] ist der erste [[datei:a/C.3mf]] [[bild:x.png]] [[bild:x.png]] [[frage:B|Ja]]", &g))
     print(ChatParser.einmal("[[datei:a/C.3mf]]", &g))
 } }` });

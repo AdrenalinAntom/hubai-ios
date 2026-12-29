@@ -462,7 +462,9 @@ test('Es läuft immer nur eins, und es läuft weiter, wenn die Karte neu gezeich
   assert.match(medien, /ObservedObject\(wrappedValue: ChatMedien\.shared\.modell\(pfad\)\)/, 'der Player gehört nicht der Karte');
   assert.match(medien, /if let m = medien\.aktiv, !medien\.imBild \{/);
   assert.match(medien, /if !da, aktiv\?\.fertig == true \{ return schliessen\(\) \}/, 'zu Ende Gespieltes taucht beim Scrollen nicht wieder auf');
-  assert.match(medien, /aktiv == nil \|\| vollbild \|\| sichtbar\.values\.contains\(ort\.pfad\)/, 'im Vollbild behält der große Player das Bild');
+  assert.match(medien, /aktiv == nil \|\| vollbild \|\| spielkarte != nil/, 'im Vollbild behält der große Player das Bild');
+  assert.match(medien, /sichtbar\[\$0\] == ort \? \$0 : nil[^]*aktiv != nil && zugeordnet \? bisher \?\? sichtbar\.first\(where: \{ \$0\.value == ort \}\)\?\.key : nil/);
+  assert.match(medien, /links\.nachricht == rechts\.nachricht && links\.pfad\.utf8\.elementsEqual\(rechts\.pfad\.utf8\)/);
   assert.match(fenster, /let lief = m\.laeuft[^]*if lief \{ self\.m\.fortsetzen\(\) \}/, 'nach dem Vollbild läuft es weiter');
 });
 

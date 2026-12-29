@@ -125,6 +125,146 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
   p(m.bestaetigterPunkt == nil && m.punktwahl(1) == nil, "Sperre verwirft Punkt und Auswahl")
 }
 
+@MainActor func pruefeAnhangfolge() async {
+  let vorher = HubaiAPI.antwort
+  defer { HubaiAPI.antwort = vorher }
+  let x = "A/\u{00C4}hre.txt", y = "A/A\u{0308}hre.txt"
+  let zeit = 1_798_492_000_050.0
+  let id = "projekt:bc12345678/de12345678"
+  let m = ChatModell(id:id, titel:"Probe")
+  m.neuesAussehen = true
+  let oben = "1798492000050-du", unten = oben + "-1"
+  func zeile(_ z: String, _ dateien: [String]) -> [String:Any] {
+    ["wer":"du","id":z,"zeit":zeit,"text":"Mai","anhaenge":dateien]
+  }
+  var stand = 0
+  let folgen = [[zeile(oben,[x])], [zeile(oben,[y])], [zeile(oben,[x]),zeile(unten,[y])]]
+  HubaiAPI.antwort = { weg, daten in
+    precondition(weg == "chat" && daten["id"] as? String == id)
+    if stand == 2 { precondition(daten["ab"] as? Int == 0) }
+    defer { stand += 1 }
+    let antwort: [String:Any] = ["id":id,"titel":"Probe","art":"thread","projekt":["id":"bc12345678","name":"Garten"],
+            "laeuft":false,"ab":stand == 2 ? 0 : 50,"marke":"m\(stand)","nachrichten":folgen[stand]]
+    return try JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: antwort)) as! [String:Any]
+  }
+  await m.laden()
+  guard let a = m.nachrichten.first, m.aeltere, a.anhaenge.count == 1 else { p(false,"Erster Ausschnitt mit Anhang fehlt"); return }
+  await m.laden(takt:true)
+  guard let b = m.nachrichten.first, m.aeltere, b.anhaenge.count == 1 else { p(false,"Zweiter Ausschnitt mit Anhang fehlt"); return }
+  p(x == y && a != b && a.anhaenge[0].utf8.elementsEqual(x.utf8) && b.anhaenge[0].utf8.elementsEqual(y.utf8),
+    "Gleich aussehende Dateipfade bleiben auf dem Server verschieden")
+  let stelle = await m.aeltereLaden()
+  guard m.nachrichten.count == 2, m.nachrichten[1].anhaenge.count == 1 else { p(false,"Älterer Ausschnitt fehlt"); return }
+  p(stand == 3 && stelle == unten && m.nachrichten[1].anhaenge[0].utf8.elementsEqual(y.utf8),
+    "Lesestelle bleibt beim Anhang, wenn die alte Kennung einem zeitgleichen Beitrag gehört")
+  let z = m.nachrichten[1]
+  var text = b, spaeterText = z
+  text.anhaenge = []
+  spaeterText.anhaenge = []
+  p(text.lesestelle(in:[a,spaeterText]) == unten && text.lesestelle(in:[a]) == nil &&
+    text.lesestelle(in:[text,spaeterText]) == nil, "Textstelle springt weder auf fremden Anhang noch auf mehrdeutigen Text")
+  let eins = ChatNachricht(id:oben, wer:"claude", text:"[[datei:\(x)]]", ki:nil, zeit:zeit)
+  let zwei = ChatNachricht(id:oben, wer:"claude", text:"[[datei:\(y)]]", ki:nil, zeit:zeit)
+  p(eins != zwei && eins.lesestelle(in:[zwei]) == nil, "Eingebettete Dateipfade werden bytegenau verglichen")
+  let lokal = ChatNachricht(id:"lokal-xyz",wer:"du",text:"Film",ki:nil,anhaenge:[x],kennung:"xyz",sende:.sendet)
+  let angekommen = ChatNachricht(id:"server",wer:"du",text:"Film",ki:nil,anhaenge:[x],zeit:zeit,kennung:"xyz")
+  let andererText = ChatNachricht(id:"text",wer:"du",text:"Bild",ki:nil,anhaenge:[x],zeit:zeit,kennung:"xyz")
+  p(lokal.lesestelle(in:[angekommen]) == "server" && lokal.lesestelle(in:[andererText]) == nil &&
+    lokal.lesestelle(in:[angekommen,andererText]) == nil, "Lokale Karte folgt nur der eindeutig bestätigten gleichen Sendung")
+  var aufnahme = lokal, fertig = andererText
+  aufnahme.sende = .mitschrift
+  aufnahme.sprache = true
+  fertig.sprache = true
+  p(aufnahme.lesestelle(in:[fertig]) == fertig.id && aufnahme.lesestelle(in:[andererText]) == nil,
+    "Während der lokalen Mitschrift darf der Text der eindeutigen Sprachnachricht noch wechseln")
+  aufnahme.sende = .sendet
+  p(aufnahme.lesestelle(in:[fertig]) == nil, "Beim Versand gilt wieder der endgültige Wortlaut")
+  let teilX = ChatNachricht(id:"teil",wer:"fehler",text:"Abbruch",ki:nil,teil:eins.text)
+  let teilY = ChatNachricht(id:"teil",wer:"fehler",text:"Abbruch",ki:nil,teil:zwei.text)
+  p(teilX != teilY && teilX.lesestelle(in:[teilY]) == nil, "Datei im Antwortteil bleibt bytegenau")
+  for (quelle,ziel) in [("neu","A"),("projekt:p1/neu","projekt:p1/t9")] {
+    let m = ChatModell(id:quelle,titel:"Probe")
+    m.neuesAussehen = true
+    guard let k = m.beginnen("Film",anhaenge:[x]), let lokal = m.nachrichten.last else {
+      p(false,"Lokaler Erstversand fehlt"); return
+    }
+    p(!m.ersteKarteBleibt(lokal,in:quelle), "Vor Bestätigung keine Ausnahme")
+    HubaiAPI.antwort = { weg, _ in
+      if weg != "chat" { return ["ok":true,"id":ziel,"kennung":k] }
+      let n: [String:Any] = ["id":"erste","wer":"du","text":"Film","kennung":k,"zeit":zeit,"anhaenge":[x]]
+      return ["id":ziel,"laeuft":false,"nachrichten":[n]]
+    }
+    let ok = await m.ausfuehren(k)
+    p(ok && m.id == ziel && m.nachrichten.first?.id == "erste" && m.ersteKarteBleibt(lokal,in:ziel) &&
+      m.ersteKarteBleibt(m.nachrichten.first,in:ziel), "Erste Sendung behält den Player trotz endgültiger Chatkennung")
+    var falsch = lokal
+    falsch.anhaenge = [y]
+    p(!m.ersteKarteBleibt(falsch,in:ziel) && !m.ersteKarteBleibt(lokal,in:quelle) &&
+      !m.ersteKarteBleibt(angekommen,in:ziel), "Ausnahme gilt nur für den ausgewählten Anhang und die richtige Sendung")
+    m.wechseln("B")
+    m.wechseln(ziel)
+    await m.laden()
+    p(!m.ersteKarteBleibt(lokal,in:ziel), "Echter Chatwechsel hebt den ersten Versand auf")
+    m.sperren()
+    p(!m.ersteKarteBleibt(lokal,in:ziel), "Sperre verwirft den ersten Versand")
+  }
+  let live = ChatModell(id:id,titel:"Probe")
+  live.neuesAussehen = true
+  for pfad in [x,y,x] {
+    let karte = "[[datei:\(pfad).mov]]"
+    HubaiAPI.antwort = { _, _ in ["laeuft":true,"entwurf":karte,"nachrichten":[[String:Any]]()] }
+    await live.laden(takt:true)
+    p(live.entwurf.utf8.elementsEqual(karte.utf8), "Laufende Antwort übernimmt die aktuelle Datei bytegenau")
+  }
+  let bogen = ChatNachricht(id:"threads-links",wer:"threads",text:"",ki:nil)
+  let anderer = ChatNachricht(id:"threads-rechts",wer:"threads",text:"",ki:nil)
+  let falsch = ChatNachricht(id:bogen.id,wer:"du",text:"",ki:nil)
+  p(bogen.lesestelle(in:[anderer,bogen]) == bogen.id && bogen.lesestelle(in:[anderer]) == nil &&
+    bogen.lesestelle(in:[falsch]) == nil && bogen.lesestelle(in:[bogen,falsch]) == nil,
+    "Mehrere Threadbögen behalten die eindeutige Stelle ohne Sendezeit")
+  let links = ThreadZeile(["tid":"links"])!, rechts = ThreadZeile(["tid":"rechts"])!
+  var einzeln = bogen, davor = anderer
+  einzeln.threads = [links]
+  davor.threads = [rechts]
+  var gemeinsam = davor
+  gemeinsam.threads = [rechts,links]
+  p(einzeln.lesestelle(in:[davor,einzeln]) == einzeln.id && einzeln.lesestelle(in:[gemeinsam]) == gemeinsam.id &&
+    einzeln.lesestelle(in:[davor]) == nil && einzeln.lesestelle(in:[einzeln,gemeinsam]) == nil,
+    "Der erste Thread identifiziert auch den zusammengeführten Bogen")
+  for ersatz in [zeit, nil, 0.0] as [Double?] {
+    let imp = ChatModell(id:id, titel:"Import")
+    func importZeile(_ i: Int) -> [String:Any] {
+      var n: [String:Any] = ["wer":"du","id":"0-du-\(i)","text":"Ja"]
+      if let ersatz { n["zeit"] = ersatz }
+      return n
+    }
+    let oben = importZeile(50), davor = importZeile(12)
+    HubaiAPI.antwort = { _, daten in
+      let alt = daten["ab"] != nil
+      let antwort: [String:Any] = ["laeuft":false,"ab":alt ? 0 : 50,"nachrichten":alt ? [davor,oben] : [oben]]
+      return try JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: antwort)) as! [String:Any]
+    }
+    await imp.laden()
+    let ort = await imp.aeltereLaden()
+    guard let alt = imp.nachrichten.first, let ziel = imp.nachrichten.last, imp.nachrichten.count == 2
+      else { p(false,"Importfenster unvollständig"); return }
+    let ersetzt = ChatNachricht(id:ziel.id,wer:"du",text:"Nein",ki:nil,zeit:ziel.zeit,importStelle:ziel.importStelle)
+    p(ort == (ersatz == 0 ? nil : "0-du-50") && ziel.lesestelle(in:[alt]) == nil && ziel.lesestelle(in:[ersetzt]) == nil &&
+      ziel.lesestelle(in:[ziel,ziel]) == nil, "Absolute Importposition bleibt erhalten, Zeitwert null bleibt mehrdeutig")
+  }
+  p(b.lesestelle(in:[a]) == nil && b.lesestelle(in:[b,z]) == nil && b.lesestelle(in:[a,b]) == nil,
+    "Kein Sprung bei entferntem Anhang, gleichem Inhalt oder doppelter Zielkennung")
+  var fremd = z
+  fremd.kennung = "andere-Sendung"
+  var spaeter = z
+  spaeter.zeit = zeit + 1
+  p(b.lesestelle(in:[fremd,spaeter]) == nil, "Fremde Sendung und andere Zeit sind keine Lesestelle")
+  let alt = ChatNachricht.dateiPlaetze([x,y,x,"B/Mai.pdf"])
+  let neu = ChatNachricht.dateiPlaetze(["B/Mai.pdf",y,x,x])
+  p(Set(alt.map(\.id)).count == 4 && neu.map(\.id) == [alt[3].id,alt[1].id,alt[0].id,alt[2].id],
+    "Dateikarten haben getrennte und bei Umsortierung stabile Kennungen")
+}
+
 @MainActor func lauf() async {
   let s = S(); let jetzt = Date().timeIntervalSince1970 * 1000
   HubaiAPI.antwort = { t, d in
@@ -209,6 +349,7 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
     m.sperren()
   }
   await pruefePunktwahl()
+  await pruefeAnhangfolge()
   // Dieselbe Karte kann im Koordinator einem anderen Thread gehören. Die
   // Zuordnung kommt aus der Antwort, unabhängig von der Liste der Ja-Karten.
   for id in ["projekt:p1", "projekt:p1/t1", "A"] {

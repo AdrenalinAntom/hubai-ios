@@ -147,13 +147,17 @@ struct PruefverlaufBlatt: View {
 @MainActor
 struct ThreadSchritteBlatt: View {
     @ObservedObject var modell: ChatModell
+    let wechselErlaubt: Bool
+    let zeigen: (ChatStand) -> Void
     @Environment(\.dismiss) private var schliessen
     @State private var anzeige = ThreadSchrittStand()
     @State private var versuch = 0
     @State private var ziel: ChatStand
 
-    init(modell: ChatModell) {
+    init(modell: ChatModell, wechselErlaubt: Bool, zeigen: @escaping (ChatStand) -> Void) {
         self.modell = modell
+        self.wechselErlaubt = wechselErlaubt
+        self.zeigen = zeigen
         _ziel = State(initialValue: modell.menueStand)
     }
 
@@ -195,7 +199,19 @@ struct ThreadSchritteBlatt: View {
             }
             .navigationTitle("Schritte")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { schliessen() } } }
+            .toolbar {
+                if passt && modell.universumErlaubt(ziel) {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        Button { zeigen(ziel) } label: {
+                            Image(systemName: "sparkles")
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Thread im Universum zeigen")
+                        .disabled(!wechselErlaubt)
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) { Button("Fertig") { schliessen() } }
+            }
         }
         .presentationDetents([.medium, .large])
         .onChange(of: passt) { if !$0 { schliessen() } }

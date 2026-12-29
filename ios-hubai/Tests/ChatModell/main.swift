@@ -166,7 +166,14 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
     }
     await m.laden()
     p(zahl == 0 && m.einzelnachweis == nil, "Thread allein öffnet kein Universum")
+    let schritte = m.menueStand
+    p(m.universumErlaubt(schritte) && zahl == 0, "Das Angebot im Schritte-Blatt fragt keinen Status an")
+    m.neuesAussehen = false
+    p(!m.universumErlaubt(schritte), "Kein Wechsel aus dem alten Erscheinungsbild")
+    m.neuesAussehen = true
     m.imUniversumZeigen(m.menueStand)
+    p(!m.universumErlaubt(schritte) && m.bestaetigterPunkt == nil && zahl == 0,
+      "Kein zweites Blatt oder Checklistenpunkt beim Öffnen eines Threads")
     gleich = true
     await m.laden(takt: true)
     p(zahl == 1 && m.einzelnachweis?.aktivMs == 1900 && m.einzelnachweis?.thread == "Pflanzen",
@@ -195,6 +202,8 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
     await m.laden(takt: true)
     let alt = m.menueStand
     m.wechseln("neu")
+    p(!m.universumErlaubt(schritte) && !m.universumErlaubt(m.menueStand),
+      "Nach dem Wechsel weder den alten Thread noch den normalen Chat anbieten")
     m.imUniversumZeigen(alt)
     p(m.universumZiel == nil && m.einzelnachweis == nil, "Wechsel verwirft auch die alte Auswahl")
     m.sperren()

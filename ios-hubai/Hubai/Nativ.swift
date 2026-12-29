@@ -1195,9 +1195,12 @@ final class ChatModell: ObservableObject {
     @Published private(set) var einzelnachweis: Einzelnachweis?
     private var bestaetigterTitel: (stand: ChatStand, marke: String, projekt: String, thread: String)?
 
+    func universumErlaubt(_ stand: ChatStand) -> Bool {
+        stand == menueStand && !gesperrt && neuesAussehen && geladen && !loescht && fehler == nil &&
+            universumZiel == nil && ort.tid != nil && projekt?.id == ort.pid && team?.archiv == false
+    }
     func imUniversumZeigen(_ stand: ChatStand, punkt: Punktwahl? = nil) {
-        guard stand == menueStand, !gesperrt, neuesAussehen, geladen, !loescht, fehler == nil,
-              universumZiel == nil, ort.tid != nil, projekt?.id == ort.pid, team?.archiv == false else { return }
+        guard universumErlaubt(stand) else { return }
         if let punkt {
             guard geladenerAbruf == abruf, punktwahl(punkt.position - 1) == punkt else { return }
             naechsterPunkt = (punkt, abruf + 1, .now)
@@ -2549,6 +2552,7 @@ struct ChatAnsicht: View {
     @State private var gewaehlterPunkt: ChatModell.Punktwahl?
     @Environment(\.scenePhase) private var chatPhase
     @State private var schritteAuf = false
+    @State private var schrittZiel: ChatStand?
     @State private var pruefverlaufAuf = false
     @State private var antippZeit = Date.distantPast
     @State private var angetippt: String?       // Antwort, unter der gerade die Knöpfe stehen
@@ -2848,11 +2852,13 @@ struct ChatAnsicht: View {
                 if $0 != .active {
                     gewaehlterPunkt = nil
                     m.universumSchliessen()
+                    schrittZiel = nil
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
                 gewaehlterPunkt = nil
                 m.universumSchliessen()
+                schrittZiel = nil
             }
             .sheet(item: Binding<ChatModell.UniversumZiel?>(get: { m.universumZiel }, set: { if $0 == nil { m.universumSchliessen() } })) { ziel in
                 ThreadUniversum(m: m, ziel: ziel, ruhig: stil.wenigBewegung) {
@@ -2861,7 +2867,10 @@ struct ChatAnsicht: View {
                 }
             }
             .sheet(isPresented: $pruefverlaufAuf) { PruefverlaufBlatt(modell: m, stil: stil) }
-            .sheet(isPresented: $schritteAuf) { ThreadSchritteBlatt(modell: m).modifier(BlattGrund(stil: stil)) }
+            .sheet(isPresented: $schritteAuf, onDismiss: nachSchritten) {
+                ThreadSchritteBlatt(modell: m, wechselErlaubt: punktErlaubt, zeigen: ausSchritten)
+                    .modifier(BlattGrund(stil: stil))
+            }
     }
 
     private var chatMitDialogen: some View {
@@ -2924,6 +2933,7 @@ struct ChatAnsicht: View {
             sprungFolge &+= 1
             m.stopp()
             gewaehlterPunkt = nil
+            schrittZiel = nil
             // Verdeckt ist nicht verworfen: Das Gesagte kommt ins Feld. Schließt der Chat, beendet ChatController alles.
             // Nur die alte Ansicht bricht wie bisher ab, sonst ginge nach langem Druck ein ausstehender Versand noch hinaus.
             if !umgebung.neu { mic.abbrechen() }
@@ -3160,6 +3170,23 @@ struct ChatAnsicht: View {
         fokus = false
         m.imUniversumZeigen(wahl.stand, punkt: wahl)
         if m.universumZiel == nil { m.melden("Bitte wähle den Punkt in der aktuellen Checkliste erneut.") }
+    }
+
+    // Das Schritte-Blatt gibt nur den ursprünglichen Thread weiter.
+    // Ob er noch arbeitet, bestätigt der nächste normale Chatabruf.
+    private func ausSchritten(_ stand: ChatStand) {
+        guard schritteAuf, schrittZiel == nil, punktErlaubt, menuePasst(stand),
+              m.universumErlaubt(stand) else { return }
+        schrittZiel = stand
+        schritteAuf = false
+    }
+
+    private func nachSchritten() {
+        guard let stand = schrittZiel else { return }
+        schrittZiel = nil
+        guard !schritteAuf, punktErlaubt, menuePasst(stand), m.universumErlaubt(stand) else { return }
+        fokus = false
+        m.imUniversumZeigen(stand)
     }
 
     @ViewBuilder private func threadMenue(_ stand: ChatStand) -> some View {

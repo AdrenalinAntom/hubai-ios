@@ -1,5 +1,45 @@
 import SwiftUI
 
+/// Vor und nach der Fensterfreigabe liegt derselbe Kern schon am Ort des
+/// ersten 3D-Bilds. Die Meldung beeinflusst seine Lage auch beim Umbruch nicht.
+struct UniversumAnkunft: ViewModifier {
+    var imFlug = false
+    @State private var hinweis = false
+    @Environment(\.accessibilityVoiceOverEnabled) private var vorlesen
+
+    func body(content: Content) -> some View {
+        GeometryReader { geo in
+            let radius = UniversumRaum.startRadius
+            let hoehe = max(0, geo.size.height - UniversumRaum.fuss)
+            let mitte = CGPoint(x: geo.size.width / 2, y: hoehe / 2)
+            let unterhalb = mitte.y + radius + 16
+            ZStack(alignment: .top) {
+                Color(red: 0.018, green: 0.024, blue: 0.075)
+                RadialGradient(colors: [Color(red: 0.11, green: 0.14, blue: 0.39).opacity(0.66), .clear],
+                               center: .center, startRadius: 0, endRadius: min(geo.size.width, hoehe) * 0.84)
+                    .frame(height: hoehe)
+                Image("HubaiKugel").resizable().frame(width: 2 * radius, height: 2 * radius)
+                    .shadow(color: .indigo.opacity(0.6), radius: 34)
+                    .position(mitte).accessibilityHidden(true)
+                if hinweis || vorlesen {
+                    ScrollView {
+                        content.multilineTextAlignment(.center).padding(.horizontal)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .padding(.top, min(unterhalb, max(0, geo.size.height - 70)))
+                }
+            }
+        }
+        .task {
+            guard !imFlug else { return }
+            do { try await ContinuousClock().sleep(for: .milliseconds(400)) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            hinweis = true
+        }
+    }
+}
+
 // Ansicht für iOS 16. Nur freigegebene, kurze Anzeigenamen übergeben.
 // IDs sind undurchsichtig und global eindeutig. Keine Pfade oder Inhalte übergeben.
 struct Universum: View {
@@ -95,6 +135,34 @@ struct Universum: View {
                 weg.append(punkt)
             }
             return weg
+        }
+
+        struct Fund: Identifiable {
+            let ast: Punkt
+            let ziel: Punkt
+            var id: String { ziel.id }
+        }
+
+        // Nur den bereits empfangenen Katalog durchsuchen. Aktivität eines
+        // Geschwisters ist keine Aktivität des gesuchten Ziels.
+        func funde(_ begriff: String, nurAktiv: Bool, aktiv: [Aufruf]) -> [Fund] {
+            guard !begriff.isEmpty else { return [] }
+            let laufend = Set(aktiv.map(\.werkzeug))
+            return kinder.flatMap { ast in
+                ast.kinder.compactMap { ziel -> Fund? in
+                    guard !nurAktiv || laufend.contains(ziel.id) else { return nil }
+                    guard ziel.passt(begriff) else { return nil }
+                    return Fund(ast: ast, ziel: ziel)
+                }
+            }
+        }
+
+        func passt(_ begriff: String) -> Bool {
+            if begriff.isEmpty || name.localizedCaseInsensitiveContains(begriff) { return true }
+            guard typ == .werkzeug || typ == .haus else { return false }
+            return zweck.localizedCaseInsensitiveContains(begriff)
+                || (id == "tool:mail" && "Email Postfach".localizedCaseInsensitiveContains(begriff))
+                || (id == "tool:kalender" && "Termine".localizedCaseInsensitiveContains(begriff))
         }
     }
 
@@ -617,7 +685,7 @@ struct Universum: View {
             } else if innen {
                 netz
                     .id(sitzung)
-                    .transition(ruhig ? .identity : .asymmetric(
+                    .transition(ruhig || vonStartseite ? .identity : .asymmetric(
                         insertion: .scale(scale: 0.35).combined(with: .opacity), removal: .identity))
                     .privacySensitive()
             } else {
@@ -723,41 +791,44 @@ struct Universum: View {
                         .buttonStyle(Ruecktaste())
                         .padding(.horizontal, 16).padding(.vertical, 8)
                 }
-                GeometryReader { platz in
-                    ScrollView {
-                        VStack(spacing: 20) {
-                            if rueckweg == nil && !lage.fehler {
-                                Image("HubaiKugel").resizable().frame(width: 130, height: 130)
-                                    .shadow(color: .indigo, radius: 34).accessibilityHidden(true)
-                            } else {
+                if rueckweg == nil && !lage.fehler {
+                    Text(lage == .laden ? "Universum wird geöffnet" : lage.titel)
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityFocused($meldungImFokus, equals: lage)
+                        .modifier(UniversumAnkunft())
+                } else {
+                    GeometryReader { platz in
+                        ScrollView {
+                            VStack(spacing: 20) {
                                 symbol(lage)
                                     .frame(minHeight: 44)
                                     .accessibilityHidden(true)
-                            }
-                            Text(lage.titel)
-                                .font(.title2.weight(.semibold))
-                                .accessibilityAddTraits(.isHeader)
-                                .accessibilityFocused($meldungImFokus, equals: lage)
-                            if lage.fehler {
-                                Button {
-                                    wiederholung = sitzung
-                                    fehlerSichtbar = false
-                                    erneut()
-                                } label: {
-                                    Text("Erneut versuchen").frame(maxWidth: .infinity, minHeight: 44)
+                                Text(lage.titel)
+                                    .font(.title2.weight(.semibold))
+                                    .accessibilityAddTraits(.isHeader)
+                                    .accessibilityFocused($meldungImFokus, equals: lage)
+                                if lage.fehler {
+                                    Button {
+                                        wiederholung = sitzung
+                                        fehlerSichtbar = false
+                                        erneut()
+                                    } label: {
+                                        Text("Erneut versuchen").frame(maxWidth: .infinity, minHeight: 44)
+                                    }
+                                    .buttonStyle(.borderedProminent).tint(.indigo)
                                 }
-                                .buttonStyle(.borderedProminent).tint(.indigo)
+                                if let zurKugel {
+                                    Button("Zurück zur Kugel", action: zurKugel)
+                                        .buttonStyle(Ruecktaste())
+                                }
                             }
-                            if let zurKugel {
-                                Button("Zurück zur Kugel", action: zurKugel)
-                                    .buttonStyle(Ruecktaste())
-                            }
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: 380)
+                            .padding(20)
+                            .frame(maxWidth: .infinity, minHeight: platz.size.height, alignment: .center)
                         }
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: 380)
-                        .padding(20)
-                        .frame(maxWidth: .infinity, minHeight: platz.size.height, alignment: .center)
                     }
                 }
             }
@@ -833,7 +904,7 @@ struct Universum: View {
                 let stand = try UniversumDaten.stand(json)
                 if neuerKatalog {
                     guard let daten = json["katalog"] as? [String: Any] else { throw UniversumDaten.Fehler.ungueltig }
-                    katalog = try UniversumDaten.katalog(daten)
+                    katalog = try UniversumDaten.katalog(daten, vonStartseite: vonStartseite)
                     erneuern = ContinuousClock.now.advanced(by: .seconds(90))
                 }
                 guard let baum = katalog, start.duration(to: .now) < .seconds(5) else {
@@ -1001,7 +1072,8 @@ struct Universum: View {
                                 Image(systemName: "chevron.backward").frame(width: 44, height: 46)
                             }.accessibilityLabel("Eine Ebene zurück")
                         }
-                        Text(mitte.name).font(.subheadline.weight(.semibold))
+                        Text(weg.isEmpty ? mitte.name : "\(mitte.name) · \(mitte.kinder.count)")
+                            .font(.subheadline.weight(.semibold))
                             .lineLimit(1).padding(.leading, weg.isEmpty && auswahl == nil ? 12 : 0)
                         Spacer(minLength: 0)
                         Button { raumWahl(wurzel.id) } label: {
@@ -1036,10 +1108,12 @@ struct Universum: View {
             begriff.isEmpty || $0.localizedCaseInsensitiveContains(begriff)
         } : []
         let treffer = mitte.kinder.filter { punkt in
-            (begriff.isEmpty || punkt.name.localizedCaseInsensitiveContains(begriff))
+            (vonStartseite ? punkt.passt(begriff) : begriff.isEmpty || punkt.name.localizedCaseInsensitiveContains(begriff))
                 && (!nurAktiv || !aufrufe(punkt, aktiv).isEmpty)
         }
         let alsListe = liste || vorlesen || schrift.isAccessibilitySize
+        let katalogSuche = vonStartseite && alsListe && weg.isEmpty
+        let funde = katalogSuche ? wurzel.funde(begriff, nurAktiv: nurAktiv, aktiv: aktiv) : []
         let sichtbar = ([mitte] + (alsListe ? treffer : Self.kartenseite(treffer, seite))).first { $0.id == auswahl }
         return ScrollView {
             VStack(spacing: 12) {
@@ -1061,7 +1135,7 @@ struct Universum: View {
                 } else {
                     Text(aktiv.isEmpty ? "Keine belegten App-Aufrufe" : "Aktive Aufrufe im App-Chat").font(.caption).foregroundStyle(.secondary)
                 }
-                TextField("Auf dieser Ebene suchen", text: $suche)
+                TextField(katalogSuche ? "Bereiche und Funktionen suchen" : "Auf dieser Ebene suchen", text: $suche)
                     .textFieldStyle(.roundedBorder).autocorrectionDisabled()
                     .onChange(of: suche) { _ in seite = 0; auswahl = nil }
                 Toggle("Nur aktiv", isOn: $nurAktiv)
@@ -1133,8 +1207,35 @@ struct Universum: View {
                 Bereichsrahmen(daten: bereiche, filter: .init(suche: begriff, nurAktiv: nurAktiv))
                     .id(quelle?.rechte)
                     .transition(.identity)
+                ForEach(funde) { fund in
+                    Button {
+                        waehlen(fund.ziel)
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Text(fund.ast.name).font(.caption).foregroundStyle(.secondary)
+                            Label(fund.ziel.name, systemImage: fund.ziel.typ.symbol)
+                            if !aufrufe(fund.ziel, aktiv).isEmpty {
+                                Label("Aktiv", systemImage: "bolt.fill").foregroundStyle(.mint)
+                            }
+                        }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }
+                    .accessibilityAddTraits(auswahl == fund.id ? .isSelected : [])
+                    .accessibilityHint("Details anzeigen")
+                    if auswahl == fund.id {
+                        details(fund.ziel, aktiv)
+                        if !vorlesen && !schrift.isAccessibilitySize {
+                            Button("Im Netz zeigen") {
+                                raumWahl(fund.id)
+                                nurAktiv = false
+                                liste = false
+                            }
+                        }
+                    }
+                }
                 if treffer.isEmpty {
-                    if bereiche == nil && dienste.isEmpty && auftrag == nil { Text("Keine Treffer auf dieser Ebene") }
+                    if bereiche == nil && dienste.isEmpty && auftrag == nil && funde.isEmpty {
+                        Text("Keine Treffer auf dieser Ebene")
+                    }
                 } else if alsListe {
                     zeile(mitte, aktiv)
                     ForEach(treffer) { punkt in zeile(punkt, aktiv) }
@@ -1143,7 +1244,7 @@ struct Universum: View {
                 }
                 if let fokus = sichtbar, !alsListe, !treffer.isEmpty {
                     details(fokus, aktiv)
-                } else if sichtbar == nil && !treffer.isEmpty {
+                } else if sichtbar == nil && !treffer.isEmpty && !funde.contains(where: { $0.id == auswahl }) {
                     Text("Punkt für Details auswählen").foregroundStyle(.secondary)
                 }
             }
@@ -1164,10 +1265,15 @@ struct Universum: View {
         let laeuft = !aufrufe(punkt, aktiv).isEmpty
         return VStack(alignment: .leading) {
             Button {
-                waehlen(punkt)
+                if vonStartseite && weg.isEmpty && punkt.id != mitte.id && !punkt.kinder.isEmpty {
+                    wechseln([punkt.id])
+                } else {
+                    waehlen(punkt)
+                }
             } label: {
                 VStack(alignment: .leading) {
                     Label(punkt.name, systemImage: punkt.typ.symbol)
+                    if punkt.typ == .gruppe { Text(punkt.zweck).font(.caption) }
                     if laeuft { Label("Aktiv", systemImage: "bolt.fill").foregroundStyle(.mint) }
                     if let zustand = punkt.zustand { Text(zustand).font(.caption) }
                 }

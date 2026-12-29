@@ -3,11 +3,19 @@ import Foundation
 /// Eine Welt für Zeichnung, Tiefenfolge und Treffer. Nur Geometrie, keine Kataloginhalte.
 enum UniversumRaum {
     typealias V = SIMD3<Double>
+    static let startRadius: CGFloat = 92
+    static let fuss: CGFloat = 56
+
+    static func ankunft(in feld: CGRect, oben: CGFloat, unten: CGFloat) -> CGPoint {
+        CGPoint(x: feld.midX, y: feld.midY + (oben + 48 - unten - fuss) / 2)
+    }
+
     struct Ort {
         let id: String
         let eltern: Int
         let tiefe: Int
         let punkt: V
+        var vorschau = true
     }
     struct Bild {
         let index: Int
@@ -17,19 +25,26 @@ enum UniversumRaum {
         let licht: Double
     }
 
-    /// Die drei Anbieterknoten und die drei Sammlungen bilden keine Ebene.
-    /// Innerhalb einer Sammlung verteilen sich die Kinder auf einer räumlichen Spirale.
+    /// Die Plätze bleiben beim Ausblenden einzelner Äste frei. x/y bezeichnen
+    /// das Startbild, z die Tiefe. Die Kamera kann alle Achsen frei drehen.
     static func orte(_ aeste: [(id: String, kinder: [String])]) -> [Ort] {
         let mitte = Ort(id: "hubai", eltern: 0, tiefe: 0, punkt: .zero)
         let plaetze: [String: V] = [
-            "ki:chatgpt": V(-0.66, 0.53, 0.18), "ki:gemini": V(-0.14, 0.94, -0.38),
-            "ki:claude": V(-0.70, -0.36, -0.21), "apps": V(0.57, 0.59, 0.31),
-            "skills": V(-0.07, -0.89, 0.24), "tools": V(0.53, -0.36, -0.24)
+            "ki:chatgpt": V(-0.79, 1.13, 0.18), "ki:gemini": V(-0.04, 1.20, -0.72),
+            "ki:claude": V(0.77, 1.12, -0.21), "apps": V(0.86, 0.50, 0.31),
+            "skills": V(-0.87, 0.46, 0.24), "tools": V(0.53, -0.36, -0.24),
+            "funktionen:projekte": V(0.02, 0.65, 0.37),
+            "funktionen:alltag": V(-0.78, -0.15, 0.17), "funktionen:ablage": V(0.75, -0.11, 0.09),
+            "funktionen:geraete": V(-0.87, -0.75, -0.18), "funktionen:medien": V(-0.06, -0.62, 0.13),
+            "funktionen:geld": V(0.84, -0.73, -0.24), "funktionen:wissen": V(-0.57, -1.27, 0.19),
+            "funktionen:technik": V(0.53, -1.26, -0.31), "funktionen:weitere": V(0.0, -1.32, 0.08)
         ]
         var alle = [mitte]
         for (i, ast) in aeste.enumerated() {
-            let winkel = Double(i) * 2.39996323
-            let platz = plaetze[ast.id] ?? V(cos(winkel)*0.7, sin(winkel)*0.8, cos(winkel*2)*0.3)
+            let a = Double(i) * 2.39996323
+            let p = plaetze[ast.id] ?? V(cos(a)*0.7, sin(a)*0.8, cos(a*2)*0.3)
+            let platz = V(p.x*(1-p.z/3.4), p.y*(1-p.z/3.4), p.z)
+            let winkel = atan2(p.y,p.x)
             let eltern = alle.count
             alle.append(Ort(id: ast.id, eltern: 0, tiefe: 1, punkt: platz))
             for (j, id) in ast.kinder.enumerated() {
@@ -37,12 +52,34 @@ enum UniversumRaum {
                 let y = 1 - 2*t
                 let r = sqrt(max(0, 1-y*y))
                 let a = Double(j) * 2.39996323 + winkel
-                let v = V(cos(a)*r*0.52, y*0.62, sin(a)*r*0.64)
+                let v = V(cos(a)*r*0.37, y*0.39, sin(a)*r*0.45)
                 let groesse = 0.72 + 0.28 * Double((j*37 + 3) % 17) / 16
-                alle.append(Ort(id: id, eltern: eltern, tiefe: 2, punkt: platz + v * groesse))
+                let n = ast.kinder.count
+                let probe = n <= 3 || (j+1)*3/n != j*3/n
+                alle.append(Ort(id: id, eltern: eltern, tiefe: 2, punkt: platz + v * groesse, vorschau: probe))
             }
         }
         return alle
+    }
+
+    /// Sicht und Treffer verwenden denselben Ausschnitt. Bei freiem Zoom
+    /// erscheinen die Blätter stufenlos. Laufende Aufrufe bleiben unverändert.
+    static func gliedern(_ bild: [Bild], orte: [Ort], fokus: Int, aktiv: Set<Int>, zoom: Double) -> [Bild] {
+        let ast = orte[fokus].tiefe == 2 ? orte[fokus].eltern : fokus
+        let naehe = min(1, max(0, (zoom - 1.08) / 0.55))
+        let haupt = bild.filter { orte[$0.index].tiefe < 2 }
+        return bild.compactMap { b in
+            let ort = orte[b.index]
+            guard ort.tiefe == 2, !aktiv.contains(b.index), b.index != fokus else { return b }
+            let offen = ast == 0 || ort.eltern == ast ? naehe : min(1, max(0, zoom - 2.2))
+            if offen == 1 { return b }
+            let frei = ort.vorschau && !haupt.contains {
+                hypot(b.mitte.x - $0.mitte.x, b.mitte.y - $0.mitte.y) < CGFloat($0.radius + 9)
+            }
+            let licht = b.licht * (offen + (frei ? 0.55 * (1 - offen) : 0))
+            guard licht > 0.02 else { return nil }
+            return Bild(index: b.index, mitte: b.mitte, radius: b.radius, abstand: b.abstand, licht: licht)
+        }
     }
 
     struct Kamera {
@@ -121,7 +158,7 @@ enum UniversumRaum {
                 let y = Double(s.height/2) - einheit*mass*mal(v,oben)
                 let radius: Double
                 switch ort.tiefe {
-                case 0: radius = min(76, max(15, 31*pow(mass,0.64))) + (1-offen)*34
+                case 0: radius = min(76, max(15, 31*pow(mass,0.64))) + (1-offen)*(Double(startRadius)-31)
                 case 1: radius = min(31, max(8, 14*pow(mass,0.67)))
                 default: radius = min(20, max(1.7, 3.5*pow(mass,0.92)))
                 }

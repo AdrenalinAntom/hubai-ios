@@ -6925,11 +6925,7 @@ struct UniversumStartansicht: View {
             case .wartet:
                 Label("Universum wird geöffnet", systemImage: "sparkles").font(.headline)
                     .labelStyle(.titleOnly)
-                    .padding(.top, 156)
-                    .background {
-                        Image("HubaiKugel").resizable().frame(width: 130, height: 130)
-                            .shadow(color: .indigo, radius: 34).offset(y: -14).accessibilityHidden(true)
-                    }
+                    .modifier(UniversumAnkunft(imFlug: true))
             case .offen:
                 // Dieses AppDelegate-Fenster kann ohne SwiftUI-Szene laufen. Nur für dieses
                 // Blatt liefert das tatsächlich aktive UIKit-Fenster die Phase.
@@ -7087,38 +7083,46 @@ private final class KugelUebergang: NSObject, UIViewControllerAnimatedTransition
         farbe.position = CGPoint(x: ort.midX, y: ort.midY)
         farbe.startPoint = CGPoint(x: 0.5, y: 0.5)
         farbe.endPoint = CGPoint(x: 1, y: 1)
-        farbe.colors = [UIColor(red: 0.34, green: 0.68, blue: 1, alpha: 1).cgColor,
-                        UIColor(red: 0.27, green: 0.19, blue: 0.72, alpha: 1).cgColor,
-                        UIColor(red: 0.06, green: 0.08, blue: 0.22, alpha: 1).cgColor]
+        farbe.colors = [UIColor(red: 0.11, green: 0.14, blue: 0.39, alpha: 1).cgColor,
+                        UIColor(red: 0.018, green: 0.024, blue: 0.075, alpha: 1).cgColor]
         licht.addSublayer(farbe)
         let blende = CAKeyframeAnimation(keyPath: "opacity")
-        blende.values = auf ? [1.0, 0.76, 0.0, 0.0] : [0.0, 0.0, 0.76, 1.0]
-        blende.keyTimes = auf ? [0, 0.21, 0.85, 1] : [0, 0.15, 0.79, 1]
+        blende.values = auf ? [1.0, 1.0, 0.0] : [0.0, 0.0, 1.0]
+        blende.keyTimes = auf ? [0, 0.82, 1] : [0, 0.35, 1]
         blende.duration = dauer
         farbe.opacity = auf ? 0 : 1
         farbe.add(blende, forKey: "farbe")
         // Dieselbe Oberfläche von der berührten Startblase bis zum Kern.
         // Nur das eigene Kugelbild, kein Foto des darunterliegenden Chats.
-        if auf, let bildKugel = UIImage(named: "HubaiKugel")?.cgImage {
+        if let bildKugel = UIImage(named: "HubaiKugel")?.cgImage {
             let kern = CALayer()
             kern.contents = bildKugel
-            kern.bounds = CGRect(x: 0, y: 0, width: 130, height: 130)
-            kern.position = CGPoint(x: bild.bounds.midX, y: bild.bounds.midY + 10)
-            kern.opacity = 0
+            let d = 2 * UniversumRaum.startRadius
+            let rand = bild.safeAreaInsets
+            let ziel = UniversumRaum.ankunft(in: bild.bounds, oben: rand.top, unten: rand.bottom)
+            kern.bounds = CGRect(x: 0, y: 0, width: d, height: d)
+            kern.position = auf ? ziel : farbe.position
+            let faktor = ort.width / d
+            if !auf { kern.transform = CATransform3DMakeScale(faktor, faktor, 1) }
             licht.addSublayer(kern)
             let ortswechsel = CABasicAnimation(keyPath: "position")
             ortswechsel.fromValue = NSValue(cgPoint: farbe.position)
+            if !auf { ortswechsel.fromValue = NSValue(cgPoint: ziel) }
             ortswechsel.toValue = NSValue(cgPoint: kern.position)
-            let groesse = CAKeyframeAnimation(keyPath: "transform.scale")
-            groesse.values = [Double(ort.width)/130, max(1.55,Double(ort.width)/110), 1.0]
-            groesse.keyTimes = [0,0.52,1]
-            let uebergabe = CAKeyframeAnimation(keyPath: "opacity")
-            uebergabe.values = [1,1,0]
-            uebergabe.keyTimes = [0,0.78,1]
-            for bewegung in [ortswechsel as CAAnimation, groesse, uebergabe] {
-                bewegung.duration = dauer
+            let groesse = CABasicAnimation(keyPath: "transform.scale")
+            groesse.fromValue = auf ? faktor : 1
+            groesse.toValue = auf ? 1 : faktor
+            for bewegung in [ortswechsel, groesse] {
+                bewegung.duration = auf ? dauer * 0.82 : dauer
                 bewegung.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 kern.add(bewegung, forKey: nil)
+            }
+            if !auf {
+                let zurueck = CAKeyframeAnimation(keyPath: "opacity")
+                zurueck.values = [0, 0, 1, 1]
+                zurueck.keyTimes = [0, 0.32, 0.85, 1]
+                zurueck.duration = dauer
+                kern.add(zurueck, forKey: "zurueck")
             }
         }
         // Drei Tiefenebenen. Die nahen Punkte ziehen schneller am Betrachter vorbei.
@@ -7162,6 +7166,7 @@ private final class KugelUebergang: NSObject, UIViewControllerAnimatedTransition
         if auf {
             bild.frame = kontext.finalFrame(for: vc)
             buehne.addSubview(bild)
+            if eintauchen { bild.layoutIfNeeded() }
         }
         let ort = von.map { buehne.convert($0, from: nil) } ?? leiste?.kugelOrt(in: buehne) ?? CGRect(x: buehne.bounds.midX - 22, y: buehne.bounds.maxY - 80, width: 44, height: 44)
         let weit = hypot(max(ort.midX, buehne.bounds.width - ort.midX), max(ort.midY, buehne.bounds.height - ort.midY))

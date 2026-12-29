@@ -171,7 +171,7 @@ final class Sternfeld: UIView, UIGestureRecognizerDelegate {
         letzterTakt = jetzt
         if entfaltet < 1 {
             let t = max(0,min(1,(jetzt-beginn)/0.82))
-            entfaltet = 1-pow(1-t,3)
+            entfaltet = t*t*(3-2*t)
         }
         if let f = flug {
             let t = max(0,min(1,(jetzt-f.start)/0.54))
@@ -276,7 +276,12 @@ final class Sternfeld: UIView, UIGestureRecognizerDelegate {
             c.setFillColor(UIColor.white.withAlphaComponent(i%5 == 0 ? 0.33 : 0.15).cgColor)
             c.fillEllipse(in:kreis(CGPoint(x:x,y:y),i%7 == 0 ? 0.92 : 0.46))
         }
-        let bild = kamera.bild(orte,in:bounds.size,offen:entfaltet)
+        let voll = kamera.bild(orte,in:bounds.size,offen:entfaltet)
+        let auszug = Raum.gliedern(voll, orte:orte, fokus:fokus, aktiv:hell, zoom:kamera.zoom)
+        let innen = bounds.insetBy(dx:12,dy:12)
+        // Beim freien Drehen am Netzrand darf der einzige sichtbare Punkt
+        // nicht aus der Übersicht herausfallen.
+        let bild = auszug.contains { $0.licht > 0.18 && innen.contains($0.mitte) } ? auszug : voll
         let zu = Dictionary(uniqueKeysWithValues:bild.map { ($0.index,$0) })
         let aktivZeit = ruhig ? 0 : CACurrentMediaTime()
         c.setLineCap(.round)
@@ -341,11 +346,14 @@ final class Sternfeld: UIView, UIGestureRecognizerDelegate {
         guard entfaltet > 0.86 else { return }
         let nah = gezeichnet.reversed()
         var reihe = nah.filter { $0.index == fokus }
+        let ast = orte[fokus].tiefe == 2 ? orte[fokus].eltern : fokus
+        let kinder = nah.filter { $0.index != fokus && orte[$0.index].tiefe == 2 && (kamera.zoom > 1.45 || hell.contains($0.index)) }
+        reihe += kinder.filter { orte[$0.index].eltern == ast }
         reihe += nah.filter { $0.index != fokus && orte[$0.index].tiefe == 1 }
-        reihe += nah.filter { $0.index != fokus && orte[$0.index].tiefe == 2 && (kamera.zoom > 1.45 || hell.contains($0.index)) }
+        reihe += kinder.filter { orte[$0.index].eltern != ast }
         let rand = bounds.insetBy(dx:6,dy:6)
         for b in reihe where b.licht > 0.18 && rand.contains(b.mitte) {
-            if schilder.count >= 11 { break }
+            if schilder.count >= (fokus == 0 ? 14 : 11) { break }
             let i = b.index
             if i == 0 { continue }
             if gezeichnet.contains(where: {

@@ -267,6 +267,23 @@ struct KugelDrehung {
 
 // MARK: - UIKit-Ansicht (Leiste, neueste Antwort)
 
+/// Die drei Ansichten eines Flugs lesen dieselbe Zeit. Die Mitte bleibt beim
+/// Vergrößern fest, wie bei der Startblase im Web bewegt sich das Innere.
+enum UniversumDrehung {
+    static func lage(_ t: Double, fein: Double) -> (winkel: Double, neigung: Double, rollen: Double) {
+        let winkel = (0.7 * t).truncatingRemainder(dividingBy: 2 * Double.pi)
+        let hub = sin(t * 1.15) * (0.03 + 0.05 * fein)
+        return (winkel, 0.16 + 0.34 * sin(t * 0.43) + hub, -0.18 + 0.22 * sin(t * 0.29))
+    }
+
+    // Der große, rotierende Kern geht in den tiefensortierten Punkt über,
+    // bevor die vorderen Äste einzeln angetippt werden können.
+    static func anteil(offen: Double) -> Double {
+        let t = min(1, max(0, (offen - 0.38) / 0.32))
+        return 1 - t*t*(3 - 2*t)
+    }
+}
+
 /// Füllt ihren Rahmen mit der Kugel und dreht sie nur innen: kein eigenes transform, kein Ring, kein Schatten.
 /// Beim Schweben ragt sie wenige Punkte über den Rahmen, darum nicht beschneiden.
 final class KugelView: UIView {
@@ -276,6 +293,7 @@ final class KugelView: UIView {
     private static var letztesWiegen = 0.0
 
     var zustand: KugelZustand = .ruhe
+    var imUniversum = false
     /// Finger liegt auf dem Knopf: schneller drehen
     var gedrueckt = false
     /// Liegt etwas ganz über der Kugel, das nur ihr Besitzer kennt? Dann wird nichts gezeichnet, das letzte Bild bleibt stehen.
@@ -446,8 +464,10 @@ final class KugelView: UIView {
         kraft += (glanz - kraft) * (1 - exp(-dt * 3))
         stimme += ((zustand == .spricht ? 1 : 0) - stimme) * (1 - exp(-dt * 5))
         winkel = (winkel + tempo * dt).truncatingRemainder(dividingBy: 2 * Double.pi)
-        KugelView.letzterWinkel = winkel
-        KugelView.letztesWiegen = wiegen
+        if !imUniversum {
+            KugelView.letzterWinkel = winkel
+            KugelView.letztesWiegen = wiegen
+        }
         // In Ruhe genügen 30 Bilder je Sekunde, im Stromsparmodus 15: Sie bleibt lebendig, braucht aber weniger Akku.
         // Unter dem Finger doppelt so viele, sonst ruckelt sie hinterher.
         let schnell = gegriffen || tempo > 3 || drehung.tempo > 1
@@ -477,11 +497,12 @@ final class KugelView: UIView {
         let fein = max(0, min(1, (seite - 40) / 50))
         let atem = stimme * (0.05 * sin(t * 7) + 0.03 * sin(t * 11.3))
         let radius = pixel / (1 + 2 * KugelView.platz) / 2
-        let hub = sin(t * 1.15) * radius * (0.03 + 0.05 * fein)
+        let hub = imUniversum ? 0 : sin(t * 1.15) * radius * (0.03 + 0.05 * fein)
+        let kern = imUniversum ? UniversumDrehung.lage(t, fein: fein) : nil
         let baender = (t * 0.22).truncatingRemainder(dividingBy: 20 * Double.pi)
         return KugelMaler.geteilt.malen(flaeche, werte: [
             SIMD4<Float>(Float(pixel / 2), Float(pixel / 2 - hub), Float(radius * (1 + atem)), Float(baender)),
-            SIMD4<Float>(Float(winkel), Float(0.16 + 0.34 * sin(wiegen * 0.43)), Float(-0.18 + 0.22 * sin(wiegen * 0.29)), Float(fein)),
+            SIMD4<Float>(Float(kern?.winkel ?? winkel), Float(kern?.neigung ?? (0.16 + 0.34 * sin(wiegen * 0.43))), Float(kern?.rollen ?? (-0.18 + 0.22 * sin(wiegen * 0.29))), Float(fein)),
             SIMD4<Float>(Float(kraft), 0, 0, 0),
         ] + drehung.spalten, gezeichnet: gemalt < 3 ? { [weak self] in self?.gezeichnet() } : nil)
     }
@@ -520,6 +541,7 @@ struct KugelBild: UIViewRepresentable {
     var zustand: KugelZustand = .ruhe
     var bewegt = true
     var griff: KugelGriff?
+    var imUniversum = false
 
     func makeUIView(context: Context) -> KugelView {
         let ansicht = KugelView(frame: .zero)
@@ -529,6 +551,7 @@ struct KugelBild: UIViewRepresentable {
     }
     func updateUIView(_ ansicht: KugelView, context: Context) {
         ansicht.zustand = zustand
+        ansicht.imUniversum = imUniversum
         ansicht.bewegen(bewegt)
     }
 }

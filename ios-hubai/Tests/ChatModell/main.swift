@@ -9,6 +9,49 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
 @MainActor func warte(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
 @MainActor var gut = 0, schlecht = 0
 @MainActor func p(_ b: Bool, _ t: String) { print(b ? "ok    " : "FEHLER", t); if b { gut += 1 } else { schlecht += 1 } }
+@MainActor func pruefeThreadboegen() async {
+    let vorher = HubaiAPI.antwort
+    defer { HubaiAPI.antwort = vorher }
+    let m = ChatModell(id: "projekt:p1", titel: "Wohnung")
+    m.neuesAussehen = true
+    typealias Zeile = [String: Any]
+    // Wie in der App werden die Zahlen aus einer JSON-Antwort gelesen.
+    let eins: Zeile = j(#"{"tid":"t1","titel":"Küche","fertig":3,"alle":5}"#)
+    let zwei: Zeile = ["tid":"t2", "titel":"Bad"]
+    let antwort: Zeile = ["id":"antwort", "wer":"claude", "text":"Ich plane die Küche."]
+    let wartet: Zeile = ["id":"threads-dran", "wer":"threads", "threads":[zwei]]
+    func bogen(_ liste: [Zeile]) -> Zeile { ["id":"threads-t1", "wer":"threads", "threads":liste] }
+    @MainActor func laden(_ liste: [Zeile], aktiv: [Zeile] = []) async {
+        HubaiAPI.antwort = { _, _ in ["nachrichten":liste, "aktiveThreads":aktiv, "laeuft":false] }
+        await m.laden()
+    }
+    for aktiv in [[eins], [eins, zwei]] {
+        await laden([bogen(aktiv)], aktiv:aktiv)
+        p(m.nachrichten.isEmpty && m.zuletzt == nil && m.laufendeThreads(am: Date()).map(\.id) == aktiv.map { $0["tid"] as! String },
+          "Im leeren Hauptchat nur die \(aktiv.count) aktiven Ziele über der Eingabe")
+        await laden([antwort, bogen(aktiv), wartet], aktiv:aktiv)
+        p(m.nachrichten.map(\.id) == ["antwort"] && m.dran.map(\.id) == ["t2"], "Kein Bogen nach der Antwort oder vor wartenden Threads")
+    }
+    let dazwischen: [Zeile] = [
+        ["wer":"du"], ["wer":"system"], ["wer":"fehler"], ["wer":"claude", "text":"  \n"],
+        ["wer":"claude", "von":"Koordinator"], ["wer":"claude", "faden":"offen"],
+        ["wer":"claude", "geteilt":true], ["wer":"claude", "gestoppt":true], ["wer":"claude", "live":true]
+    ]
+    for fall in dazwischen {
+        let fremd: Zeile = ["id":"andere","text":"Etwas anderes"].merging(fall) { _, neu in neu }
+        await laden([bogen([eins]), fremd, antwort])
+        p(m.nachrichten.map(\.id) == ["andere","antwort"], "Kein Sprung zur nächsten fremden Antwort über \(fall)")
+    }
+    await laden([bogen([eins]), wartet, antwort])
+    p(m.nachrichten.map(\.id) == ["antwort"] && m.dran.count == 1, "Auch ausgeblendete Zeilen trennen den Bezug")
+    await laden([bogen([["titel":"ohne Kennung"]]), antwort])
+    p(m.nachrichten.map(\.id) == ["antwort"], "Kein leerer Bogen")
+    await laden([bogen([eins]), antwort], aktiv:[eins])
+    let start = m.nachrichten.first?.threads.first
+    p(m.nachrichten.map(\.id) == ["threads-t1","antwort"] && start?.fertig == 3 && start?.alle == 5 &&
+      m.laufendeThreads(am: Date()).first?.id == "t1", "Bezug vor der Antwort mit Fortschritt und aktivem Ziel")
+}
+
 // Nur die ausdrücklich gewählte Position, auch bei 24 identischen Texten.
 @MainActor func pruefeRueckkehr() async {
     let vorher = HubaiAPI.antwort
@@ -471,6 +514,7 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
     m.sperren()
   }
   await pruefePunktwahl()
+  await pruefeThreadboegen()
   await pruefeRueckkehr()
   await pruefeAnhangfolge()
   // Dieselbe Karte kann im Koordinator einem anderen Thread gehören. Die
@@ -694,7 +738,7 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
   let kartenPost = s.post.last { $0["_"] as? String == "chat-senden" }; p(kartenPost?["bezug"] as? String == "n42" && kartenPost?["text"] as? String == "Ja", "Die Antwort nennt ihre Frage")
   s.chat = thread(); m = ChatModell(id: "projekt:p1/t1", titel: "Küche"); m.neuesAussehen = true; await m.laden(); await m.stoppen(); p(s.post.last?["lauf"] as? Double == 77, "Stopp gilt genau diesem Lauf")
   // Thread aus dem Koordinator geöffnet: Zurück führt dorthin, ein neuer Thread bekommt seine Kennung erst beim Senden
-  s.chat = j("{\"laeuft\":false,\"titel\":\"Wohnung\",\"marken\":{\"frage\":1,\"neu\":3,\"laeuft\":true},\"nachrichten\":[{\"id\":\"n1\",\"wer\":\"claude\",\"text\":\"Drei Threads laufen.\",\"zeit\":\(Int(jetzt - 60000))},{\"id\":\"n2\",\"wer\":\"threads\",\"text\":\"\",\"threads\":[{\"tid\":\"t1\",\"titel\":\"Küche\",\"stand\":\"arbeitet\",\"fertig\":3,\"alle\":5},{\"tid\":\"t2\",\"titel\":\"Bad\",\"frage\":true},{\"titel\":\"kaputt\"}]}]}")
+  s.chat = j("{\"laeuft\":false,\"titel\":\"Wohnung\",\"marken\":{\"frage\":1,\"neu\":3,\"laeuft\":true},\"nachrichten\":[{\"id\":\"n2\",\"wer\":\"threads\",\"text\":\"\",\"threads\":[{\"tid\":\"t1\",\"titel\":\"Küche\",\"stand\":\"arbeitet\",\"fertig\":3,\"alle\":5},{\"tid\":\"t2\",\"titel\":\"Bad\",\"frage\":true},{\"titel\":\"kaputt\"}]},{\"id\":\"n1\",\"wer\":\"claude\",\"text\":\"Drei Threads laufen.\",\"zeit\":\(Int(jetzt - 60000))}]}")
   m = ChatModell(id: "projekt:p1", titel: "Wohnung"); m.neuesAussehen = true; await m.laden()
   p(m.ort.koordinator && m.team?.threads.eine?.zahl == 1 && m.team?.threads.eine?.art == .frage && m.team?.threads.laeuft == true && m.zuletzt?.id == "n1", "Koordinator: eine Zahl, die Frage geht vor Erledigtem")
   p(m.laufendeThreads(am: Date()).isEmpty, "Historische Threadkarte allein ist kein Aktivitätssignal")
@@ -715,11 +759,11 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
   await m.laden()
   p(m.frischerStand(am: Date())?.bauStand.isEmpty == true, "Ohne Meldungen entfällt der Knopf")
   p(m.laufendeThreads(am: Date()).isEmpty, "Nach Abschluss bleibt die Anzeige leer")
-  p(m.nachrichten.last?.threads.map(\.id) == ["t1", "t2"] && m.nachrichten.last?.threads.map(\.arbeitet) == [true, false], "Gestartete Threads mit Stand, Kaputtes fehlt")
+  p(m.nachrichten.first?.threads.map(\.id) == ["t1", "t2"] && m.nachrichten.first?.threads.map(\.arbeitet) == [true, false], "Gestartete Threads mit Stand, Kaputtes fehlt")
   // hubai hängt unten an, welche Threads auf ihn warten. Das ist keine Nachricht: Eine Antwort davor gilt trotzdem als neu.
   let ohneDran = s.chat, bisher = s.chat["nachrichten"] as! [[String: Any]], unten: [String: Any] = ["id": "threads-dran", "wer": "threads", "text": "", "threads": [["tid": "t3", "titel": "Flur", "stand": "fertig"], ["tid": "t2", "titel": "Bad", "stand": "fehler", "frage": true], ["tid": "t4", "titel": "Keller", "stand": "fehler"]]]
   s.chat["nachrichten"] = bisher + [unten]; await m.laden()
-  p(m.nachrichten.map(\.id) == ["n1", "n2"] && m.dran.map(\.id) == ["t3", "t2", "t4"] && m.dran.map { $0.wartet.eine?.art } == [.neu, .frage, .fehler], "Wartende Threads mit ihrer Farbe, nicht als Nachricht")
+  p(m.nachrichten.map(\.id) == ["n2", "n1"] && m.dran.map(\.id) == ["t3", "t2", "t4"] && m.dran.map { $0.wartet.eine?.art } == [.neu, .frage, .fehler], "Wartende Threads mit ihrer Farbe, nicht als Nachricht")
   s.chat["nachrichten"] = bisher + [["id": "n3", "wer": "claude", "text": "Fertig."], unten]; await m.laden()
   p(m.istFrisch("n3") && m.nachrichten.last?.id == "n3" && m.dran.count == 3, "Neue Antwort über den wartenden Threads kommt weich herein")
   s.chat = ohneDran; await m.laden(); p(m.dran.isEmpty, "Wartet nichts mehr, steht dort auch nichts")

@@ -30,7 +30,8 @@ test('ChatModell: Fehlerkarte, Nochmal, Ja und Nein bei Aussetzern', { timeout: 
     const bauen = 'swiftc -swift-version 5 -suppress-warnings *.swift -o /tmp/chat-modell && /tmp/chat-modell';
     const r = selbst ? spawnSync('sh', ['-c', bauen], { cwd: ordner, encoding: 'utf8' }) : spawnSync('docker', ['run', '--rm', '--network', 'none', '-v', ordner + ':/w:ro', '-w', '/w', 'swift:6.0', 'sh', '-c', bauen], { encoding: 'utf8' });
     const aus = r.stdout + r.stderr;
-    assert.match(aus, /\d+ ok, 0 Fehler/, aus.slice(-4000)); assert.doesNotMatch(aus, /^FEHLER/m, aus);
+    const fehler = aus.split('\n').filter(zeile => zeile.startsWith('FEHLER')).join('\n');
+    assert.match(aus, /\d+ ok, 0 Fehler/, fehler + '\n' + aus.slice(-4000)); assert.doesNotMatch(aus, /^FEHLER/m, aus);
     t.diagnostic(aus.trim().split('\n').at(-1));
   } finally { rmSync(ordner, { recursive: true, force: true }); }
 });

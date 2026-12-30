@@ -9,6 +9,7 @@ struct UniversumSternfeld: UIViewRepresentable {
     let ruhig: Bool
     let zentrieren: Int
     let waehlen: (String) -> Void
+    let kernflug: UniversumRaum.Kernflug?
 
     func makeUIView(context: Context) -> Sternfeld { Sternfeld(frame: .zero) }
     func updateUIView(_ uiView: Sternfeld, context: Context) { uiView.aktualisieren(self) }
@@ -41,6 +42,8 @@ final class Sternfeld: UIView, UIGestureRecognizerDelegate {
     private var zweiFinger = false
     private var flug: Flug?
     private var beginn = 0.0
+    private var kernflug: Raum.Kernflug?
+    private var bildzeit = 0.0
     private var entfaltet = 0.0
     private var letzterTakt = 0.0
     private var takt: CADisplayLink?
@@ -50,6 +53,7 @@ final class Sternfeld: UIView, UIGestureRecognizerDelegate {
     private var gezeichnet = [Bild]()
     private var schilder = [(CGRect,Int)]()
     private let kugel = UIImage(named: "HubaiKugel")
+    private var flugKern: KugelView?
     private let himmel = UIColor(red:0.018,green:0.024,blue:0.075,alpha:1)
     private let farbraum = CGColorSpaceCreateDeviceRGB()
     private var letzteGroesse = CGSize.zero
@@ -95,6 +99,7 @@ final class Sternfeld: UIView, UIGestureRecognizerDelegate {
 
     func abbauen() {
         anhalten()
+        kernflug = nil
         waehlen = nil
         orte = []; namen = []; index = [:]; farben = []
         gezeichnet = []; schilder = []; aktiv = []; hell = []
@@ -102,9 +107,37 @@ final class Sternfeld: UIView, UIGestureRecognizerDelegate {
     }
 
     private func anhalten() {
+        kernEntfernen()
         takt?.invalidate()
         takt = nil
         letzterTakt = 0
+    }
+
+    private func kernEntfernen() {
+        flugKern?.bewegen(false)
+        flugKern?.removeFromSuperview()
+        flugKern = nil
+    }
+
+    private func ankunft(_ kern: Bild?) {
+        let anteil = UniversumDrehung.anteil(offen: entfaltet)
+        guard let kern, anteil > 0, kernflug != nil, !ruhig, window != nil else {
+            kernEntfernen()
+            return
+        }
+        // Feste Zeichenfläche, nur die Ansicht schrumpft mit der Projektion.
+        let d = 2 * Raum.startRadius
+        let ansicht = flugKern ?? KugelView(frame: CGRect(x: 0, y: 0, width: d, height: d))
+        if flugKern == nil {
+            flugKern = ansicht
+            ansicht.imUniversum = true
+            addSubview(ansicht)
+            ansicht.bewegen(true)
+        }
+        let mass = CGFloat(kern.radius) / Raum.startRadius
+        ansicht.transform = CGAffineTransform(scaleX: mass, y: mass)
+        ansicht.center = kern.mitte
+        ansicht.alpha = CGFloat(kern.licht * anteil)
     }
 
     private func wecken() {
@@ -128,21 +161,24 @@ final class Sternfeld: UIView, UIGestureRecognizerDelegate {
             orte = Raum.orte(neu.wurzel.kinder.map { ($0.id, $0.kinder.map(\.id)) })
             namen = katalog.map(\.name)
             farben = katalog.map { UIColor($0.farbe) }
+            // Hubai und Apps, Server und Netz, Zugang und Schutz. Die
+            // eigenen Aktivitätsringe und die Farbe der Verbindungen bleiben.
+            let technik: [UIColor] = [.systemBlue, .systemPurple, .systemOrange]
+            for (i,p) in orte.enumerated() where orte[p.eltern].id == "funktionen:technik" {
+                if let g = Raum.familie(p.id) { farben[i] = technik[g] }
+            }
             index = [:]
             for (i,p) in orte.enumerated() { index[p.id] = i }
             fokus = 0
             kamera = Kamera()
             beginn = CACurrentMediaTime()
-            entfaltet = ruhig ? 1 : 0
+            bildzeit = beginn
+            kernflug = neu.kernflug?.antwort == nil ? nil : neu.kernflug
+            entfaltet = ruhig ? 1 : (kernflug?.offen(um: bildzeit) ?? 0)
             gezeichnet = []; schilder = []; bewegung = .zero; flug = nil
         }
         aktiv = neu.aktiv
-        hell = []
-        for ruf in aktiv {
-            for id in [ruf.ki,ruf.werkzeug] {
-                if let i = index[id] { hell.insert(i); hell.insert(orte[i].eltern) }
-            }
-        }
+        hell = UniversumPuls.endpunkte(aktiv, index:index)
         let auswahl = index[neu.fokus] ?? 0
         if neu.zentrieren != mitte {
             mitte = neu.zentrieren
@@ -159,6 +195,7 @@ final class Sternfeld: UIView, UIGestureRecognizerDelegate {
             flug = Flug(start: CACurrentMediaTime(), vorher:kamera, nachher:k)
         }
         if ruhig {
+            kernflug = nil
             if let f = flug { kamera = f.nachher }
             flug = nil; bewegung = .zero; entfaltet = 1
             anhalten()
@@ -170,8 +207,10 @@ final class Sternfeld: UIView, UIGestureRecognizerDelegate {
         let dt = letzterTakt == 0 ? 0 : min(0.048,max(0,jetzt-letzterTakt))
         letzterTakt = jetzt
         if entfaltet < 1 {
+            // Der erste DisplayLink-Zeitstempel kann vor dem ersten Bild liegen.
+            bildzeit = max(bildzeit, jetzt)
             let t = max(0,min(1,(jetzt-beginn)/0.82))
-            entfaltet = t*t*(3-2*t)
+            entfaltet = kernflug?.offen(um: bildzeit) ?? (t*t*(3-2*t))
         }
         if let f = flug {
             let t = max(0,min(1,(jetzt-f.start)/0.54))
@@ -252,8 +291,8 @@ final class Sternfeld: UIView, UIGestureRecognizerDelegate {
         let q = CGPoint(x:x+dx*0.76+dy*abbiegung,y:y+dy*0.76-dx*abbiegung)
         kurve.addCurve(to:b.mitte,control1:p,control2:q)
         c.addPath(kurve)
-        c.setStrokeColor(farbe.withAlphaComponent(staerke*0.19).cgColor)
-        c.setLineWidth(haupt ? 7 : 2.8)
+        c.setStrokeColor(farbe.withAlphaComponent(staerke*0.12).cgColor)
+        c.setLineWidth(haupt ? 4.5 : 2)
         c.strokePath()
         c.addPath(kurve)
         c.setStrokeColor(farbe.withAlphaComponent(staerke).cgColor)
@@ -267,7 +306,7 @@ final class Sternfeld: UIView, UIGestureRecognizerDelegate {
         c.fill(bounds)
         let z = CGPoint(x:bounds.midX,y:bounds.midY)
         let breite = min(bounds.width,bounds.height)
-        guard breite > 0, !orte.isEmpty else { return }
+        guard breite > 0, !orte.isEmpty else { kernEntfernen(); return }
         schein(c,z,breite*0.84,UIColor(red:0.11,green:0.14,blue:0.39,alpha:1),0.66)
         // Hintergrundstaub ist dekorativ. Er hat weder Ziele noch Status.
         for i in 1...150 {
@@ -276,44 +315,55 @@ final class Sternfeld: UIView, UIGestureRecognizerDelegate {
             c.setFillColor(UIColor.white.withAlphaComponent(i%5 == 0 ? 0.33 : 0.15).cgColor)
             c.fillEllipse(in:kreis(CGPoint(x:x,y:y),i%7 == 0 ? 0.92 : 0.46))
         }
-        let voll = kamera.bild(orte,in:bounds.size,offen:entfaltet)
+        let voll = kamera.bild(orte,in:bounds.size,offen:entfaltet,
+                               vorlauf: kernflug?.vorlauf(um: bildzeit) ?? 0)
         let auszug = Raum.gliedern(voll, orte:orte, fokus:fokus, aktiv:hell, zoom:kamera.zoom)
         let innen = bounds.insetBy(dx:12,dy:12)
         // Beim freien Drehen am Netzrand darf der einzige sichtbare Punkt
         // nicht aus der Übersicht herausfallen.
         let bild = auszug.contains { $0.licht > 0.18 && innen.contains($0.mitte) } ? auszug : voll
         let zu = Dictionary(uniqueKeysWithValues:bild.map { ($0.index,$0) })
-        let aktivZeit = ruhig ? 0 : CACurrentMediaTime()
+        let aktivZeit: Double? = ruhig ? nil : CACurrentMediaTime()
         c.setLineCap(.round)
         c.setBlendMode(.screen)
         for b in bild where b.index > 0 {
             let ort = orte[b.index]
             guard let a = zu[ort.eltern] else { continue }
             let stark = ort.tiefe == 1
-            let kraft = CGFloat(b.licht) * (stark ? 0.90 : 0.55)
+            let kraft = CGFloat(b.licht) * (stark ? 0.48 : 0.32)
             ader(c,a,b,farben[b.index],kraft,stark)
         }
         // Querverbindungen nur bei einem tatsächlichen aktuellen Aufruf.
-        for ruf in aktiv {
-            guard let ki = index[ruf.ki], let ziel = index[ruf.werkzeug],
-                  let a = zu[ki], let b = zu[ziel] else { continue }
-            c.setStrokeColor(UIColor.systemMint.withAlphaComponent(0.84).cgColor)
-            c.setLineWidth(1.6)
-            c.move(to:a.mitte); c.addLine(to:b.mitte); c.strokePath()
-            let t = ruhig ? 0.5 : CGFloat((aktivZeit*0.72).truncatingRemainder(dividingBy:1))
-            let pos = CGPoint(x:a.mitte.x+(b.mitte.x-a.mitte.x)*t,y:a.mitte.y+(b.mitte.y-a.mitte.y)*t)
-            schein(c,pos,14,.systemMint,0.9)
-            c.setFillColor(UIColor.white.cgColor)
-            c.fillEllipse(in:kreis(pos,2.4))
+        var pfeile = [CGRect]()
+        c.saveGState()
+        c.setShadow(offset:.zero, blur:4, color:UIColor.systemMint.withAlphaComponent(0.65).cgColor)
+        for p in UniversumPuls.spuren(aktiv,index:index,bild:zu,zeit:aktivZeit) {
+            c.setStrokeColor(UIColor.systemMint.withAlphaComponent(p.staerke).cgColor)
+            c.setLineWidth(2.2)
+            c.move(to:p.start); c.addLine(to:p.spitze); c.strokePath()
+            c.setStrokeColor(UIColor.white.cgColor)
+            c.move(to:p.links); c.addLine(to:p.spitze); c.addLine(to:p.rechts); c.strokePath()
+            if let pos = p.punkt {
+                schein(c,pos,14,.systemMint,0.9)
+                c.setFillColor(UIColor.white.cgColor)
+                c.fillEllipse(in:kreis(pos,2.4))
+            }
+            pfeile.append(p.pfeil)
         }
+        c.restoreGState()
         c.setBlendMode(.normal)
         gezeichnet = bild.filter { bounds.insetBy(dx:-80,dy:-80).contains($0.mitte) }
+        ankunft(gezeichnet.first { $0.index == 0 })
         for b in gezeichnet {
             let i = b.index, p = b.mitte, r = CGFloat(b.radius)
             let farbe = farben[i]
             c.setAlpha(CGFloat(b.licht))
             let gross = orte[i].tiefe < 2 || i == fokus
-            schein(c,p,r*(gross ? 3.2 : 2.6),farbe,0.66)
+            if hell.contains(i) {
+                schein(c,p,max(16,r*2.6),.systemMint,0.76)
+            } else {
+                schein(c,p,r*(gross ? 2.4 : 2),farbe,gross ? 0.28 : 0.16)
+            }
             let fleck = kreis(p,r)
             if i == 0, let kugel {
                 kugel.draw(in:fleck)
@@ -338,41 +388,110 @@ final class Sternfeld: UIView, UIGestureRecognizerDelegate {
             }
         }
         c.setAlpha(1)
-        beschriften()
+        beschriften(freihalten:pfeile)
     }
 
-    private func beschriften() {
+    private func beschriften(freihalten pfeile: [CGRect]) {
         schilder = []
         guard entfaltet > 0.86 else { return }
-        let nah = gezeichnet.reversed()
-        var reihe = nah.filter { $0.index == fokus }
+        let reihe = Raum.namensfolge(gezeichnet, orte:orte, fokus:fokus)
         let ast = orte[fokus].tiefe == 2 ? orte[fokus].eltern : fokus
-        let kinder = nah.filter { $0.index != fokus && orte[$0.index].tiefe == 2 && (kamera.zoom > 1.45 || hell.contains($0.index)) }
-        reihe += kinder.filter { orte[$0.index].eltern == ast }
-        reihe += nah.filter { $0.index != fokus && orte[$0.index].tiefe == 1 }
-        reihe += kinder.filter { orte[$0.index].eltern != ast }
         let rand = bounds.insetBy(dx:6,dy:6)
+        var stege = pfeile
+        var ringe = hell
+        if fokus != 0 { ringe.insert(fokus) }
+        var kinder = 0
         for b in reihe where b.licht > 0.18 && rand.contains(b.mitte) {
-            if schilder.count >= (fokus == 0 ? 14 : 11) { break }
             let i = b.index
-            if i == 0 { continue }
-            if gezeichnet.contains(where: {
-                $0.abstand < b.abstand && hypot($0.mitte.x-b.mitte.x,$0.mitte.y-b.mitte.y) < CGFloat($0.radius)
-            }) { continue }
+            let haupt = orte[i].tiefe == 1
+            if !haupt && kinder >= 3 && schilder.count >= 11 { break }
+            let technik = orte[ast].id == "funktionen:technik" && !haupt
             let name = namen[i]
             let text = (name.count > 19 ? String(name.prefix(18))+"…" : name) as NSString
-            let stil: [NSAttributedString.Key:Any] = [.font:UIFont.systemFont(ofSize:13,weight:.semibold),.foregroundColor:UIColor.white]
-            let w = ceil(text.size(withAttributes:stil).width)+16
-            let y = b.mitte.y+CGFloat(b.radius)+5
-            let x = max(rand.minX,min(rand.maxX-w,b.mitte.x-w/2))
-            let box = CGRect(x:x,y:y,width:w,height:25)
-            guard rand.contains(box), !schilder.contains(where: { $0.0.insetBy(dx:-3,dy:-3).intersects(box) || $0.0.contains(b.mitte) }),
-                  !gezeichnet.contains(where: { $0.index != i && $0.radius > 7 && kreis($0.mitte,CGFloat($0.radius)).intersects(box) })
-                  else { continue }
-            UIColor(red:0.025,green:0.04,blue:0.115,alpha:0.83).setFill()
-            UIBezierPath(roundedRect:box,cornerRadius:11).fill()
-            text.draw(at:CGPoint(x:x+8,y:y+4.5),withAttributes:stil)
+            let stil: [NSAttributedString.Key:Any] = [.font:UIFont.systemFont(ofSize:haupt ? 12 : 13,weight:.semibold),.foregroundColor:UIColor.white]
+            let mass = text.size(withAttributes:stil)
+            let w = ceil(mass.width) + (haupt ? 10 : 16)
+            let box: CGRect
+            if technik {
+                guard let ort = Raum.technikSchild(b,breite:w,in:bounds,bild:gezeichnet,
+                                                  schilder:schilder.map { $0.0 },stege:stege,ringe:ringe) else { continue }
+                box = ort.box
+                stege.append(ort.steg)
+                farben[i].withAlphaComponent(0.82).setFill()
+                UIBezierPath(roundedRect:ort.steg,cornerRadius:1).fill()
+            } else {
+                guard let ort = Raum.schild(b,breite:w,haupt:haupt,in:bounds,bild:gezeichnet,
+                                            schilder:schilder.map { $0.0 },stege:stege,ringe:ringe) else { continue }
+                box = ort.box
+                stege.append(ort.steg)
+                let steg = UIBezierPath()
+                steg.move(to:ort.von)
+                steg.addLine(to:ort.bis)
+                farben[i].withAlphaComponent(0.72).setStroke()
+                steg.stroke()
+            }
+            UIColor(red:0.025,green:0.04,blue:0.115,alpha:0.92).setFill()
+            UIBezierPath(roundedRect:box,cornerRadius:haupt ? 7 : 11).fill()
+            text.draw(at:CGPoint(x:box.midX-mass.width/2,y:box.midY-mass.height/2),withAttributes:stil)
             schilder.append((box,i))
+            if !haupt { kinder += 1 }
         }
+    }
+}
+
+/// Vom Aktivitätsring der KI zum Ring der Funktion. Ohne Bewegung bleibt der Pfeil stehen.
+private struct UniversumPuls {
+    let start, spitze, links, rechts: CGPoint
+    let punkt: CGPoint?
+    let staerke: CGFloat
+
+    // Die Spitze zeigt die Richtung auch bei reduzierter Bewegung.
+    var pfeil: CGRect {
+        let x = min(spitze.x,links.x,rechts.x), y = min(spitze.y,links.y,rechts.y)
+        return CGRect(x:x-2,y:y-2,width:max(spitze.x,links.x,rechts.x)-x+4,
+                     height:max(spitze.y,links.y,rechts.y)-y+4)
+    }
+
+    // Die Eltern dienen der Navigation. Nur Quelle und Ziel des bereits
+    // auf Gültigkeit geprüften Aufrufs tragen ein Live-Licht.
+    static func endpunkte(_ aktiv: [Universum.Aufruf], index: [String:Int]) -> Set<Int> {
+        var punkte = Set<Int>()
+        for ruf in aktiv {
+            guard let ki = index[ruf.ki], let ziel = index[ruf.werkzeug], ruf.anzahl > 0 else { continue }
+            punkte.insert(ki)
+            punkte.insert(ziel)
+        }
+        return punkte
+    }
+
+    static func spuren(_ aktiv: [Universum.Aufruf], index: [String:Int],
+                       bild: [Int:UniversumRaum.Bild], zeit: Double?) -> [UniversumPuls] {
+        guard !aktiv.isEmpty else { return [] }
+        let phase = zeit.map { ($0 / 1.6).truncatingRemainder(dividingBy:1) }
+        let staerke = CGFloat(phase.map { 0.78 - 0.16 * cos(2 * Double.pi * $0) } ?? 0.84)
+        // Mehrere Tätigkeiten desselben Paars sollen die Spur nicht aufhellen.
+        struct Paar: Hashable { let ki: Int; let ziel: Int }
+        var paare = Set<Paar>()
+        var spuren = [UniversumPuls]()
+        for ruf in aktiv {
+            guard let ki = index[ruf.ki], let ziel = index[ruf.werkzeug],
+                  ruf.anzahl > 0, let a = bild[ki], let b = bild[ziel],
+                  paare.insert(Paar(ki:ki,ziel:ziel)).inserted else { continue }
+            let dx = b.mitte.x - a.mitte.x, dy = b.mitte.y - a.mitte.y
+            let laenge = hypot(dx,dy)
+            let von = CGFloat(a.radius) + 4, bis = laenge - CGFloat(b.radius) - 7
+            // Bei überlappenden Ringen ist keine Richtung ablesbar.
+            guard bis - von >= 6 else { continue }
+            let x = dx / laenge, y = dy / laenge
+            func ort(_ s: CGFloat) -> CGPoint { CGPoint(x:a.mitte.x+x*s, y:a.mitte.y+y*s) }
+            let fluegel = min(8, bis - von)
+            let fuss = ort(bis - fluegel)
+            let links = CGPoint(x:fuss.x-y*fluegel*0.6, y:fuss.y+x*fluegel*0.6)
+            let rechts = CGPoint(x:fuss.x+y*fluegel*0.6, y:fuss.y-x*fluegel*0.6)
+            let punkt = phase.map { ort(von + (bis - von) * CGFloat($0)) }
+            spuren.append(UniversumPuls(start:ort(von), spitze:ort(bis), links:links, rechts:rechts,
+                                        punkt:punkt, staerke:staerke))
+        }
+        return spuren
     }
 }

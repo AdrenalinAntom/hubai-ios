@@ -786,6 +786,9 @@ struct ChatNachricht: Identifiable, Equatable {
     @Wortlaut var text: String
     let ki: String?
     var schritte: [ChatSchritt] = []
+    // Ein Projektlauf kann auch mit einer Rückfrage enden. Nie „Erledigt“ daraus ableiten.
+    var ablauf: [ChatSchritt] = []
+    var hatProjektablauf: Bool { !ablauf.isEmpty }
     var dauer: Int? = nil
     @AnhangPfade var anhaenge: [String] = []
     var sprache = false
@@ -1075,12 +1078,51 @@ struct ChatSchritt: Identifiable, Equatable {
     let fehler: Bool
     var wartet = false      // auf sein Ja: Es ist noch nichts geschehen
     var offen = false       // läuft noch. Nutzt Hubai mehrere Werkzeuge zugleich, sind es mehrere
+    var ki: String? = nil   // nur falls für diesen Schritt eigens belegt
 
     static func liste(_ roh: Any?) -> [ChatSchritt] {
         (roh as? [[String: Any]] ?? []).enumerated().map { i, s in
             let z = s["zeit"] as? Double ?? 0
-            return ChatSchritt(id: "\(i)-\(Int(z))", zeit: z, text: s["text"] as? String ?? "", jetzt: s["jetzt"] as? String ?? "", fehler: s["fehler"] as? Bool ?? false, wartet: s["wartet"] as? Bool ?? false, offen: s["offen"] as? Bool ?? false)
+            let nummer = Int(exactly: z.rounded(.towardZero)) ?? 0
+            return ChatSchritt(id: "\(i)-\(nummer)", zeit: z, text: s["text"] as? String ?? "", jetzt: s["jetzt"] as? String ?? "", fehler: s["fehler"] as? Bool ?? false, wartet: s["wartet"] as? Bool ?? false, offen: s["offen"] as? Bool ?? false, ki: s["ki"] as? String)
         }
+    }
+
+    static func projektName(_ ki: String?) -> String? {
+        switch ki {
+        case "claude": return "Claude"
+        case "chatgpt": return "Codex"
+        case "gemini": return "Gemini"
+        default: return nil
+        }
+    }
+
+    // Nur das an dieser Projektantwort belegte Zeitpaar akzeptieren.
+    // Der laufende Stand, die Checkliste und benachbarte Antworten sind unabhängig.
+    static func projektAblauf(_ n: [String: Any]) -> [ChatSchritt] {
+        guard n["wer"] as? String == "claude", n["faden"] == nil,
+              n["geteilt"] as? Bool != true, n["live"] == nil || n["live"] as? Bool == false,
+              n["gestoppt"] as? Bool != true,
+              let id = n["id"] as? String, !id.isEmpty, !id.hasPrefix("0-"),
+              let ki = n["ki"] as? String, let name = projektName(ki),
+              n["von"] == nil || n["von"] as? String == "Hubai · " + name,
+              let zeit = ChatZeit.gueltig(n["zeit"]),
+              let paar = n["ablauf"] as? [[String: Any]], paar.count == 2 else { return [] }
+        let l = liste(paar)
+        guard l[0].text == "Bearbeitung begonnen", l[1].text == "Antwort bereit",
+              let beginn = ChatZeit.gueltig(l[0].zeit), beginn <= zeit, l[1].zeit == zeit,
+              l.allSatisfy({ $0.ki == ki && !$0.offen && !$0.wartet && !$0.fehler }) else { return [] }
+        return l
+    }
+
+    // Ein Absender kann auch einen fremden Beitrag kennzeichnen. Nur mit
+    // passendem KI-Namen und Zeitpaar ist er eine eigene Projektantwort.
+    static func threadAntwort(_ n: [String: Any]) -> Bool {
+        guard n["wer"] as? String == "claude", n["faden"] == nil,
+              n["geteilt"] as? Bool != true, n["live"] == nil || n["live"] as? Bool == false,
+              n["gestoppt"] as? Bool != true,
+              let text = n["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return n["von"] == nil || !projektAblauf(n).isEmpty
     }
 
     var arbeitet: Bool { offen && !wartet }
@@ -1567,23 +1609,33 @@ final class ChatModell: ObservableObject {
                 unklaresKlaeren()
                 return
             }
-            guard let alles = j["nachrichten"] as? [[String: Any]] else {
+            guard let roh = j["nachrichten"] as? [[String: Any]] else {
                 universumSchliessen()
                 fehler = "Der Chat konnte nicht aktualisiert werden."
                 return
             }
             // Wer im Projekt auf ihn wartet, steht immer ganz unten. Als Nachricht verdeckte es, dass davor eine Antwort dazukam.
-            let roh = alles.filter { $0["id"] as? String != "threads-dran" }
-            let wartet = (alles.first { $0["id"] as? String == "threads-dran" }?["threads"] as? [Any] ?? []).compactMap(ThreadZeile.init)
+            let wartet = (roh.first { $0["id"] as? String == "threads-dran" }?["threads"] as? [Any] ?? []).compactMap(ThreadZeile.init)
             if wartet != dran { dran = wartet }
-            let neu: [ChatNachricht] = roh.enumerated().map { i, n in
+            let mitAblauf = neuesAussehen && imProjekt && j["id"] as? String == id
+            let neu: [ChatNachricht] = roh.enumerated().compactMap { i, n in
+                guard n["id"] as? String != "threads-dran" else { return nil }
+                let threads = (n["threads"] as? [Any] ?? []).compactMap(ThreadZeile.init)
+                // Ältere Server hängen auch Starts ohne Antwort an. Nur direkt vor
+                // der Antwort im selben Abruf zeichnen, nie weiter unten danach suchen.
+                if n["wer"] as? String == "threads" {
+                    guard ort.koordinator, !threads.isEmpty, roh.indices.contains(i + 1) else { return nil }
+                    let antwort = roh[i + 1]
+                    guard ChatSchritt.threadAntwort(antwort) else { return nil }
+                }
                 let zeit = ChatNachricht.ganz(n["zeit"]).map { String($0) } ?? String(i)
                 let live = n["live"] as? [String] ?? []
-                return ChatNachricht(id: n["id"] as? String ?? "\(i)-\(zeit)", wer: n["wer"] as? String ?? "", text: n["text"] as? String ?? "", ki: n["ki"] as? String, schritte: ChatSchritt.liste(n["schritte"]), dauer: ChatNachricht.ganz(n["dauer"]), anhaenge: n["anhaenge"] as? [String] ?? [], sprache: n["sprache"] as? Bool ?? false, gestoppt: n["gestoppt"] as? Bool ?? false, abo: ChatAbo(n["abo"]), zeit: ChatZeit.gueltig(n["zeit"]), kennung: n["kennung"] as? String, live: live, schirm: LiveSchirm(n["schirm"]), laufId: n["laufId"] as? String,
+                return ChatNachricht(id: n["id"] as? String ?? "\(i)-\(zeit)", wer: n["wer"] as? String ?? "", text: n["text"] as? String ?? "", ki: n["ki"] as? String, schritte: imProjekt ? [] : ChatSchritt.liste(n["schritte"]),
+                    ablauf: mitAblauf ? ChatSchritt.projektAblauf(n) : [], dauer: ChatNachricht.ganz(n["dauer"]), anhaenge: n["anhaenge"] as? [String] ?? [], sprache: n["sprache"] as? Bool ?? false, gestoppt: n["gestoppt"] as? Bool ?? false, abo: ChatAbo(n["abo"]), zeit: ChatZeit.gueltig(n["zeit"]), kennung: n["kennung"] as? String, live: live, schirm: LiveSchirm(n["schirm"]), laufId: n["laufId"] as? String,
                     teil: (n["teil"] as? String).flatMap { $0.isEmpty ? nil : $0 }, startFehler: n["startFehler"] as? Bool ?? false,
                     imGespraech: n["live"] as? Bool ?? false, liveAuftrag: n["liveAuftrag"] as? Bool ?? false,
                     geteilt: n["geteilt"] as? Bool ?? false, von: n["von"] as? String,
-                    threads: (n["threads"] as? [Any] ?? []).compactMap(ThreadZeile.init), weiter: n["weiter"] as? Double, reaktionen: Reaktion.liste(n["reaktionen"]),
+                    threads: threads, weiter: n["weiter"] as? Double, reaktionen: Reaktion.liste(n["reaktionen"]),
                     importStelle: (n["id"] as? String)?.hasPrefix("0-") == true && (n["zeit"] as? Double) != 0,
                     mitKennung: n["id"] is String, faden: n["faden"] as? String)
             }
@@ -1624,7 +1676,7 @@ final class ChatModell: ObservableObject {
             let wartetJa = stimmt(eigenes, true) || (!stimmt(eigenes, false) &&
                 (f.contains(where: \.wartet) || live.letzteMeldung?.wartet == true))
             if wartetJa != wartetAufEigenesJa { wartetAufEigenesJa = wartetJa }
-            let pause = (j["abrufWartet"] != nil && !stimmt(j["abrufWartet"], false)) || alles.contains {
+            let pause = (j["abrufWartet"] != nil && !stimmt(j["abrufWartet"], false)) || roh.contains {
                 $0["wer"] as? String == "system" && (stimmt($0["abrufInfo"], true) || (imProjekt && $0["id"] as? String == "abruf"))
             }
             if pause != abrufWartet { abrufWartet = pause }
@@ -2533,6 +2585,10 @@ enum ChatText {
     static let technikZeile = try! NSRegularExpression(pattern: "^[ \\t]*(?:#{1,4}[ \\t]*)?(?:\\*\\*)?Technisch(?:e (?:Einzelheiten|Details))?(?:\\*\\*)?[ \\t]*:?(?:\\*\\*)?[ \\t]*$", options: [.caseInsensitive, .anchorsMatchLines])
     static let technikEnde = try! NSRegularExpression(pattern: "^[ \\t]*(?:#{1,4}[ \\t]*)?(?:\\*\\*)?(?:Testen|Selbst machen|Nichts zu tun)(?=\\.?\\*\\*|[ \\t]*:|[ \\t]*\\.?[ \\t]*$)", options: [.caseInsensitive, .anchorsMatchLines])
     static let technikFrage = try! NSRegularExpression(pattern: "^[^\\r\\n]*\\?[ *_)\\t]*$", options: [.anchorsMatchLines])
+    // Auch ein Hinweis mitten in einer Liste bleibt mit dem nachfolgenden Text sichtbar.
+    static let technikHinweis = try! NSRegularExpression(
+        pattern: #"^[^\r\n]*\b(?:achtung|warnung|wichtig|sicherheit\w*|risiko|gefahr|datenverlust|kostenpflichtig|freigabe\w*|freigeben|freigegeben|zustimmung|bestätig\w*|dein (?:Ja|Okay)|gesperrt|blockiert)\b"#,
+        options: [.caseInsensitive, .anchorsMatchLines])
     static let technikKarte = try! NSRegularExpression(pattern: "\\[\\[(?:frage|zahlung|vorschlaege|angebot|kauf):", options: [])
     static let technikZaun = try! NSRegularExpression(pattern: "^[ \\t]*(?:(`{3,})[^`\\n]*\\n.*?(?:^[ \\t]*\\1`*[ \\t]*$|\\z)|(~{3,})[^\\n]*\\n.*?(?:^[ \\t]*\\2~*[ \\t]*$|\\z))", options: [.anchorsMatchLines, .dotMatchesLineSeparators])
     /// Erste Fundstelle außerhalb von Codezäunen (Codeblöcke und Überschriften darin werden nie zerteilt)
@@ -2549,7 +2605,7 @@ enum ChatText {
         // Steht vor dem Abschnitt schon eine Frage-/Zahlungskarte, bleibt die Antwort ungeteilt (sonst zählt jeder Teil Fragen für sich und die erste Wahl blockiert die zweite)
         if ausserhalbZaun(technikKarte, in: ns.substring(to: m.location)) != nil { return nil }
         let ab = ns.substring(from: m.location + m.length) as NSString
-        let ende = [technikEnde, technikKarte, technikFrage].compactMap { ausserhalbZaun($0, in: ab as String)?.location }.min()
+        let ende = [technikEnde, technikKarte, technikFrage, technikHinweis].compactMap { ausserhalbZaun($0, in: ab as String)?.location }.min()
         let technik = (ende.map { ab.substring(to: $0) } ?? (ab as String)).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !technik.isEmpty else { return nil }
         // Auch bei unvollständigen Karten vorsichtshalber nicht aufteilen. Die Nummerierung
@@ -2565,6 +2621,22 @@ enum ChatText {
         let rest = ende.map { ab.substring(from: $0) } ?? ""
         return (ns.substring(to: m.location), technik, rest.trimmingCharacters(in: .whitespacesAndNewlines))
     }
+    // Nur feste Erklärungen zu den Begriffen. Aus einer Befehlszeile oder
+    // „Kein Upload“ lässt sich kein ausgeführter Schritt ableiten.
+    static func technikHilfe(_ text: String) -> [String] {
+        let begriffe = [
+            (#"(?<![\w./-])Zweig\b"#, "Ein Zweig ist ein eigener Arbeitsstand."),
+            (#"\bÄnderung[ \t:*#\x60„“]{1,20}[0-9a-f]{6,64}\b"#, "Das Kürzel hinter „Änderung“ hilft, sie wiederzufinden."),
+            (#"\bTypprüfung\b"#, "Die Typprüfung erkennt etwa Text, wo eine Zahl erwartet wird."),
+            (#"\bgit[ \t]+revert\b"#, "Mit „git revert“ lässt sich eine Änderung rückgängig machen."),
+            (#"(?<![\w./-])Upload\b"#, "Ein Upload überträgt Dateien auf einen Server."),
+            (#"\bVeröffentlichung\b"#, "Eine Veröffentlichung macht die Änderung für Nutzer verfügbar.")
+        ]
+        return begriffe.compactMap { muster, hilfe in
+            text.range(of: muster, options: [.regularExpression, .caseInsensitive]) != nil ? hilfe : nil
+        }
+    }
+
     // Eine abspielbare Karte muss auch das Ziel des kleinen Players
     // bleiben. Nur Text und Beispiele dürfen im Technikteil verschwinden.
     static func technikKlappbar(_ vorn: String, _ technik: String, _ rest: String) -> Bool {
@@ -2602,29 +2674,175 @@ enum ChatText {
     static func istMedium(_ p: String) -> Bool { ["png", "jpg", "jpeg", "gif", "webp", "heic", "mp4", "mov", "m4v"].contains((p as NSString).pathExtension.lowercased()) }
 }
 
-/// „Technische Einzelheiten“: eingeklappt, per Tippen aufklappbar (VoiceOver: Zustand wird angesagt)
+/// Ausschließlich die Angaben an dieser Antwort. „claude“ im Feld wer
+/// bezeichnet auch andere KIs, die aktuelle Auswahl gilt erst für neue Fragen.
+struct AntwortAblauf {
+    struct Zeile: Identifiable {
+        let id: String
+        let zeit: Double?
+        let text: String
+        var anzahl = 1
+    }
+
+    let kopf: String
+    let zeilen: [Zeile]
+    let mitDatum: Bool
+    let mitSekunden: Bool
+
+    init(_ antwort: ChatNachricht) {
+        func name(_ ki: String?) -> String? {
+            if !antwort.ablauf.isEmpty { return ChatSchritt.projektName(ki) }
+            switch ki {
+            case "claude": return "Claude"
+            case "chatgpt": return "ChatGPT"
+            case "codex": return "Codex"
+            case "gemini": return "Gemini"
+            default: return nil
+            }
+        }
+        let ki = name(antwort.ki)
+        let zeit = antwort.importStelle ? nil : ChatZeit.gueltig(antwort.zeit)
+        let titel = ki.map { "Antwort von " + $0 } ?? "KI nicht vermerkt"
+        // Im Projekt steht dieselbe Uhrzeit bereits am letzten Schritt.
+        let schritte = antwort.ablauf.isEmpty ? antwort.schritte : antwort.ablauf
+        let beimTitel = zeit == nil || !antwort.ablauf.isEmpty ? nil : ChatZeit.imMenue(antwort)
+        kopf = [titel, beimTitel].compactMap { $0 }.joined(separator: " · ")
+
+        // Gleiche Zeiten behalten die gemeldete Reihenfolge. Schritte ohne
+        // belegte Zeit stehen separat, ohne ihnen eine Uhrzeit zuzuweisen.
+        let eintraege = schritte.compactMap { s -> Zeile? in
+            var text = (s.arbeitet ? s.jetzt : s.verlaufsText).trimmingCharacters(in: .whitespacesAndNewlines)
+            if s.fehler { text = text.isEmpty ? "Fehler" : "Fehler · " + text }
+            else if s.arbeitet { text = text.isEmpty ? "Noch offen" : "Noch offen · " + text }
+            guard !text.isEmpty else { return nil }
+            if let beteiligt = name(s.ki), beteiligt != ki { text += " · " + beteiligt }
+            // Bei einem offenen Platzhalter gehört die Zeit zum gesamten Lauf.
+            let uhr = s.offen && s.text.isEmpty ? nil : ChatZeit.gueltig(s.zeit)
+            return Zeile(id: s.id, zeit: uhr, text: text)
+        }.sorted { ($0.zeit ?? .infinity) < ($1.zeit ?? .infinity) }
+
+        var liste: [Zeile] = []
+        for z in eintraege {
+            if let letzte = liste.last, letzte.text == z.text, let a = letzte.zeit, let b = z.zeit,
+               Int(a / 60_000) == Int(b / 60_000) {
+                liste[liste.count - 1].anzahl += 1
+            } else {
+                liste.append(z)
+            }
+        }
+        zeilen = liste
+        var zeiten = liste.compactMap(\.zeit)
+        // Kurze Vorgänge sollen nicht zweimal dieselbe Minute anzeigen.
+        var kurz = false
+        for i in zeiten.indices.dropFirst() {
+            let a = zeiten[i-1], b = zeiten[i]
+            if a != b && Int(a / 60_000) == Int(b / 60_000) { kurz = true; break }
+        }
+        mitSekunden = kurz
+        if let zeit { zeiten.append(zeit) }
+        if let ab = zeiten.min(), let bis = zeiten.max() {
+            mitDatum = !Calendar.autoupdatingCurrent.isDate(Date(timeIntervalSince1970: ab / 1000),
+                                                           inSameDayAs: Date(timeIntervalSince1970: bis / 1000))
+        } else { mitDatum = false }
+    }
+
+    func uhr(_ z: Zeile) -> String? {
+        guard let ms = z.zeit else { return nil }
+        return Date(timeIntervalSince1970: ms / 1000).formatted(date: mitDatum ? .numeric : .omitted,
+                                                              time: mitSekunden ? .standard : .shortened)
+    }
+}
+
+private struct AntwortSchritte: View {
+    let antwort: ChatNachricht
+    let stil: ChatStil
+    @State private var alle = false
+    @Environment(\.dynamicTypeSize) private var schrift
+
+    var body: some View {
+        let ablauf = AntwortAblauf(antwort)
+        let zeilen = ablauf.zeilen
+        let ersteOhneZeit = zeilen.first(where: { $0.zeit == nil })?.id
+        let anordnung = schrift.isAccessibilitySize || ablauf.mitDatum
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
+        VStack(alignment: .leading, spacing: 7) {
+            Text(verbatim: ablauf.kopf).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            if zeilen.isEmpty {
+                Text("Keine einzelnen Schritte gespeichert.").foregroundColor(stil.leise)
+            }
+            ForEach(zeilen.prefix(alle ? zeilen.count : 5)) { zeile in
+                if zeile.id == ersteOhneZeit {
+                    Text("Ohne Uhrzeit").font(.caption).foregroundColor(stil.leise).accessibilityAddTraits(.isHeader)
+                }
+                anordnung {
+                    if let uhr = ablauf.uhr(zeile) {
+                        Text(verbatim: uhr).font(.caption.monospacedDigit()).foregroundColor(stil.leise).layoutPriority(1)
+                    }
+                    Text(verbatim: zeile.text + (zeile.anzahl > 1 ? " (\(zeile.anzahl)×)" : ""))
+                }
+                .accessibilityElement(children: .combine)
+            }
+            if zeilen.count > 5 {
+                Button { alle.toggle() } label: {
+                    Text(alle ? "Weniger anzeigen" : "Alle Schritte anzeigen")
+                        .font(.footnote.weight(.medium)).frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(alle ? "aufgeklappt" : "eingeklappt")
+            }
+        }
+        .font(.subheadline)
+        .foregroundColor(stil.text)
+    }
+}
+
+private struct TechnikHilfe: View {
+    let text: String
+    let stil: ChatStil
+
+    var body: some View {
+        let hilfen = ChatText.technikHilfe(text)
+        if !hilfen.isEmpty {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Kurz erklärt").font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                ForEach(hilfen, id: \.self) { hilfe in Text(verbatim: hilfe).font(.footnote) }
+            }
+            .padding(.top, 6)
+            .foregroundColor(stil.text)
+        }
+    }
+}
+
+/// Kleine Beschriftung mit voller Tippfläche für Ablauf und technischen Wortlaut.
 struct TechnikEinklapper<Inhalt: View>: View {
     let stil: ChatStil
+    let titel: String
     let inhalt: Inhalt
     @State private var offen = false
-    init(stil: ChatStil, @ViewBuilder inhalt: () -> Inhalt) { self.stil = stil; self.inhalt = inhalt() }
+    @Environment(\.accessibilityReduceMotion) private var systemRuhe
+    init(stil: ChatStil, titel: String = "Technischer Wortlaut", @ViewBuilder inhalt: () -> Inhalt) {
+        self.stil = stil
+        self.titel = titel
+        self.inhalt = inhalt()
+    }
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button { withAnimation(.easeInOut(duration: 0.2)) { offen.toggle() } } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).rotationEffect(.degrees(offen ? 90 : 0))
-                    Text("Technische Einzelheiten").font(.subheadline)
-                    Spacer(minLength: 0)
+        VStack(alignment: .leading, spacing: 4) {
+            let ruhig = stil.wenigBewegung || systemRuhe
+            Button { withAnimation(ruhig ? nil : Bewegung.blende) { offen.toggle() } } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).rotationEffect(.degrees(offen ? 90 : 0))
+                    Text(verbatim: titel).font(.footnote.weight(.medium))
                 }
                 .foregroundColor(stil.leise)
-                .frame(minHeight: 44, alignment: .leading)
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Technische Einzelheiten")
+            .accessibilityLabel(Text(verbatim: titel))
             .accessibilityValue(offen ? "aufgeklappt" : "eingeklappt")
             .accessibilityAddTraits(.isButton)
-            if offen { inhalt.transition(.opacity) }
+            if offen { inhalt.font(.subheadline).transition(.opacity) }
         }
     }
 }
@@ -3740,21 +3958,40 @@ struct ChatAnsicht: View {
 
     private func threadArbeit(_ liste: [ThreadZeile], erster: ThreadZeile) -> some View {
         let titel = liste.count == 1 ? (erster.titel.isEmpty ? "Thread aktiv" : erster.titel) : "\(liste.count) Threads aktiv"
-        return Button {
-            guard liste == m.laufendeThreads(am: Date()) else { return }
-            threadsOeffnen(liste, in: "ende")
-        } label: {
-            HStack(spacing: 8) {
-                Arbeitspunkte(farbe: akzent, wenigBewegung: stil.wenigBewegung)
-                Text(titel).font(.subheadline.weight(.medium)).lineLimit(1)
-                Image(systemName: "chevron.right").font(.caption).foregroundColor(stil.leise)
+        let stand = m.menueStand
+        return Group {
+            if liste.count == 1 {
+                Button {
+                    guard menuePasst(stand), liste == m.laufendeThreads(am: Date()) else { return }
+                    threadsOeffnen(liste, in: "ende")
+                } label: { arbeitsTitel(titel) }
+                .accessibilityLabel("Aktiver Thread: " + titel)
+                .accessibilityHint("Aktiven Thread öffnen")
+            } else {
+                Menu {
+                    ForEach(liste) { t in
+                        Button {
+                            guard menuePasst(stand), !umzugGesperrt, m.laufendeThreads(am: Date()).contains(t) else { return }
+                            threadsOeffnen([t], in: "ende")
+                        } label: { Text(verbatim: t.titel.isEmpty ? "Thread" : t.titel) }
+                    }
+                } label: { arbeitsTitel(titel) }
+                .accessibilityLabel(titel)
+                .accessibilityHint("Thread auswählen")
             }
-            .foregroundColor(stil.text).padding(.horizontal, 14).frame(minHeight: 44)
-            .background(.regularMaterial, in: Capsule())
-            .overlay(Capsule().stroke(stil.rand, lineWidth: 0.5))
         }
-        .accessibilityLabel(liste.count == 1 ? "Aktiver Thread: " + titel : titel)
         .buttonStyle(.plain).disabled(umzugGesperrt)
+    }
+
+    private func arbeitsTitel(_ titel: String) -> some View {
+        HStack(spacing: 8) {
+            Arbeitspunkte(farbe: akzent, wenigBewegung: stil.wenigBewegung)
+            Text(titel).font(.subheadline.weight(.medium)).lineLimit(1)
+            Image(systemName: "chevron.right").font(.caption).foregroundColor(stil.leise)
+        }
+        .foregroundColor(stil.text).padding(.horizontal, 14).frame(minHeight: 44)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().stroke(stil.rand, lineWidth: 0.5))
     }
 
     /// Einer geht direkt auf, bei mehreren erscheint die Threadliste.
@@ -4217,6 +4454,8 @@ struct ChatAnsicht: View {
                         .reaktionen(reaktionen(n), links: false, stil)
                         .onTapGesture { antippen(n) }
                         .environment(\.antwortTipp, { antippen(n) })
+                } else if m.imProjekt && n.hatProjektablauf {
+                    ablauf(n) { EmptyView() }
                 }
             } else {
                 antwortKern(text, n, i)
@@ -4264,15 +4503,30 @@ struct ChatAnsicht: View {
         withAnimation(stil.wenigBewegung || systemRuhe ? nil : Bewegung.blende) { angetippt = angetippt == n.id ? nil : n.id }
     }
 
+    private func ablauf<Inhalt: View>(_ n: ChatNachricht, @ViewBuilder technik: () -> Inhalt) -> some View {
+        TechnikEinklapper(stil: stil, titel: "KI und Ablauf") {
+            AntwortSchritte(antwort: n, stil: stil)
+            technik()
+        }
+        .id([m.id, n.id])
+        .padding(.vertical, -5)
+    }
+
     /// Alle Teile (auch „Technisch“) in EINEM Container, damit die Blase genau eine Fläche ist.
     private func antwortKern(_ text: String, _ n: ChatNachricht, _ i: Int) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             if umgebung.neu, let t = ChatText.technikTeile(text), ChatText.technikKlappbar(t.vorn, t.technik, t.rest) {
                 if !t.vorn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { AntwortInhalt(text: t.vorn, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id) }
-                TechnikEinklapper(stil: stil) { AntwortInhalt(text: t.technik, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id, teil: "technik") }
+                ablauf(n) {
+                    TechnikHilfe(text: t.technik, stil: stil)
+                    TechnikEinklapper(stil: stil) { AntwortInhalt(text: t.technik, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id, teil: "technik") }
+                }
                 if !t.rest.isEmpty { AntwortInhalt(text: t.rest, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id, teil: "rest") }
             } else {
                 AntwortInhalt(text: text, stil: stil, aktionen: aktionen, antwort: naechsteDu(i), fragenChat: m.id, nachrichtID: n.id, sprungZiele: umgebung.neu)
+                if umgebung.neu, m.imProjekt, n.hatProjektablauf {
+                    ablauf(n) { EmptyView() }
+                }
             }
         }
     }
@@ -6556,7 +6810,7 @@ struct LiveSchritte: View {
         let oeffnen: (ThreadZeile) -> Void
         let alle: () -> Void
 
-        var body: some View {
+        @ViewBuilder var aktiveZiele: some View {
             if !aktiv(Date()).isEmpty {
                 // Bei Funkstille laufen die bestätigten Threadziele auch ohne
                 // neuen Serverstand ab. Der Takt holt selbst keine Daten.
@@ -6581,6 +6835,10 @@ struct LiveSchritte: View {
                     }
                 }
             }
+        }
+
+        var body: some View {
+            aktiveZiele
             Button(action: alle) {
                 Label("Alle laufenden Aufgaben", systemImage: "list.bullet")
                     .multilineTextAlignment(.leading).frame(minHeight: 44)
@@ -6716,6 +6974,8 @@ struct LiveSchritte: View {
                 if offen {
                     einzelheiten
                     if let ziele { ziele.font(.subheadline.weight(.medium)).foregroundColor(akzent) }
+                } else if let ziele {
+                    ziele.aktiveZiele.font(.subheadline.weight(.medium)).foregroundColor(akzent)
                 }
             }
             .font(.footnote).foregroundColor(.secondary)
@@ -6938,15 +7198,18 @@ struct UniversumStartansicht: View {
             HStack {
                 Button(action: inhalt.uebersicht) {
                     Label("Zur Startseite", systemImage: "chevron.left")
-                        .font(.headline).fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 12).frame(minHeight: 48)
+                        .labelStyle(.iconOnly)
+                        .font(.body.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .overlay(Circle().strokeBorder(.white.opacity(0.16), lineWidth: 1))
+                        .frame(minWidth: 48, minHeight: 48)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 8)
-            .background(.ultraThinMaterial)
+            .padding(.horizontal, 14)
         }
         .environment(\.colorScheme, .dark)
         .foregroundStyle(.white)
@@ -7059,6 +7322,7 @@ final class KugelGespräch: UIHostingController<SprachModus>, UIViewControllerTr
 
 /// Ein Kreis wächst von der Kugel über den ganzen Schirm, beim Schließen zieht er sich dorthin zurück.
 private final class KugelUebergang: NSObject, UIViewControllerAnimatedTransitioning {
+    private var flugKugel: KugelView?
     private let auf: Bool
     private weak var leiste: HubaiLeiste?
     private let von: CGRect?
@@ -7071,9 +7335,21 @@ private final class KugelUebergang: NSObject, UIViewControllerAnimatedTransition
         eintauchen ? (auf ? 0.56 : 0.42) : (auf ? 0.42 : 0.34)
     }
 
+    // Alle Sterne beginnen innerhalb der berührten Kugel. Mit jeder Ebene
+    // wächst die Vergrößerung schneller. Auf dem Rückweg dieselben Bilder.
+    private static func sternflug(ort: CGRect, weit: CGFloat, ebene: Int, auf: Bool) -> [Double] {
+        let start = Double(ort.width / (2 * weit))
+        let ende = 1 + Double(ebene) * 0.65
+        return (0...16).map { schritt in
+            let t = Double(auf ? schritt : 16 - schritt) / 16
+            return start * pow(ende / start, t)
+        }
+    }
+
     // Ein weicher Saum in den Farben der Kugel öffnet sich um den Inhalt.
     // Verläufe und Lichtpunkte sind rein dekorativ. Keine Kopie des Bildschirms.
-    private func tiefe(in bild: UIView, ort: CGRect, weit: CGFloat, dauer: TimeInterval) -> CALayer {
+    private func tiefe(in bild: UIView, ort: CGRect, weit: CGFloat, kreis: CABasicAnimation) -> CALayer {
+        let dauer = kreis.duration
         let licht = CALayer()
         licht.frame = bild.bounds
         bild.layer.addSublayer(licht)
@@ -7092,11 +7368,18 @@ private final class KugelUebergang: NSObject, UIViewControllerAnimatedTransition
         blende.duration = dauer
         farbe.opacity = auf ? 0 : 1
         farbe.add(blende, forKey: "farbe")
+        let himmel = CALayer()
+        himmel.position = farbe.position
+        licht.addSublayer(himmel)
         // Dieselbe Oberfläche von der berührten Startblase bis zum Kern.
         // Nur das eigene Kugelbild, kein Foto des darunterliegenden Chats.
         if let bildKugel = UIImage(named: "HubaiKugel")?.cgImage {
-            let kern = CALayer()
-            kern.contents = bildKugel
+            // Für Metal muss die bewegte Kugel im aktiven Fenster liegen.
+            // Rückweg und Wartebild folgen derselben Bewegung wie der Kern.
+            let bewegt = !UIAccessibility.isReduceMotionEnabled && !ProcessInfo.processInfo.isLowPowerModeEnabled
+            let kugel = bewegt ? KugelView(frame: .zero) : nil
+            let kern = kugel?.layer ?? CALayer()
+            if kugel == nil { kern.contents = bildKugel }
             let d = 2 * UniversumRaum.startRadius
             let rand = bild.safeAreaInsets
             let ziel = UniversumRaum.ankunft(in: bild.bounds, oben: rand.top, unten: rand.bottom)
@@ -7104,7 +7387,43 @@ private final class KugelUebergang: NSObject, UIViewControllerAnimatedTransition
             kern.position = auf ? ziel : farbe.position
             let faktor = ort.width / d
             if !auf { kern.transform = CATransform3DMakeScale(faktor, faktor, 1) }
-            licht.addSublayer(kern)
+            // Durch die transparente Mitte sieht man schon den Kern. Der nahe
+            // Rand der Kugel zieht mit der Kreismaske am Betrachter vorbei.
+            let saum = CALayer()
+            saum.contents = bildKugel
+            saum.bounds = kern.bounds
+            saum.position = farbe.position
+            let randlicht = CAGradientLayer()
+            randlicht.type = .radial
+            randlicht.frame = saum.bounds
+            randlicht.startPoint = farbe.startPoint
+            randlicht.endPoint = farbe.endPoint
+            randlicht.colors = [UIColor.clear.cgColor, UIColor.black.cgColor]
+            randlicht.locations = [0.48, 1]
+            saum.mask = randlicht
+            saum.opacity = 0
+            licht.addSublayer(saum)
+            let durchflug = CABasicAnimation(keyPath: "transform.scale")
+            durchflug.fromValue = auf ? faktor : 2 * weit / d
+            durchflug.toValue = auf ? 2 * weit / d : faktor
+            durchflug.duration = dauer
+            durchflug.timingFunction = kreis.timingFunction
+            saum.add(durchflug, forKey: "durchflug")
+            let schimmer = CAKeyframeAnimation(keyPath: "opacity")
+            schimmer.values = auf ? [1, 0.58, 0, 0] : [0, 0, 0.58, 1]
+            schimmer.keyTimes = auf ? [0, 0.18, 0.56, 1] : [0, 0.44, 0.82, 1]
+            schimmer.duration = dauer
+            saum.add(schimmer, forKey: "schimmer")
+
+            if let kugel {
+                flugKugel = kugel
+                kugel.imUniversum = true
+                bild.addSubview(kugel)
+                kugel.layoutIfNeeded()
+                kugel.bewegen(true)
+            } else {
+                licht.addSublayer(kern)
+            }
             let ortswechsel = CABasicAnimation(keyPath: "position")
             ortswechsel.fromValue = NSValue(cgPoint: farbe.position)
             if !auf { ortswechsel.fromValue = NSValue(cgPoint: ziel) }
@@ -7117,6 +7436,8 @@ private final class KugelUebergang: NSObject, UIViewControllerAnimatedTransition
                 bewegung.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 kern.add(bewegung, forKey: nil)
             }
+            himmel.position = kern.position
+            himmel.add(ortswechsel, forKey: "fluchtpunkt")
             if !auf {
                 let zurueck = CAKeyframeAnimation(keyPath: "opacity")
                 zurueck.values = [0, 0, 1, 1]
@@ -7138,19 +7459,15 @@ private final class KugelUebergang: NSObject, UIViewControllerAnimatedTransition
             }
             sterne.path = pfad.cgPath
             sterne.fillColor = UIColor.white.cgColor
-            sterne.position = farbe.position
             sterne.opacity = 0
-            licht.addSublayer(sterne)
-            let flug = CABasicAnimation(keyPath: "transform.scale")
-            let nah = 1.0 + Double(ebene) * 0.65
-            flug.fromValue = auf ? 0.08 : nah
-            flug.toValue = auf ? nah : 0.08
+            himmel.addSublayer(sterne)
+            let flug = CAKeyframeAnimation(keyPath: "transform.scale")
+            flug.values = Self.sternflug(ort: ort, weit: weit, ebene: ebene, auf: auf)
             flug.duration = dauer
-            flug.timingFunction = CAMediaTimingFunction(name: auf ? .easeIn : .easeOut)
             sterne.add(flug, forKey: "flug")
             let glanz = CAKeyframeAnimation(keyPath: "opacity")
-            glanz.values = [0, 0.76, 0.55, 0]
-            glanz.keyTimes = [0, 0.28, 0.62, 1]
+            glanz.values = auf ? [0, 0.76, 0.55, 0] : [0, 0.55, 0.76, 0]
+            glanz.keyTimes = auf ? [0, 0.28, 0.62, 1] : [0, 0.38, 0.72, 1]
             glanz.duration = dauer
             sterne.add(glanz, forKey: "glanz")
         }
@@ -7183,13 +7500,16 @@ private final class KugelUebergang: NSObject, UIViewControllerAnimatedTransition
         wachsen.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0.24, 1)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let licht = eintauchen ? tiefe(in: bild, ort: ort, weit: weit, dauer: wachsen.duration) : nil
         if eintauchen && !auf {
             wachsen.timingFunction = CAMediaTimingFunction(controlPoints: 0.76, 0, 0.68, 0.28)
         }
+        let licht = eintauchen ? tiefe(in: bild, ort: ort, weit: weit, kreis: wachsen) : nil
         CATransaction.setCompletionBlock {
             bild.layer.mask = nil
             licht?.removeFromSuperlayer()
+            self.flugKugel?.bewegen(false)
+            self.flugKugel?.removeFromSuperview()
+            self.flugKugel = nil
             if self.auf == kontext.transitionWasCancelled { bild.removeFromSuperview() }
             kontext.completeTransition(!kontext.transitionWasCancelled)
         }

@@ -7,7 +7,7 @@ const ui=lies('Universum'), nativ=lies('Nativ'), feld=lies('UniversumSternfeld')
 
 test('Ein Startkern bei Übergabe, Ladezeit und erstem Bild, sofortige Bedienung bei Fehler',()=>{
   assert.match(nativ,/case \.wartet:\s*Label\("Universum wird geöffnet"[\s\S]*?\.modifier\(UniversumAnkunft\(imFlug: true\)\)/)
-  assert.match(ui,/if rueckweg == nil && !lage\.fehler \{[\s\S]*?\.modifier\(UniversumAnkunft\(\)\)/)
+  assert.match(ui,/if rueckweg == nil && !lage\.fehler \{[\s\S]*?\.modifier\(UniversumAnkunft\(kernflug: kernflug\)\)/)
   const ankunft=ui.slice(ui.indexOf('struct UniversumAnkunft:'),ui.indexOf('struct Universum:'))
   assert.match(ankunft,/geo\.size\.height - UniversumRaum\.fuss/)
   assert.match(ankunft,/Image\("HubaiKugel"\)[\s\S]*?\.position\(mitte\)/)
@@ -19,7 +19,8 @@ test('Ein Startkern bei Übergabe, Ladezeit und erstem Bild, sofortige Bedienung
   assert.match(feld,/Raum\.gliedern\(voll,[\s\S]*?gezeichnet = bild\.filter/)
   assert.match(ui,/katalogSuche = vonStartseite && alsListe && weg\.isEmpty/)
   assert.match(ui,/katalog = try UniversumDaten\.katalog\(daten, vonStartseite: vonStartseite\)/)
-  assert.match(ui,/ForEach\(funde\)[\s\S]*?details\(fund\.ziel, aktiv\)[\s\S]*?raumWahl\(fund.id\)/)
+  assert.match(ui,/ForEach\(funde\)[\s\S]*?if auswahl == fund\.id \{\s*details\(fund\.ziel, aktiv\)[\s\S]*?Button\("In 3D zeigen"\) \{\s*ansichtWaehlen\(\.raum\)\s*\}/)
+  assert.match(ui,/private func ansichtsPfad\(_ neu: Ansicht\) \{\s*aktiveAuswahlPruefen\(\)\s*let ziel = auswahl[\s\S]*?raumWahl\(ziel\)/)
 })
 
 test('Katalog, parallele Aktivität, Suche und Projektion mit 89 Funktionen und drei Geräteformaten', t=>{

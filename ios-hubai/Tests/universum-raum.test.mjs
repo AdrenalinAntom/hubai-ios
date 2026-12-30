@@ -6,7 +6,9 @@ const lies = name => readFileSync(new URL('../Hubai/'+name+'.swift',import.meta.
 const raum=lies('UniversumRaum'), bild=lies('UniversumSternfeld'), ui=lies('Universum')
 
 test('Räumlicher Start im freigegebenen Netz, vorhandene Liste für Suche, VoiceOver und große Schrift',()=>{
-  assert.match(ui,/if vonStartseite && !liste && !vorlesen && !schrift\.isAccessibilitySize \{\s*raum\(anzeige\.aktiv\(um: \.now, in: wurzel\)\)\s*\} else \{\s*ebenen/)
+  assert.match(ui,/if vonStartseite && darstellung == \.raum \{\s*raum\(anzeige\.aktiv\(um: \.now, in: wurzel\)\)\s*\} else \{\s*ebenen/)
+  assert.match(ui,/private var darstellung: Ansicht \{\s*ansicht\.sichtbar\(vorlesen: vorlesen, grosseSchrift: schrift\.isAccessibilitySize\)/)
+  assert.match(lies('UniversumAnsichten'),/vorlesen \|\| grosseSchrift \? \.liste : self/)
   assert.match(ui,/UniversumSternfeld\(wurzel: wurzel, aktiv: aktiv, fokus: punkt\?\.id \?\? mitte\.id/)
   assert.match(ui,/if ast\.kinder\.contains\(where:[^\n]+\{\s*wechseln\(\[ast\.id\]\)\s*auswahl = id/)
   assert.match(ui,/details\(punkt, aktiv\)/)

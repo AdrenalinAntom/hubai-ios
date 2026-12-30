@@ -1,24 +1,35 @@
 import SwiftUI
+import QuartzCore
+import Combine
 
 /// Vor und nach der Fensterfreigabe liegt derselbe Kern schon am Ort des
 /// ersten 3D-Bilds. Die Meldung beeinflusst seine Lage auch beim Umbruch nicht.
 struct UniversumAnkunft: ViewModifier {
     var imFlug = false
+    var kernflug: UniversumRaum.Kernflug? = nil
+    @State private var bildzeit = 0.0
     @State private var hinweis = false
     @Environment(\.accessibilityVoiceOverEnabled) private var vorlesen
 
     func body(content: Content) -> some View {
         GeometryReader { geo in
-            let radius = UniversumRaum.startRadius
+            let radius = UniversumRaum.startRadius - CGFloat(kernflug?.vorlauf(um: bildzeit) ?? 0)
             let hoehe = max(0, geo.size.height - UniversumRaum.fuss)
             let mitte = CGPoint(x: geo.size.width / 2, y: hoehe / 2)
-            let unterhalb = mitte.y + radius + 16
+            let unterhalb = mitte.y + UniversumRaum.startRadius + 16
             ZStack(alignment: .top) {
                 Color(red: 0.018, green: 0.024, blue: 0.075)
                 RadialGradient(colors: [Color(red: 0.11, green: 0.14, blue: 0.39).opacity(0.66), .clear],
                                center: .center, startRadius: 0, endRadius: min(geo.size.width, hoehe) * 0.84)
                     .frame(height: hoehe)
-                Image("HubaiKugel").resizable().frame(width: 2 * radius, height: 2 * radius)
+                Group {
+                    if !imFlug && kernflug != nil {
+                        KugelBild(imUniversum: true)
+                    } else {
+                        Image("HubaiKugel").resizable()
+                    }
+                }
+                    .frame(width: 2 * radius, height: 2 * radius)
                     .shadow(color: .indigo.opacity(0.6), radius: 34)
                     .position(mitte).accessibilityHidden(true)
                 if hinweis || vorlesen {
@@ -28,6 +39,19 @@ struct UniversumAnkunft: ViewModifier {
                     }
                     .padding(.top, min(unterhalb, max(0, geo.size.height - 70)))
                 }
+            }
+        }
+        .task(id: kernflug) {
+            guard let kernflug, !imFlug else { return }
+            do { try await ContinuousClock().sleep(for: .milliseconds(120)) }
+            catch { return }
+            // Nur die kurze Vorbewegung. Keine Dauerschleife bei langsamer Antwort.
+            for _ in 0..<32 {
+                guard !Task.isCancelled else { return }
+                bildzeit = CACurrentMediaTime()
+                if bildzeit >= kernflug.start + 0.6 { return }
+                do { try await ContinuousClock().sleep(for: .milliseconds(16)) }
+                catch { return }
             }
         }
         .task {
@@ -63,6 +87,9 @@ struct Universum: View {
             case ("tool:dokument_ablegen", .schreiben),
                  ("tool:dokument_aendern", .schreiben): return "Ablage · Schreiben"
             case ("tool:smarthome", .lesen): return "Smart Home · Abfragen"
+            case ("tool:mail", .lesen): return "E-Mail · Abfrage"
+            case ("tool:auto", .lesen): return "Android · Auto-Display abfragen"
+            case ("tool:mitteilen", .nutzen): return "Mitteilungsfunktion"
             default: return nil
             }
         }
@@ -629,6 +656,7 @@ struct Universum: View {
     @State private var laedt = false
     @State private var versuch = 0
     @State private var sitzung = UUID()
+    @State private var kernflug: UniversumRaum.Kernflug? = nil
     let sprache: () -> Void
     let uebersicht: () -> Void
     let einstellungen: () -> Void
@@ -660,9 +688,23 @@ struct Universum: View {
     @State private var auswahl: String?
     @State private var suche = ""
     @State private var nurAktiv = false
-    @State private var liste = false
+    @State private var chatListe = false
+    @AppStorage("hubai.universum.ansicht") private var ansicht: Ansicht = .raum
+    @State private var offeneAeste = Set<String>()
+    @State private var eingeklappt = Set<String>()
+    @State private var kartenZiel: String?
+    @State private var empfangslicht: Empfangslicht?
+    @FocusState private var sucht: Bool
+
+    private var darstellung: Ansicht {
+        ansicht.sichtbar(vorlesen: vorlesen, grosseSchrift: schrift.isAccessibilitySize)
+    }
     @State private var seite = 0
     @State private var raumMitte = 0
+
+    private var kernBewegt: Bool {
+        vonStartseite && !ruhig && darstellung == .raum
+    }
 
     private var pfad: [Punkt] { wurzel.pfad(weg) }
     private var mitte: Punkt { pfad.last ?? wurzel }
@@ -680,7 +722,7 @@ struct Universum: View {
                 Ladeansicht(sitzung: sitzung, laedt: laedt, erlaubt: eingang.erlaubt, ruhig: ruhig,
                              rueckweg: vonStartseite ? nil : rueckweg, uebersicht: uebersicht,
                              zurKugel: imThread || vonStartseite ? nil : { eingetaucht = false },
-                             erneut: { versuch += 1 })
+                             erneut: { versuch += 1 }, kernflug: kernBewegt ? kernflug : nil)
                     .transition(ruhig ? .identity : .opacity)
             } else if innen {
                 netz
@@ -700,10 +742,38 @@ struct Universum: View {
                 transaktion.disablesAnimations = true
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .universumEmpfang).receive(on: RunLoop.main)) { _ in
+            guard vonStartseite, bereichAktuell else { return }
+            empfangslicht = Empfangslicht(seit: .now)
+        }
+        .task(id: empfangslicht?.bis) {
+            guard let ende = empfangslicht?.bis else { return }
+            do { try await ContinuousClock().sleep(until: ende) } catch { return }
+            if !Task.isCancelled, empfangslicht?.bis == ende { empfangslicht = nil }
+        }
         .onChange(of: quelle?.rechte) { _ in
             freigabe = nil
+            eingeklappt.removeAll()
+            kartenZiel = nil
+            empfangslicht = nil
+            offeneAeste.removeAll()
             wechseln([])
             nurAktiv = false
+        }
+        .onChange(of: sitzung) { _ in
+            empfangslicht = nil
+            offeneAeste.removeAll()
+            eingeklappt.removeAll()
+            kartenZiel = nil
+            nurAktiv = false
+        }
+        .onChange(of: darstellung) { neu in
+            // VoiceOver und große Schrift können die Ansicht ohne Menüwahl
+            // ändern. Der gespeicherte Wunsch bleibt dabei unangetastet.
+            if vonStartseite { ansichtsPfad(neu) }
+        }
+        .onChange(of: kernBewegt) { aktiv in
+            if !aktiv { kernflug = nil }
         }
         .onChange(of: empfangen) { aktiv in
             // Auch bei schneller Rückkehr vor dem nächsten Task ungültig machen.
@@ -738,7 +808,9 @@ struct Universum: View {
             do { try await ContinuousClock().sleep(until: ende) }
             catch { return }
             guard !Task.isCancelled else { return }
+            if vonStartseite { fristPruefen(um: .now) }
             anzeige.ablaufen(ende)
+            if vonStartseite { aktiveAuswahlPruefen() }
         }
     }
 
@@ -777,6 +849,7 @@ struct Universum: View {
         let uebersicht: () -> Void
         let zurKugel: (() -> Void)?
         let erneut: () -> Void
+        var kernflug: UniversumRaum.Kernflug? = nil
         @State private var wiederholung: UUID? = nil
         @State private var fehlerSichtbar = false
         @AccessibilityFocusState private var meldungImFokus: Ladezustand?
@@ -796,7 +869,7 @@ struct Universum: View {
                         .font(.headline)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityFocused($meldungImFokus, equals: lage)
-                        .modifier(UniversumAnkunft())
+                        .modifier(UniversumAnkunft(kernflug: kernflug))
                 } else {
                     GeometryReader { platz in
                         ScrollView {
@@ -879,6 +952,9 @@ struct Universum: View {
 
     private func leeren(gesperrt: Bool = false) {
         sitzung = UUID()
+        kernflug = nil
+        // Ein neues Sternfeld darf den Zentrierbefehl der alten Sitzung nicht wiederholen.
+        raumMitte = 0
         freigabe = nil
         wurzel = UniversumDaten.leer
         eingang = Eingang(verbunden: false, erlaubt: !gesperrt, stand: nil)
@@ -890,6 +966,7 @@ struct Universum: View {
     // Nur bei geöffnetem Netz abfragen. Keine parallelen Abrufe, keine Daten im Hintergrund.
     @MainActor private func abrufen() async {
         var lauf = sitzung
+        kernflug = kernBewegt ? UniversumRaum.Kernflug(start: CACurrentMediaTime()) : nil
         laedt = true
         var katalog: Punkt?
         var erneuern = ContinuousClock.now
@@ -911,14 +988,23 @@ struct Universum: View {
                     throw UniversumDaten.Fehler.ungueltig
                 }
                 let wert = Eingang(verbunden: true, erlaubt: true, stand: stand)
-                anzeige.empfange(wert, seit: start)
+                let jetzt = ContinuousClock.now
+                if vonStartseite { fristPruefen(um: jetzt) }
+                anzeige.empfange(wert, seit: start, um: jetzt)
                 if neuerKatalog {
                     let gleich = wurzel.alle.elementsEqual(baum.alle) {
                         $0.id == $1.id && $0.typ == $1.typ && $0.name == $1.name
                     }
-                    if !eingang.verbunden || !gleich { wechseln([]) }
+                    if !eingang.verbunden || !gleich {
+                        offeneAeste.removeAll()
+                        eingeklappt.removeAll()
+                        kartenZiel = nil
+                        wechseln([])
+                    }
                     wurzel = baum
                 }
+                if vonStartseite { aktiveAuswahlPruefen() }
+                kernflug?.ankommen(um: CACurrentMediaTime())
                 eingang = wert
                 laedt = false
                 fehler = 0
@@ -1012,7 +1098,7 @@ struct Universum: View {
     }
 
     @ViewBuilder private var netzInhalt: some View {
-        if vonStartseite && !liste && !vorlesen && !schrift.isAccessibilitySize {
+        if vonStartseite && darstellung == .raum {
             raum(anzeige.aktiv(um: .now, in: wurzel))
         } else {
             ebenen
@@ -1045,23 +1131,72 @@ struct Universum: View {
         }
     }
 
+    private func raumTitel(_ punkt: Punkt?) -> String {
+        if mitte.id == "funktionen:technik", let punkt, let gruppe = UniversumRaum.familie(punkt.id) {
+            return ["Hubai und Apps", "Server und Netz", "Zugang und Schutz"][gruppe]
+        }
+        return weg.isEmpty ? mitte.name : "\(mitte.name) · \(mitte.kinder.count)"
+    }
+
+    private var raumSchliessen: some View {
+        Button { auswahl = nil } label: {
+            Image(systemName: "xmark.circle.fill")
+                .font(.title3).foregroundStyle(.secondary)
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Schließen")
+    }
+
+    private func raumDetails(_ punkt: Punkt, _ aktiv: [Aufruf]) -> some View {
+        let titel = Text(punkt.name).font(.headline).fixedSize()
+        let inhalt = ScrollView {
+            details(punkt, aktiv, mitTitel: false)
+                .buttonStyle(.bordered).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(idealWidth: 120, minHeight: 44, idealHeight: 44)
+        // Wenn der volle Name neben der Taste keinen Platz hat, rückt die
+        // Taste eine Zeile nach unten. Bei sehr wenig Höhe bleibt alles erreichbar.
+        return ViewThatFits {
+            VStack(spacing: 0) {
+                HStack(spacing: 4) {
+                    titel
+                    Spacer(minLength: 0)
+                    raumSchliessen
+                }
+                .padding(.leading, 12).padding(.trailing, 4)
+                inhalt
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                titel.padding(.horizontal, 12)
+                HStack(alignment: .top, spacing: 0) {
+                    inhalt
+                    raumSchliessen
+                }
+            }
+            .padding(.top, 4)
+            ScrollView {
+                details(punkt, aktiv)
+                    .buttonStyle(.bordered).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .id(punkt.id)
+    }
+
     private func raum(_ aktiv: [Aufruf]) -> some View {
         let punkt = ([mitte] + mitte.kinder).first { $0.id == auswahl }
         return GeometryReader { geo in
             VStack(spacing: 0) {
                 UniversumSternfeld(wurzel: wurzel, aktiv: aktiv, fokus: punkt?.id ?? mitte.id,
-                                   ruhig: ruhig, zentrieren: raumMitte, waehlen: raumWahl)
+                                   ruhig: ruhig, zentrieren: raumMitte, waehlen: raumWahl,
+                                   kernflug: kernBewegt ? kernflug : nil)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityHidden(true)
                 VStack(spacing: 10) {
                     if let punkt {
-                        ScrollView {
-                            details(punkt, aktiv)
-                                .buttonStyle(.bordered)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .frame(height: min(226, geo.size.height * 0.32))
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
+                        raumDetails(punkt, aktiv)
+                            .frame(height: min(226, geo.size.height * 0.32))
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
                     }
                     HStack(spacing: 6) {
                         if !weg.isEmpty || auswahl != nil {
@@ -1072,20 +1207,14 @@ struct Universum: View {
                                 Image(systemName: "chevron.backward").frame(width: 44, height: 46)
                             }.accessibilityLabel("Eine Ebene zurück")
                         }
-                        Text(weg.isEmpty ? mitte.name : "\(mitte.name) · \(mitte.kinder.count)")
+                        Text(raumTitel(punkt))
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1).padding(.leading, weg.isEmpty && auswahl == nil ? 12 : 0)
                         Spacer(minLength: 0)
                         Button { raumWahl(wurzel.id) } label: {
                             Image(systemName: "scope").frame(width: 44, height: 46)
                         }.accessibilityLabel("Gesamtansicht")
-                        Button {
-                            suche = ""
-                            nurAktiv = false
-                            liste = true
-                        } label: {
-                            Image(systemName: "list.bullet").frame(width: 44, height: 46)
-                        }.accessibilityLabel("Liste und Suche")
+                        ansichtsmenue
                     }
                     .buttonStyle(.plain)
                     .padding(.horizontal, 8)
@@ -1095,12 +1224,492 @@ struct Universum: View {
                 .padding(.horizontal, 14).padding(.bottom, 10)
                 .background(Color(red: 0.018, green: 0.024, blue: 0.075))
             }
+            .overlay(alignment: .top) {
+                lauflicht(aktiv, kompakt: true).padding(.horizontal, 12).padding(.top, 4)
+            }
         }
     }
 
-    private var ebenen: some View {
+    private func ansichtWaehlen(_ neu: Ansicht) {
+        guard vonStartseite, neu != darstellung, !vorlesen, !schrift.isAccessibilitySize else { return }
+        sucht = false
+        ansicht = neu
+    }
+
+    private func ansichtsPfad(_ neu: Ansicht) {
+        aktiveAuswahlPruefen()
+        let ziel = auswahl
+        let text = neu != .raum && ziel == nil ? suche : ""
+        // Eine Suche innerhalb eines Astes behält beim Wechsel ihren Ort,
+        // solange ein passendes Kind auch unter dem Aktivfilter sichtbar ist.
+        if ziel == nil, !suche.isEmpty, let ast = weg.first,
+           !hatSuchziel(ast, aktiv: anzeige.aktiv(um: .now, in: wurzel)) {
+            wechseln([])
+        }
+        if neu == .karte {
+            kartenZiel = weg.first
+            if let id = weg.first { offeneAeste.insert(id) }
+            wechseln([])
+            if let ziel, let ast = wurzel.kinder.first(where: { $0.kinder.contains { $0.id == ziel } }) {
+                offeneAeste.insert(ast.id)
+                kartenZiel = ast.id
+            }
+            auswahl = ziel
+        } else {
+            if let ziel, ziel != wurzel.id {
+                // Ein Ansichtswechsel ist kein weiterer Tipp auf denselben Ast.
+                if wurzel.kinder.contains(where: { $0.id == ziel && !$0.kinder.isEmpty }) {
+                    wechseln([ziel])
+                    auswahl = ziel
+                } else {
+                    raumWahl(ziel)
+                }
+            } else if let ast = kartenZiel, offeneAeste.contains(ast) {
+                wechseln([ast])
+            }
+            kartenZiel = nil
+        }
+        suche = text
+        if neu == .raum { nurAktiv = false }
+        eingeklappt.removeAll()
+    }
+
+    // Bei einer Lücke zwischen zwei Antworten darf dieselbe Lichtspur
+    // keinen alten Hinweis oder ein abgelaufenes Detail zurückbringen.
+    private func fristPruefen(um jetzt: ContinuousClock.Instant) {
+        guard let frist = anzeige.frist, jetzt >= frist else { return }
+        empfangslicht = nil
+        aktiveAuswahlPruefen(um: jetzt)
+    }
+
+    private var suchbegriff: String {
+        suche.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func hatSuchziel(_ ast: String, aktiv: [Aufruf]) -> Bool {
+        let begriff = suchbegriff
+        return begriff.isEmpty || wurzel.funde(begriff, nurAktiv: nurAktiv, aktiv: aktiv)
+            .contains { $0.ast.id == ast }
+    }
+
+    private func aktiveAuswahlPruefen(um jetzt: ContinuousClock.Instant = .now) {
+        guard nurAktiv, auswahl != nil || kartenZiel != nil || !weg.isEmpty else { return }
+        let aktiv = anzeige.aktiv(um: jetzt, in: wurzel)
+        let ids = Set(aktiv.flatMap { [$0.ki, $0.werkzeug] })
+        let punkte = wurzel.alle
+        func sichtbar(_ id: String) -> Bool {
+            guard let punkt = punkte.first(where: { $0.id == id }) else { return false }
+            return punkt.alle.contains { ids.contains($0.id) }
+        }
+        if let ziel = auswahl, !sichtbar(ziel) { auswahl = nil }
+        if let ast = kartenZiel, !sichtbar(ast) || !hatSuchziel(ast, aktiv: aktiv) {
+            offeneAeste.remove(ast)
+            kartenZiel = nil
+        }
+        if let ast = weg.first, !sichtbar(ast) {
+            offeneAeste.remove(ast)
+            weg = []
+            seite = 0
+        }
+    }
+
+    private var ansichtsmenue: some View {
+        Menu {
+            Picker("Ansicht", selection: Binding(get: { darstellung }, set: ansichtWaehlen)) {
+                ForEach(Ansicht.allCases, id: \.self) { wert in
+                    Label(wert.rawValue, systemImage: wert.symbol).tag(wert)
+                }
+            }
+            if darstellung == .raum {
+                Button {
+                    wechseln([])
+                    ansichtWaehlen(.liste)
+                    sucht = true
+                } label: { Label("Suchen", systemImage: "magnifyingglass") }
+                .accessibilityLabel("Liste und Suche")
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(darstellung.rawValue).font(.subheadline.weight(.semibold))
+                Image(systemName: "chevron.down").font(.caption2.weight(.bold))
+            }
+            .padding(.horizontal, 10)
+            .frame(minWidth: 48, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Ansicht")
+        .accessibilityValue(Text(darstellung.rawValue))
+    }
+
+    private var lichtAn: Bool {
+        empfangslicht?.sichtbar(um: .now, offen: bereichAktuell) == true
+    }
+
+    private var geraeteHinweis: some View {
+        let ipad = UIDevice.current.userInterfaceIdiom == .pad
+        return Label(ipad ? "Mitteilung auf diesem iPad" : "Mitteilung auf diesem iPhone",
+                     systemImage: "bell.badge.fill")
+            .font(.subheadline).foregroundStyle(.mint)
+    }
+
+    @ViewBuilder private func lauflicht(_ aktiv: [Aufruf], kompakt: Bool) -> some View {
+        let spuren = Spur.sichtbar(in: wurzel, aktiv: aktiv)
+        if (kompakt && lichtAn) || !spuren.isEmpty {
+            VStack(spacing: 6) {
+                if kompakt && lichtAn { geraeteHinweis }
+                if kompakt, let erste = spuren.first {
+                    let lichtSitzung = sitzung
+                    Button {
+                        guard vonStartseite, darstellung == .raum, sitzung == lichtSitzung,
+                              bereichAktuell else { return }
+                        let jetztAktiv = anzeige.aktiv(um: .now, in: wurzel)
+                        guard !Spur.sichtbar(in: wurzel, aktiv: jetztAktiv).isEmpty else { return }
+                        wechseln([])
+                        ansichtWaehlen(.liste)
+                        nurAktiv = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            UniversumSpur(von: erste.quelle, nach: erste.ziel, ruhig: ruhig).lineLimit(1)
+                            if spuren.count > 1 { Text("+\(spuren.count - 1)").font(.caption.bold()) }
+                        }.frame(minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Alle aktuellen Verbindungen anzeigen")
+                } else {
+                    ForEach(spuren) { spur in
+                        UniversumSpur(von: spur.quelle, nach: spur.ziel, ruhig: ruhig)
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, kompakt && !spuren.isEmpty ? 0 : 9)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 19))
+            .transition(.identity)
+        }
+    }
+
+    // Die Auswahl nur bei direkter Eingabe lösen. Ein Wechsel der Ansicht
+    // räumt den Suchtext auf und behält das gerade geöffnete Ziel.
+    private func suchtext(_ text: String) {
+        guard suche != text else { return }
+        suche = text
+        kartenZiel = nil
+        eingeklappt.removeAll()
+        seite = 0
+        auswahl = nil
+    }
+
+    // Die Karte kann sich zwischen Anzeige und Tipp durch eine Antwort,
+    // einen Filter oder eine neue Suche geändert haben.
+    private func kartenEintrag(_ id: String) -> Kartenast? {
+        guard darstellung == .karte else { return nil }
+        return Kartenast.baum(wurzel, offen: offeneAeste,
+                              suche: suchbegriff,
+                              nurAktiv: nurAktiv, aktiv: anzeige.aktiv(um: .now, in: wurzel))
+            .first { $0.id == id }
+    }
+
+    private var suchenUndFiltern: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField(weg.isEmpty ? "Im Universum suchen" : "Hier suchen",
+                          text: Binding(get: { suche }, set: suchtext))
+                    .focused($sucht).autocorrectionDisabled().submitLabel(.search)
+                if !suche.isEmpty {
+                    Button { suchtext("") } label: {
+                        Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Suche löschen")
+                }
+            }
+            .padding(.leading, 14).frame(minHeight: 46)
+            .background(.white.opacity(0.08), in: Capsule())
+            Button {
+                eingeklappt.removeAll()
+                auswahl = nil
+                // Beim Ausschalten noch den bisherigen Filter prüfen, beim
+                // Einschalten sofort den neuen. Nie auf den nächsten Abruf warten.
+                aktiveAuswahlPruefen()
+                nurAktiv.toggle()
+                aktiveAuswahlPruefen()
+            } label: {
+                Image(systemName: nurAktiv ? "bolt.fill" : "bolt")
+                    .foregroundStyle(nurAktiv ? Color.mint : Color.secondary)
+                    .frame(width: 46, height: 46)
+                    .background(.white.opacity(0.08), in: Circle())
+            }
+            .accessibilityLabel("Nur aktiv")
+            .accessibilityAddTraits(nurAktiv ? .isSelected : [])
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var untereLeiste: some View {
+        HStack(spacing: 6) {
+            if !weg.isEmpty {
+                Button { wechseln([]) } label: {
+                    Image(systemName: "chevron.backward").frame(width: 44, height: 46)
+                }.accessibilityLabel("Alle Bereiche")
+            }
+            Text(mitte.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                .padding(.leading, weg.isEmpty ? 12 : 0)
+            Spacer(minLength: 0)
+            if sucht {
+                Button("Fertig") { sucht = false }.frame(minHeight: 44).padding(.trailing, 10)
+            } else if vorlesen || schrift.isAccessibilitySize {
+                Image(systemName: "list.bullet").frame(width: 44, height: 46)
+                    .accessibilityLabel("Liste")
+            } else {
+                ansichtsmenue
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 8)
+        .frame(minHeight: 46)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().stroke(.white.opacity(0.13), lineWidth: 0.8))
+        .padding(.horizontal, 14).padding(.bottom, 10)
+    }
+
+    private func schaltzeile(_ punkt: Punkt, aktiv: Bool, pfeil: String?) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: punkt.id == "funktionen:geraete" ? "desktopcomputer" : punkt.typ.symbol)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(punkt.farbe)
+                .frame(width: 34, height: 34)
+                .background(punkt.farbe.opacity(0.14), in: Circle())
+                .accessibilityHidden(true)
+            Text(verbatim: punkt.name).multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if aktiv {
+                Image(systemName: "bolt.fill").foregroundStyle(.mint).accessibilityLabel("Aktiv")
+            }
+            if !punkt.kinder.isEmpty {
+                Text("\(punkt.kinder.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            if let pfeil {
+                Image(systemName: pfeil).font(.caption.weight(.bold)).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.vertical, 6).frame(minHeight: 48).contentShape(Rectangle())
+    }
+
+    @ViewBuilder private func baum(_ aktiv: [Aufruf], begriff: String, hatBereiche: Bool) -> some View {
+        let aeste = Kartenast.baum(wurzel, offen: offeneAeste, suche: begriff,
+                                  nurAktiv: nurAktiv, aktiv: aktiv)
+        let filter = !begriff.isEmpty || nurAktiv
+        if !aeste.isEmpty {
+            HStack(spacing: 10) {
+                Image("HubaiKugel").resizable().frame(width: 34, height: 34)
+                    .accessibilityHidden(true)
+                Text(wurzel.name).font(.headline)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if aeste.isEmpty && !hatBereiche {
+            leerstand
+        }
+        ForEach(aeste) { ast in
+            let punkt = ast.punkt
+            let blatt = punkt.kinder.isEmpty
+            let offen = ast.offen && !(filter && eingeklappt.contains(punkt.id))
+            VStack(alignment: .leading, spacing: 0) {
+                Button {
+                    guard kartenEintrag(punkt.id) != nil else { return }
+                    kartenZiel = nil
+                    if blatt {
+                        waehlen(punkt)
+                    } else if filter {
+                        if offen {
+                            eingeklappt.insert(punkt.id)
+                            if punkt.alle.contains(where: { $0.id == auswahl }) { auswahl = nil }
+                        } else { eingeklappt.remove(punkt.id) }
+                    } else if offeneAeste.contains(punkt.id) {
+                        offeneAeste.remove(punkt.id)
+                        if punkt.alle.contains(where: { $0.id == auswahl }) { auswahl = nil }
+                    } else {
+                        offeneAeste.insert(punkt.id)
+                    }
+                } label: {
+                    schaltzeile(punkt, aktiv: ast.aktiv, pfeil: blatt ? nil :
+                                    (offen ? "chevron.down" : "chevron.right"))
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(Text(blatt ? "" : (offen ? "Ausgeklappt" : "Eingeklappt")))
+                .id(Astanker(id: punkt.id))
+                if (blatt || offen) && auswahl == punkt.id { details(punkt, aktiv) }
+                if offen {
+                    ForEach(ast.kinder) { kind in
+                        Button {
+                            guard let jetzt = kartenEintrag(punkt.id), jetzt.offen,
+                                  !eingeklappt.contains(punkt.id),
+                                  jetzt.kinder.contains(where: { $0.id == kind.id }) else { return }
+                            // Bei einem Detail im selben Ast bleibt der Rückweg erhalten.
+                            if kartenZiel != punkt.id { kartenZiel = nil }
+                            waehlen(kind)
+                        } label: {
+                            HStack(spacing: 5) {
+                                UniversumAstlinie(ende: kind.id == ast.kinder.last?.id)
+                                    .stroke(punkt.farbe.opacity(0.65), lineWidth: 1.4)
+                                    .frame(width: 21)
+                                schaltzeile(kind, aktiv: !aufrufe(kind, aktiv).isEmpty, pfeil: nil)
+                                    .font(.subheadline)
+                            }
+                            .frame(minHeight: 48)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(auswahl == kind.id ? .isSelected : [])
+                        .id(kind.id)
+                        if auswahl == kind.id {
+                            details(kind, aktiv)
+                                .padding(.leading, 24)
+                                .overlay(alignment: .leading) {
+                                    if kind.id != ast.kinder.last?.id {
+                                        Rectangle().fill(punkt.farbe.opacity(0.65)).frame(width: 1.4)
+                                    }
+                                }
+                        }
+                    }
+                    .padding(.leading, 17)
+                }
+            }
+            .padding(.leading, 32)
+            .overlay(alignment: .topLeading) {
+                UniversumAstlinie(ende: ast.id == aeste.last?.id)
+                    .stroke(.white.opacity(0.23), lineWidth: 1.4)
+                    .frame(width: 15, height: 48)
+                    .padding(.leading, 17).allowsHitTesting(false)
+            }
+            .background(alignment: .leading) {
+                if ast.id != aeste.last?.id {
+                    Rectangle().fill(.white.opacity(0.23)).frame(width: 1.4).padding(.leading, 16.3)
+                }
+            }
+        }
+    }
+
+    private var leerstand: some View {
+        Text(nurAktiv && suchbegriff.isEmpty ? "Gerade keine bestätigten Aufrufe" : "Keine Treffer")
+            .font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 16)
+    }
+
+    private func listenzeile(_ punkt: Punkt, aktiv: [Aufruf]) -> some View {
+        let weiter = weg.isEmpty && !punkt.kinder.isEmpty
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                guard listenEintrag(punkt, weiter: weiter) else { return }
+                if weiter { wechseln([punkt.id]) }
+                else { waehlen(punkt) }
+            } label: {
+                schaltzeile(punkt, aktiv: !aufrufe(punkt, aktiv).isEmpty,
+                            pfeil: weiter ? "chevron.right" : nil)
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(auswahl == punkt.id ? .isSelected : [])
+            if auswahl == punkt.id { details(punkt, aktiv) }
+            Divider().padding(.leading, 46)
+        }
+        .id(punkt.id)
+    }
+
+    @ViewBuilder private func katalogListe(_ aktiv: [Aufruf], treffer: [Punkt],
+                                           funde: [Punkt.Fund], hatBereiche: Bool) -> some View {
+        if treffer.isEmpty && funde.isEmpty && !hatBereiche {
+            leerstand
+        }
+        VStack(alignment: .leading, spacing: 0) {
+            if !weg.isEmpty && auswahl == mitte.id {
+                listenzeile(mitte, aktiv: aktiv)
+            }
+            ForEach(funde) { fund in
+                Button { fundWaehlen(fund) } label: {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(fund.ast.name).font(.caption).foregroundStyle(.secondary)
+                        schaltzeile(fund.ziel, aktiv: !aufrufe(fund.ziel, aktiv).isEmpty, pfeil: nil)
+                    }
+                    .padding(.top, 8)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(auswahl == fund.id ? .isSelected : [])
+                .accessibilityHint("Details anzeigen")
+                if auswahl == fund.id {
+                    details(fund.ziel, aktiv)
+                    if !vorlesen && !schrift.isAccessibilitySize {
+                        Button("In 3D zeigen") {
+                            ansichtWaehlen(.raum)
+                        }
+                    }
+                }
+                Divider().padding(.leading, 46)
+            }
+            ForEach(treffer) { punkt in listenzeile(punkt, aktiv: aktiv) }
+        }
+    }
+
+    // Bei langen, offenen Ästen die kurze Taste statt aller Kinder zentrieren.
+    private struct Astanker: Hashable { let id: String }
+
+    private func zeigeKatalogZiel(_ ziel: String, mit leser: ScrollViewProxy) {
+        if darstellung == .karte && wurzel.kinder.contains(where: { $0.id == ziel }) {
+            leser.scrollTo(Astanker(id: ziel), anchor: .center)
+        } else {
+            leser.scrollTo(ziel, anchor: .center)
+        }
+    }
+
+    private func katalogAnsicht(_ aktiv: [Aufruf], begriff: String, treffer: [Punkt],
+                                funde: [Punkt.Fund], bereiche: Bereichstreffer?) -> some View {
+        ScrollViewReader { leser in
+            ScrollView {
+                VStack(spacing: 0) {
+                    suchenUndFiltern.padding(.bottom, 12)
+                    if anzeige.stand == nil {
+                        Text("Kein aktueller Stand").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if weg.isEmpty, begriff.isEmpty {
+                        lauflicht(aktiv, kompakt: false).padding(.bottom, 8)
+                    }
+                    Bereichsrahmen(daten: bereiche, filter: .init(suche: begriff, nurAktiv: nurAktiv))
+                        .id(quelle?.rechte).transition(.identity)
+                    if darstellung == .karte {
+                        baum(aktiv, begriff: begriff, hatBereiche: bereiche != nil)
+                    } else {
+                        katalogListe(aktiv, treffer: treffer, funde: funde, hatBereiche: bereiche != nil)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .padding(.horizontal, 18).padding(.vertical, 12)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .onAppear {
+                if !vorlesen, let ziel = auswahl ?? (darstellung == .karte ? kartenZiel : nil) {
+                    zeigeKatalogZiel(ziel, mit: leser)
+                }
+            }
+            .onChange(of: kartenZiel) { ziel in
+                if !vorlesen, darstellung == .karte, let ziel {
+                    zeigeKatalogZiel(auswahl ?? ziel, mit: leser)
+                }
+            }
+            .id(weg)
+            .id(darstellung)
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if lichtAn {
+                geraeteHinweis.padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 19))
+                    .transition(.identity)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 4) { untereLeiste }
+    }
+
+    @ViewBuilder private var ebenen: some View {
         let aktiv = anzeige.aktiv(um: .now, in: wurzel)
-        let begriff = suche.trimmingCharacters(in: .whitespacesAndNewlines)
+        let begriff = suchbegriff
         let bereiche = bereichstreffer(begriff)
         let auftrag = imThread && weg.isEmpty && bereichAktuell
             ? thread?.zeile(um: max(weckzeit, ContinuousClock.now), suche: begriff, nurAktiv: nurAktiv) : nil
@@ -1111,11 +1720,21 @@ struct Universum: View {
             (vonStartseite ? punkt.passt(begriff) : begriff.isEmpty || punkt.name.localizedCaseInsensitiveContains(begriff))
                 && (!nurAktiv || !aufrufe(punkt, aktiv).isEmpty)
         }
-        let alsListe = liste || vorlesen || schrift.isAccessibilitySize
+        let alsListe = vonStartseite ? darstellung == .liste : (chatListe || vorlesen || schrift.isAccessibilitySize)
         let katalogSuche = vonStartseite && alsListe && weg.isEmpty
-        let funde = katalogSuche ? wurzel.funde(begriff, nurAktiv: nurAktiv, aktiv: aktiv) : []
-        let sichtbar = ([mitte] + (alsListe ? treffer : Self.kartenseite(treffer, seite))).first { $0.id == auswahl }
-        return ScrollView {
+        if vonStartseite {
+            let funde = katalogSuche ? wurzel.funde(begriff, nurAktiv: nurAktiv, aktiv: aktiv) : []
+            katalogAnsicht(aktiv, begriff: begriff, treffer: treffer, funde: funde, bereiche: bereiche)
+        } else {
+            let sichtbar = ([mitte] + (alsListe ? treffer : Self.kartenseite(treffer, seite))).first { $0.id == auswahl }
+            chatEbenen(aktiv, begriff: begriff, treffer: treffer, bereiche: bereiche, dienste: dienste,
+                       auftrag: auftrag, sichtbar: sichtbar, alsListe: alsListe)
+        }
+    }
+
+    private func chatEbenen(_ aktiv: [Aufruf], begriff: String, treffer: [Punkt], bereiche: Bereichstreffer?,
+                            dienste: [String], auftrag: Freigabe.Eintrag?, sichtbar: Punkt?, alsListe: Bool) -> some View {
+        ScrollView {
             VStack(spacing: 12) {
                 HStack {
                     if (!imThread && !vonStartseite) || !weg.isEmpty { Button {
@@ -1135,15 +1754,14 @@ struct Universum: View {
                 } else {
                     Text(aktiv.isEmpty ? "Keine belegten App-Aufrufe" : "Aktive Aufrufe im App-Chat").font(.caption).foregroundStyle(.secondary)
                 }
-                TextField(katalogSuche ? "Bereiche und Funktionen suchen" : "Auf dieser Ebene suchen", text: $suche)
+                TextField("Auf dieser Ebene suchen", text: $suche)
                     .textFieldStyle(.roundedBorder).autocorrectionDisabled()
                     .onChange(of: suche) { _ in seite = 0; auswahl = nil }
                 Toggle("Nur aktiv", isOn: $nurAktiv)
                     .onChange(of: nurAktiv) { _ in seite = 0; auswahl = nil }
                 HStack {
-                    Button(liste ? "Netz" : "Liste") {
-                        if vonStartseite && liste { suche = ""; nurAktiv = false }
-                        liste.toggle()
+                    Button(chatListe ? "Netz" : "Liste") {
+                        chatListe.toggle()
                     }
                         .disabled(vorlesen || schrift.isAccessibilitySize)
                     Spacer()
@@ -1172,7 +1790,7 @@ struct Universum: View {
                         if !nurAktiv, let nr = thread?.punkt, let seit = thread?.seit, let punktZeigen {
                             Divider().padding(.leading, 16)
                             Button {
-                                let filter = suche.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let filter = suchbegriff
                                 guard imThread, weg.isEmpty, bereichAktuell, !nurAktiv,
                                       thread?.zeile(um: .now, suche: filter, nurAktiv: false) != nil else { return }
                                 punktZeigen(seit, nr)
@@ -1207,33 +1825,8 @@ struct Universum: View {
                 Bereichsrahmen(daten: bereiche, filter: .init(suche: begriff, nurAktiv: nurAktiv))
                     .id(quelle?.rechte)
                     .transition(.identity)
-                ForEach(funde) { fund in
-                    Button {
-                        waehlen(fund.ziel)
-                    } label: {
-                        VStack(alignment: .leading) {
-                            Text(fund.ast.name).font(.caption).foregroundStyle(.secondary)
-                            Label(fund.ziel.name, systemImage: fund.ziel.typ.symbol)
-                            if !aufrufe(fund.ziel, aktiv).isEmpty {
-                                Label("Aktiv", systemImage: "bolt.fill").foregroundStyle(.mint)
-                            }
-                        }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    }
-                    .accessibilityAddTraits(auswahl == fund.id ? .isSelected : [])
-                    .accessibilityHint("Details anzeigen")
-                    if auswahl == fund.id {
-                        details(fund.ziel, aktiv)
-                        if !vorlesen && !schrift.isAccessibilitySize {
-                            Button("Im Netz zeigen") {
-                                raumWahl(fund.id)
-                                nurAktiv = false
-                                liste = false
-                            }
-                        }
-                    }
-                }
                 if treffer.isEmpty {
-                    if bereiche == nil && dienste.isEmpty && auftrag == nil && funde.isEmpty {
+                    if bereiche == nil && dienste.isEmpty && auftrag == nil {
                         Text("Keine Treffer auf dieser Ebene")
                     }
                 } else if alsListe {
@@ -1244,7 +1837,7 @@ struct Universum: View {
                 }
                 if let fokus = sichtbar, !alsListe, !treffer.isEmpty {
                     details(fokus, aktiv)
-                } else if sichtbar == nil && !treffer.isEmpty && !funde.contains(where: { $0.id == auswahl }) {
+                } else if sichtbar == nil && !treffer.isEmpty {
                     Text("Punkt für Details auswählen").foregroundStyle(.secondary)
                 }
             }
@@ -1257,7 +1850,33 @@ struct Universum: View {
         return alle.filter { ids.contains($0.ki) || ids.contains($0.werkzeug) }
     }
 
+    // Die Liste hat zwei Arten von Zeilen. Lokale Treffer bleiben auf
+    // ihrer Ebene, die übergreifende Suche gibt es nur in der Übersicht.
+    private func listenEintrag(_ punkt: Punkt, weiter: Bool) -> Bool {
+        guard vonStartseite, darstellung == .liste, aktuellWaehlbar(punkt),
+              let ebene = wurzel.pfad(weg).last else { return false }
+        if !weg.isEmpty && ebene.id == punkt.id {
+            return !weiter && auswahl == punkt.id
+        }
+        guard let jetzt = ebene.kinder.first(where: { $0.id == punkt.id }),
+              weiter == (weg.isEmpty && !jetzt.kinder.isEmpty) else { return false }
+        return jetzt.passt(suchbegriff)
+    }
+
+    private func fundWaehlen(_ fund: Punkt.Fund) {
+        guard vonStartseite, darstellung == .liste, weg.isEmpty else { return }
+        let aktiv = anzeige.aktiv(um: .now, in: wurzel)
+        let treffer = wurzel.funde(suchbegriff, nurAktiv: nurAktiv, aktiv: aktiv)
+        guard let jetzt = treffer.first(where: { $0.ast.id == fund.ast.id && $0.id == fund.id }) else { return }
+        waehlen(jetzt.ziel)
+    }
+
+    private func aktuellWaehlbar(_ punkt: Punkt) -> Bool {
+        !vonStartseite || !nurAktiv || !aufrufe(punkt, anzeige.aktiv(um: .now, in: wurzel)).isEmpty
+    }
+
     private func waehlen(_ punkt: Punkt) {
+        guard aktuellWaehlbar(punkt) else { return }
         auswahl = auswahl == punkt.id ? nil : punkt.id
     }
 
@@ -1265,11 +1884,7 @@ struct Universum: View {
         let laeuft = !aufrufe(punkt, aktiv).isEmpty
         return VStack(alignment: .leading) {
             Button {
-                if vonStartseite && weg.isEmpty && punkt.id != mitte.id && !punkt.kinder.isEmpty {
-                    wechseln([punkt.id])
-                } else {
-                    waehlen(punkt)
-                }
+                waehlen(punkt)
             } label: {
                 VStack(alignment: .leading) {
                     Label(punkt.name, systemImage: punkt.typ.symbol)
@@ -1284,13 +1899,15 @@ struct Universum: View {
         }
     }
 
-    private func details(_ punkt: Punkt, _ aktiv: [Aufruf]) -> some View {
+    private func details(_ punkt: Punkt, _ aktiv: [Aufruf], mitTitel: Bool = true) -> some View {
         let verbindungen = aufrufe(punkt, aktiv)
         return VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text(punkt.name).font(.headline)
-                Spacer()
-                Button("Schließen") { auswahl = nil }
+            if mitTitel {
+                HStack {
+                    Text(punkt.name).font(.headline)
+                    Spacer()
+                    Button("Schließen") { auswahl = nil }
+                }
             }
             Text(punkt.zweck)
             if punkt.typ == .haus || punkt.id == "tool:projekte" {
@@ -1309,7 +1926,7 @@ struct Universum: View {
                 Text("\(quelle) → \(ziel) · \(ruf.art.rawValue) × \(ruf.anzahl)")
                     .foregroundStyle(.mint)
             }
-            if !punkt.kinder.isEmpty && punkt.id != mitte.id {
+            if !punkt.kinder.isEmpty && punkt.id != mitte.id && (!vonStartseite || darstellung != .karte) {
                 Button("Hineinzoomen") {
                     withAnimation(animation) { wechseln(weg + [punkt.id]) }
                 }
@@ -1319,7 +1936,9 @@ struct Universum: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding().background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 18))
+        .padding(.horizontal, mitTitel ? 16 : 12)
+        .padding(.vertical, mitTitel ? 16 : 4)
+        .background(.white.opacity(mitTitel ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 18))
     }
 
     // Keine Kalenderuhr des iPhone, auch der Wecker ist monoton.

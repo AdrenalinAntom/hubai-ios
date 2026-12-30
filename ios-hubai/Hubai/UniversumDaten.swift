@@ -114,7 +114,7 @@ enum UniversumDaten {
             "empfaenger_hinzufuegen": (.geld, "Neuer Empfänger"),
             "smarthome": (.geraete, "Smart Home"),
             "alexa": (.geraete, "Alexa"),
-            "auto": (.geraete, "Auto"),
+            "auto": (.geraete, "Auto-Display"),
             "fernseher": (.geraete, "Fernseher"),
             "pc": (.geraete, "PC"),
             "desktop": (.geraete, "Desktop"),

@@ -6,6 +6,39 @@ enum UniversumRaum {
     static let startRadius: CGFloat = 92
     static let fuss: CGFloat = 56
 
+    /// Eine Zeitbasis für den Kern in der Ladeansicht und im ersten Raumbild.
+    /// Erst mit der bestätigten Antwort dürfen sich die Äste öffnen.
+    struct Kernflug: Equatable {
+        let start: Double
+        private(set) var antwort: Double?
+
+        init(start: Double) { self.start = start }
+
+        mutating func ankommen(um jetzt: Double) {
+            if antwort == nil { antwort = max(start, jetzt) }
+        }
+
+        private func glatt(_ wert: Double) -> Double {
+            let t = min(1, max(0, wert))
+            return t*t*(3-2*t)
+        }
+
+        func offen(um jetzt: Double) -> Double {
+            guard let antwort else { return 0 }
+            return glatt((jetzt-antwort)/0.82)
+        }
+
+        // Bei längerer Wartezeit schon bis zu sieben Punkte der späteren
+        // Verkleinerung vorwegnehmen. Beim Empfang weich abbremsen.
+        func vorlauf(um jetzt: Double) -> Double {
+            let bis = min(jetzt, antwort ?? jetzt)
+            guard bis > start + 0.12 else { return 0 }
+            let t = bis-(start+0.12)
+            let nachlauf = 0.05 * (1-exp(-(jetzt-bis)/0.05))
+            return 7 * glatt((t+nachlauf)/0.48)
+        }
+    }
+
     static func ankunft(in feld: CGRect, oben: CGFloat, unten: CGFloat) -> CGPoint {
         CGPoint(x: feld.midX, y: feld.midY + (oben + 48 - unten - fuss) / 2)
     }
@@ -23,6 +56,33 @@ enum UniversumRaum {
         let radius: Double
         let abstand: Double
         let licht: Double
+    }
+
+    // Feste Plätze innerhalb von Technik. Die Gruppen sind keine weiteren
+    // Knoten. Nur tatsächlich im Katalog vorhandene Einträge erscheinen.
+    private static let technik: [String:(gruppe:Int, stelle:Int)] = {
+        let gruppen = [
+            ["stand","app_einstellungen","aktualisieren","verbrauch","protokoll","app"],
+            ["server_stand","befehl","github","deploy_key","dns","dyndns","proxmox"],
+            ["geheimnis","secret_setzen","eintrag_setzen","eintrag_loeschen",
+             "hauptpasswort_setzen","hauptpasswort_vergessen","sperren"]
+        ]
+        var index = [String:(Int,Int)]()
+        for (g, ids) in gruppen.enumerated() {
+            for (j, id) in ids.enumerated() { index["tool:" + id] = (g,j) }
+        }
+        return index
+    }()
+
+    static func familie(_ id: String) -> Int? { technik[id]?.gruppe }
+
+    private static func technikOrt(_ g: Int, _ j: Int) -> V {
+        let a = [Double.pi/2, 7*Double.pi/6, -Double.pi/6][g]
+        let mitte = V(0.39*cos(a),0.39*sin(a),[0.01,-0.05,0.05][g])
+        if j == 6 { return mitte }
+        let b = a + Double(j)*Double.pi/3 + 0.49 + Double(g)*0.18
+        let z = [0.7,-0.5,0.93,-0.92,0.4,-0.31][j] * (g == 1 ? -1.0 : 1.0)
+        return mitte + V(0.168*cos(b),0.168*sin(b),0.19*z)
     }
 
     /// Die Plätze bleiben beim Ausblenden einzelner Äste frei. x/y bezeichnen
@@ -47,7 +107,14 @@ enum UniversumRaum {
             let winkel = atan2(p.y,p.x)
             let eltern = alle.count
             alle.append(Ort(id: ast.id, eltern: 0, tiefe: 1, punkt: platz))
+            var angedeutet = Set<Int>()
             for (j, id) in ast.kinder.enumerated() {
+                if ast.id == "funktionen:technik", let fach = technik[id] {
+                    let ort = platz + technikOrt(fach.gruppe, fach.stelle)
+                    alle.append(Ort(id: id, eltern: eltern, tiefe: 2, punkt: ort,
+                                    vorschau: angedeutet.insert(fach.gruppe).inserted))
+                    continue
+                }
                 let t = (Double(j) + 0.5) / Double(ast.kinder.count)
                 let y = 1 - 2*t
                 let r = sqrt(max(0, 1-y*y))
@@ -144,7 +211,7 @@ enum UniversumRaum {
             return true
         }
 
-        func bild(_ orte: [Ort], in s: CGSize, offen: Double = 1) -> [Bild] {
+        func bild(_ orte: [Ort], in s: CGSize, offen: Double = 1, vorlauf: Double = 0) -> [Bild] {
             let einheit = Self.einheit(s)
             let entfernung = 3.4 / zoom
             var punkte = [Bild]()
@@ -158,7 +225,7 @@ enum UniversumRaum {
                 let y = Double(s.height/2) - einheit*mass*mal(v,oben)
                 let radius: Double
                 switch ort.tiefe {
-                case 0: radius = min(76, max(15, 31*pow(mass,0.64))) + (1-offen)*(Double(startRadius)-31)
+                case 0: radius = min(76, max(15, 31*pow(mass,0.64))) + (1-offen)*(Double(startRadius)-31-vorlauf)
                 case 1: radius = min(31, max(8, 14*pow(mass,0.67)))
                 default: radius = min(20, max(1.7, 3.5*pow(mass,0.92)))
                 }
@@ -171,6 +238,104 @@ enum UniversumRaum {
             }
             return punkte.sorted { $0.abstand == $1.abstand ? $0.index < $1.index : $0.abstand > $1.abstand }
         }
+    }
+
+    /// Nur die Auswahl öffnet einen Ast für Namen. Die Hauptnamen behalten
+    /// auch beim Wechsel der Tiefenfolge ihre feste Reihenfolge im Katalog.
+    static func namensfolge(_ bild: [Bild], orte: [Ort], fokus: Int) -> [Bild] {
+        let ast = orte[fokus].tiefe == 2 ? orte[fokus].eltern : fokus
+        let haupt = bild.filter { orte[$0.index].tiefe == 1 && $0.index != fokus }
+                        .sorted { $0.index < $1.index }
+        guard ast != 0 else { return haupt }
+        var reihe = bild.filter { $0.index == fokus } + haupt
+        reihe += bild.reversed().filter { $0.index != fokus && orte[$0.index].eltern == ast }
+        return reihe
+    }
+
+    struct Schild {
+        let box, steg: CGRect
+        let von, bis: CGPoint
+    }
+
+    private static let schraeg: [(CGFloat,CGFloat)] = [CGFloat.pi/4, CGFloat.pi/8, 3 * CGFloat.pi/8]
+        .map { (cos($0),sin($0)) }
+
+    /// Technik behält ihre kurzen, geraden Zuordnungen in den drei Gruppen.
+    static func technikSchild(_ b: Bild, breite w: CGFloat, in feld: CGRect, bild: [Bild],
+                              schilder: [CGRect], stege: [CGRect], ringe: Set<Int> = []) -> Schild? {
+        schild(b, breite:w, haupt:false, in:feld, bild:bild, schilder:schilder, stege:stege, ringe:ringe)
+    }
+
+    /// Jede Beschriftung muss mit ihrem Knoten verbunden bleiben. Auch
+    /// kleine Vorschaupunkte und die Stege anderer Namen bleiben frei.
+    static func schild(_ b: Bild, breite w: CGFloat, haupt: Bool, in feld: CGRect, bild: [Bild],
+                       schilder: [CGRect], stege: [CGRect], ringe: Set<Int> = []) -> Schild? {
+        let rand = feld.insetBy(dx:6,dy:6)
+        guard w <= rand.width, b.licht > 0.18, rand.contains(b.mitte),
+              treffer(b.mitte,bild,in:feld) == b.index,
+              let pos = bild.firstIndex(where:{ $0.index == b.index }),
+              !bild.dropFirst(pos+1).contains(where:{
+                  hypot(b.mitte.x-$0.mitte.x,b.mitte.y-$0.mitte.y) <= CGFloat($0.radius)
+              }) else { return nil }
+        let x = b.mitte.x, y = b.mitte.y, r = CGFloat(b.radius)
+        let kreise = bild.compactMap { p -> CGRect? in
+            guard p.index != b.index else { return nil }
+            let radius = CGFloat(p.radius) + (ringe.contains(p.index) ? 5 : 1)
+            return CGRect(x:p.mitte.x-radius,y:p.mitte.y-radius,width:2*radius,height:2*radius)
+        }
+        func passt(_ box: CGRect, _ steg: CGRect) -> Bool {
+            guard rand.contains(box) else { return false }
+            let aussen = box.insetBy(dx:-3,dy:-3)
+            return !schilder.contains { aussen.intersects($0) || steg.intersects($0) }
+                && !stege.contains { aussen.intersects($0) || steg.intersects($0) }
+                && !kreise.contains { box.intersects($0) || steg.intersects($0) }
+        }
+        let h: CGFloat = haupt ? 20 : 25
+        let ecke: CGFloat = haupt ? 6 : 10
+        let seiten: [CGFloat] = haupt ? [0,-4,4] : [0]
+        let abstaende: [CGFloat] = haupt ? [7,13,20,27,34,41,49] : [7,16,26,12,21,32]
+        for abstand in abstaende {
+            for anteil: CGFloat in [0.5,0.2,0.8,0.36,0.64] {
+                let links = max(rand.minX,min(rand.maxX-w,x-w*anteil))
+                if x-links < ecke || links+w-x < ecke { continue }
+                for d: CGFloat in [1,-1] {
+                    let kante = y+d*(r+abstand)
+                    let box = CGRect(x:links,y:d==1 ? kante : kante-h,width:w,height:h)
+                    let steg = CGRect(x:x-1,y:d==1 ? y+r : kante,width:2,height:abstand)
+                    if passt(box,steg) {
+                        return Schild(box:box,steg:steg,von:CGPoint(x:x,y:y+d*r),bis:CGPoint(x:x,y:kante))
+                    }
+                }
+            }
+            for d: CGFloat in [1,-1] {
+                let kante = x+d*(r+abstand)
+                let steg = CGRect(x:d==1 ? x+r : kante,y:y-1,width:abstand,height:2)
+                for versatz in seiten {
+                    let box = CGRect(x:d==1 ? kante : kante-w,y:y-h/2+versatz,width:w,height:h)
+                    if passt(box,steg) {
+                        return Schild(box:box,steg:steg,von:CGPoint(x:x+d*r,y:y),bis:CGPoint(x:kante,y:y))
+                    }
+                }
+            }
+            // Zwischen dicht stehenden Nachbarn auch schräg ausweichen.
+            // Das ganze Rechteck um die Linie bleibt für sie reserviert.
+            guard haupt, abstand >= 13 else { continue }
+            for dx: CGFloat in [1,-1] {
+                for dy: CGFloat in [1,-1] {
+                    for (cosinus,sinus) in schraeg {
+                        let u = dx*cosinus, v = dy*sinus
+                        let von = CGPoint(x:x+u*r, y:y+v*r)
+                        let bis = CGPoint(x:von.x+u*abstand, y:von.y+v*abstand)
+                        let box = CGRect(x:bis.x+(dx > 0 ? -4 : 4-w), y:bis.y+(dy > 0 ? -4 : 4-h),
+                                         width:w, height:h)
+                        let steg = CGRect(x:min(von.x,bis.x)-1, y:min(von.y,bis.y)-1,
+                                          width:abs(von.x-bis.x)+2, height:abs(von.y-bis.y)+2)
+                        if passt(box,steg) { return Schild(box:box,steg:steg,von:von,bis:bis) }
+                    }
+                }
+            }
+        }
+        return nil
     }
 
     /// Erst sichtbare Oberflächen von vorn nach hinten, dann der nächste

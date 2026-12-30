@@ -20,3 +20,20 @@ test('Nur die sichtbare aktive Threadzeile rückt näher an die Eingabe', () => 
   assert.match(zeile,/\.frame\(minHeight: 44\)/);
   assert.match(swift,/private var eingabeBereich:[\s\S]*?VStack\(alignment: \.leading, spacing: 8\)[\s\S]*?\n            projektArbeit\n/);
 });
+
+test('Über der Eingabe geht ein Thread direkt auf, mehrere sind einzeln auswählbar', () => {
+  const swift=readFileSync(new URL('../Hubai/Nativ.swift',import.meta.url),'utf8');
+  const zeile=swift.slice(swift.indexOf('private func threadArbeit('), swift.indexOf('private func threadsOeffnen'));
+  assert.match(zeile,/let stand = m\.menueStand\s+return Group \{\s+if liste\.count == 1 \{\s+Button \{\s+guard menuePasst\(stand\), liste == m\.laufendeThreads\(am: Date\(\)\) else \{ return \}\s+threadsOeffnen\(liste, in: "ende"\)/);
+  assert.match(zeile,/Menu \{\s+ForEach\(liste\) \{ t in\s+Button \{\s+guard menuePasst\(stand\), !umzugGesperrt, m\.laufendeThreads\(am: Date\(\)\)\.contains\(t\) else \{ return \}\s+threadsOeffnen\(\[t\], in: "ende"\)/);
+  assert.match(zeile,/Text\(verbatim: t\.titel\.isEmpty \? "Thread" : t\.titel\)/);
+  assert.match(zeile,/\.accessibilityHint\("Aktiven Thread öffnen"\)[^]*\.accessibilityHint\("Thread auswählen"\)[^]*\.disabled\(umzugGesperrt\)/);
+  assert.equal(zeile.match(/label: \{ arbeitsTitel\(titel\) \}/g).length,2);
+});
+
+test('Auch beim aktiven Koordinator sind die Threadziele direkt erreichbar', () => {
+  const s = readFileSync(new URL('../Hubai/Nativ.swift',import.meta.url),'utf8');
+  const z = s.slice(s.indexOf('struct ProjektZiele: View'), s.indexOf('private var normaleSchritte:'));
+  assert.match(z,/var aktiveZiele: some View[^]*let liste = aktiv\(zeit\.date\)[^]*liste\.count == 1[^]*oeffnen\(t\)[^]*liste\.count > 1[^]*Menu \{[^]*oeffnen\(t\)/);
+  assert.match(z,/if offen \{\s+einzelheiten\s+if let ziele \{ ziele\.font[^\n]*\n\s*\} else if let ziele \{\s+ziele\.aktiveZiele\.font/);
+});

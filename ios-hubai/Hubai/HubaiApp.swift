@@ -129,6 +129,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         // Nur die Zahl am App-Symbol, ohne Text: nie ein leeres Banner
         let leer = n.request.content.title.isEmpty && n.request.content.body.isEmpty
         fertig(leer ? [.badge] : [.banner, .list, .sound, .badge])
+        if !leer, n.request.trigger is UNPushNotificationTrigger {
+            NotificationCenter.default.post(name: .universumEmpfang, object: nil)
+        }
     }
     // Widgets und Kurzbefehle (hubai://sprechen, hubai://kalender, hubai://link/<link>): passende Stelle öffnen
     func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {

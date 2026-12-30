@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import QuartzCore
 import Combine
 
@@ -113,6 +114,11 @@ struct Universum: View {
         let stand: Stand?
     }
 
+    // Das reine Modell kann auch ohne den lokalen Textkatalog verwendet werden.
+    protocol Funktionshilfe {
+        var erklaerung: (satz: String, beispiel: String)? { get }
+    }
+
     struct Punkt: Identifiable {
         enum Typ {
             case mitte, ki, apps, skills, werkzeuge, haus, raum, gruppe
@@ -184,10 +190,36 @@ struct Universum: View {
             }
         }
 
+        var hilfe: (satz: String, beispiel: String)? {
+            (self as? Funktionshilfe)?.erklaerung
+        }
+
+        func passendeKinder(_ begriff: String, vonStartseite: Bool) -> [Punkt] {
+            kinder.filter { punkt in
+                vonStartseite ? punkt.passt(begriff) : begriff.isEmpty
+                    || punkt.name.localizedCaseInsensitiveContains(begriff)
+                    || punkt.hilfe?.satz.localizedCaseInsensitiveContains(begriff) == true
+            }
+        }
+
+        // Nur für leere Ergebnislisten. Kein Zugriff auf ausgeblendete Einzelquellen.
+        func filterHinweis(_ begriff: String, nurAktiv: Bool, vonStartseite: Bool,
+                           ganzeUebersicht: Bool) -> String? {
+            guard nurAktiv, !begriff.isEmpty else { return nil }
+            var ids = Set(passendeKinder(begriff, vonStartseite: vonStartseite).map(\.id))
+            if ganzeUebersicht {
+                ids.formUnion(funde(begriff, nurAktiv: false, aktiv: []).map(\.id))
+            }
+            let anzahl = ids.count
+            guard anzahl > 0 else { return nil }
+            return anzahl == 1 ? "1 Treffer ist ausgeblendet" : "\(anzahl) Treffer sind ausgeblendet"
+        }
+
         func passt(_ begriff: String) -> Bool {
             if begriff.isEmpty || name.localizedCaseInsensitiveContains(begriff) { return true }
             guard typ == .werkzeug || typ == .haus else { return false }
             return zweck.localizedCaseInsensitiveContains(begriff)
+                || hilfe?.satz.localizedCaseInsensitiveContains(begriff) == true
                 || (id == "tool:mail" && "Email Postfach".localizedCaseInsensitiveContains(begriff))
                 || (id == "tool:kalender" && "Termine".localizedCaseInsensitiveContains(begriff))
         }
@@ -1508,7 +1540,7 @@ struct Universum: View {
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
         if aeste.isEmpty && !hatBereiche {
-            leerstand
+            suchLeerstand
         }
         ForEach(aeste) { ast in
             let punkt = ast.punkt
@@ -1591,6 +1623,31 @@ struct Universum: View {
         }
     }
 
+    @ViewBuilder private var suchLeerstand: some View {
+        let gesamt = vonStartseite && (darstellung == .karte || weg.isEmpty)
+        let ebene = gesamt ? wurzel : mitte
+        if let hinweis = ebene.filterHinweis(suchbegriff, nurAktiv: nurAktiv,
+                                             vonStartseite: vonStartseite, ganzeUebersicht: gesamt) {
+            VStack(spacing: 8) {
+                Text(hinweis).font(.subheadline)
+                Button("Filter ausschalten") {
+                    guard nurAktiv else { return }
+                    eingeklappt.removeAll()
+                    auswahl = nil
+                    if vonStartseite { aktiveAuswahlPruefen() }
+                    nurAktiv = false
+                }
+                .frame(minHeight: 44)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 16)
+        } else if vonStartseite {
+            leerstand
+        } else {
+            Text("Keine Treffer auf dieser Ebene")
+        }
+    }
+
     private var leerstand: some View {
         Text(nurAktiv && suchbegriff.isEmpty ? "Gerade keine bestätigten Aufrufe" : "Keine Treffer")
             .font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 16)
@@ -1618,7 +1675,7 @@ struct Universum: View {
     @ViewBuilder private func katalogListe(_ aktiv: [Aufruf], treffer: [Punkt],
                                            funde: [Punkt.Fund], hatBereiche: Bool) -> some View {
         if treffer.isEmpty && funde.isEmpty && !hatBereiche {
-            leerstand
+            suchLeerstand
         }
         VStack(alignment: .leading, spacing: 0) {
             if !weg.isEmpty && auswahl == mitte.id {
@@ -1716,10 +1773,8 @@ struct Universum: View {
         let dienste = weg.isEmpty ? aktiv.compactMap(\.dienst).filter {
             begriff.isEmpty || $0.localizedCaseInsensitiveContains(begriff)
         } : []
-        let treffer = mitte.kinder.filter { punkt in
-            (vonStartseite ? punkt.passt(begriff) : begriff.isEmpty || punkt.name.localizedCaseInsensitiveContains(begriff))
-                && (!nurAktiv || !aufrufe(punkt, aktiv).isEmpty)
-        }
+        let treffer = mitte.passendeKinder(begriff, vonStartseite: vonStartseite)
+            .filter { !nurAktiv || !aufrufe($0, aktiv).isEmpty }
         let alsListe = vonStartseite ? darstellung == .liste : (chatListe || vorlesen || schrift.isAccessibilitySize)
         let katalogSuche = vonStartseite && alsListe && weg.isEmpty
         if vonStartseite {
@@ -1827,7 +1882,7 @@ struct Universum: View {
                     .transition(.identity)
                 if treffer.isEmpty {
                     if bereiche == nil && dienste.isEmpty && auftrag == nil {
-                        Text("Keine Treffer auf dieser Ebene")
+                        suchLeerstand
                     }
                 } else if alsListe {
                     zeile(mitte, aktiv)
@@ -1899,6 +1954,34 @@ struct Universum: View {
         }
     }
 
+    private struct BeispielKopie: View {
+        let text: String
+        @State private var quittung: UUID?
+
+        var body: some View {
+            Button {
+                UIPasteboard.general.string = text
+                quittung = UUID()
+                UIAccessibility.post(notification: .announcement, argument: "Kopiert")
+            } label: {
+                VStack(spacing: 2) {
+                    Image(systemName: quittung == nil ? "doc.on.doc" : "checkmark")
+                    if quittung != nil { Text("Kopiert").font(.caption) }
+                }
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Beispiel kopieren")
+            .task(id: quittung) {
+                guard let aktuell = quittung else { return }
+                do { try await ContinuousClock().sleep(for: .seconds(2)) }
+                catch { return }
+                if quittung == aktuell { quittung = nil }
+            }
+        }
+    }
+
     private func details(_ punkt: Punkt, _ aktiv: [Aufruf], mitTitel: Bool = true) -> some View {
         let verbindungen = aufrufe(punkt, aktiv)
         return VStack(alignment: .leading, spacing: 9) {
@@ -1909,7 +1992,24 @@ struct Universum: View {
                     Button("Schließen") { auswahl = nil }
                 }
             }
-            Text(punkt.zweck)
+            if let hilfe = punkt.hilfe {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(hilfe.satz)
+                    let layout = schrift.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                        : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
+                    layout {
+                        Text("Sag zum Beispiel: „\(hilfe.beispiel)“")
+                            .font(.callout).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        BeispielKopie(text: hilfe.beispiel).id(punkt.id)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .contain)
+            } else {
+                Text(punkt.zweck)
+            }
             if punkt.typ == .haus || punkt.id == "tool:projekte" {
                 Text("Hier siehst du nur Aufrufe des Werkzeugs. Einzelne Geräte und Aufgaben brauchen eigene Nachweise.")
                     .font(.footnote).foregroundStyle(.secondary)

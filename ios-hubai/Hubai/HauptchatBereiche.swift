@@ -394,6 +394,7 @@ struct FortschrittKarte: View {
     @MainActor private func holen() async {
         let teile = bild.id.split(separator: "/").map(String.init)
         guard teile.count == 2 else { return }
+        var pause: UInt64 = 3   // Sekunden bis zum nächsten Versuch, jedes Mal doppelt, höchstens eine Minute
         while !Task.isCancelled {
             do {
                 let j = try await HubaiAPI.post("thread", ["pid": teile[0], "tid": teile[1], "gesehen": false, "vorschau": true])
@@ -404,8 +405,11 @@ struct FortschrittKarte: View {
                 return
             } catch {
                 if Task.isCancelled { return }
+                let e = error as NSError
+                if e.domain == SendeFehler.domain && e.code == 404 { punkte = nil; hinweis = "Diesen Thread gibt es nicht mehr."; return }
                 hinweis = "Gerade nicht erreichbar. Hubai versucht es noch einmal."
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                try? await Task.sleep(nanoseconds: pause * 1_000_000_000)
+                pause = min(pause * 2, 60)
             }
         }
     }

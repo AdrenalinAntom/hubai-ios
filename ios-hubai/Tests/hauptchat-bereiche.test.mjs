@@ -69,3 +69,26 @@ test('Absender, Reihenfolge, Stand und Leiste kommen richtig an', { timeout: 300
   if (!r) return t.skip('Kein Swift-Übersetzer');
   assert.equal(r.code, 0, r.aus.slice(-2500)); assert.match(r.aus, /fertig/);
 });
+
+test('Aufgeklappte Karte: Bei Fehlern fragt sie immer seltener, und gibt es den Thread nicht mehr, gar nicht', (t) => {
+  const holen = teil('    @MainActor private func holen() async', '/// Unter dem Kopf: je Bereich').replace('private func', 'func').replace(/\}\s*$/, '')
+    .replace('try? await Task.sleep(nanoseconds: pause * 1_000_000_000)', 'pausen.append(pause); if pausen.count == ende { Netz.code = nil }');
+  const code = `import Foundation
+enum SendeFehler { static let domain = "hubai" }
+enum Netz { nonisolated(unsafe) static var code: Int? = nil; nonisolated(unsafe) static var fragen = 0 }
+enum HubaiAPI { static func post(_ a: String, _ d: [String: Any]) async throws -> [String: Any] { Netz.fragen += 1; if let c = Netz.code { throw NSError(domain: "hubai", code: c) }; return ["checkliste": ["Eins"]] } }
+enum FortschrittPunkt { static func liste(_ d: Any?) -> [String] { d as? [String] ?? [] } }
+struct Bild { let id = "haupt01/eigen01" }
+@MainActor final class Karte { let bild = Bild(); var punkte: [String]? = ["alt"]; var hinweis: String?; var pausen: [UInt64] = []; let ende = 7
+${holen}
+}
+@main struct Probe { @MainActor static func main() async {
+  let a = Karte(); Netz.code = 500; await a.holen()
+  precondition(a.pausen == [3, 6, 12, 24, 48, 60, 60] && a.punkte == ["Eins"] && a.hinweis == nil && Netz.fragen == 8)
+  let b = Karte(); Netz.code = 404; Netz.fragen = 0; await b.holen()
+  precondition(Netz.fragen == 1 && b.pausen.isEmpty && b.punkte == nil && b.hinweis == "Diesen Thread gibt es nicht mehr.")
+} }`;
+  const r = swiftLauf({ 'Karte.swift': code });
+  if (!r) return t.skip('Swift fehlt');
+  assert.equal(r.code, 0, r.aus);
+});

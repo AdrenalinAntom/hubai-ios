@@ -23,6 +23,18 @@ struct Marken: Equatable {
         prozent = ChatNachricht.ganz(d["prozent"]).map { min(max($0, 0), 100) }
     }
 
+    /// Eine Summe ohne diese Einträge
+    static func ohne(_ teile: [Any?], in summe: Any?) -> Marken {
+        var m = Marken(summe)
+        let weg = teile.map { Marken($0) }
+        m.frage = max(0, m.frage - weg.reduce(0) { $0 + $1.frage })
+        m.neu = max(0, m.neu - weg.reduce(0) { $0 + $1.neu })
+        m.fehler = max(0, m.fehler - weg.reduce(0) { $0 + $1.fehler })
+        let anzahl = ChatNachricht.ganz((summe as? [String: Any])?["laeuft"]) ?? 0
+        if anzahl > 0 { m.laeuft = anzahl > weg.filter(\.laeuft).count }
+        return m
+    }
+
     enum Art: CaseIterable { case fehler, frage, neu }
     /// Höchstens eine Zahl: rot vor gelb vor blau
     var eine: (art: Art, zahl: Int)? {

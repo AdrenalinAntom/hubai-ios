@@ -333,17 +333,19 @@ final class ChatListe: ObservableObject {
             if chats.isEmpty, !ladeFehler { ladeFehler = true }
         }
         trefferAktivitaet()
-        let projektAntwort = try? await HubaiAPI.post("projekte", [:])
+        let projektAntwort = try? await HubaiAPI.post("projekte", ["mitAutomationen": true])
         guard !Task.isCancelled, nr == listenAbruf else { return }
         if let j = projektAntwort, let roh = j["projekte"] as? [[String: Any]],
            roh.allSatisfy({ ProjektInfo($0) != nil }) {
-            projekte = roh.compactMap { ProjektInfo($0) }
+            // Zeitpläne und Daueraufgaben stehen unter „Automationen“, wie im Web. Dann zählen sie hier auch nicht mit.
+            let automationen = roh.filter { $0["automationsverlauf"] as? Bool == true }
+            projekte = roh.filter { $0["automationsverlauf"] as? Bool != true }.compactMap { ProjektInfo($0) }
             let wege = Zeichen.wege(j["zeichen_pfade"])
             var m: [String: Marken] = [:], z: [String: Zeichen] = [:]
             for p in roh { if let id = p["id"] as? String { m[id] = Marken(p["marken"]); z[id] = Zeichen(p["zeichen"], wege: wege) } }
             projektMarken = m; projektZeichen = z
             let summe = j["marken_summe"] as? [String: Any]
-            projekteMarken = Marken(summe?["projekte"])
+            projekteMarken = Marken.ohne(automationen.map { $0["marken"] }, in: summe?["projekte"])
             if projekteFehler { projekteFehler = false }
         } else {
             if projekteMarken.laeuft { projekteMarken.laeuft = false }

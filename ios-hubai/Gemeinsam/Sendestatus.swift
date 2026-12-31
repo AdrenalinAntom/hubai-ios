@@ -109,7 +109,7 @@ struct SendeAuftrag: Equatable {
         if gespraech { d["sprachmodus"] = true }
         if let k = ki { d["ki"] = k }
         if let g = gesehen { d["gesehen"] = g }
-        if let b = bezug { d["bezug"] = b }
+        if let b = bezug { d["bezug"] = b; d["reaktionen"] = 1 } // dieselben Kennungen wie beim Laden
         if let k = kontext { d["kontext"] = k }
         if !geteiltes.isEmpty { d["geteiltes"] = geteiltes }
         return d

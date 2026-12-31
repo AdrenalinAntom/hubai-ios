@@ -29,7 +29,7 @@ test('Offene Chatliste: VoiceOver bleibt darin und kommt wieder heraus', () => {
 
 test('VoiceOver sagt, wer spricht, und große Schrift bekommt den Platz', () => {
   assert.match(nativ, /\.padding\(\.leading, schriftstufe\.isAccessibilitySize \? 12 : umgebung\.neu \? 64 : 48\)\s+\.accessibilityElement\(children: \.contain\)\.accessibilityLabel\("Deine Nachricht"\)/);
-  assert.match(nativ, /\.accessibilityElement\(children: \.contain\)\.accessibilityLabel\(n\.von\.map \{ "Antwort, " \+ \$0 \} \?\? "Antwort von Hubai"\)/);
+  assert.match(nativ, /\.accessibilityElement\(children: \.contain\)\.accessibilityLabel\(\(kopf\?\.faden\.titel \?\? n\.von\)\.map \{ "Antwort, " \+ \$0 \} \?\? "Antwort von Hubai"\)/);
   assert.match(nativ, /Text\("Was soll ich für dich tun\?"\)\.font\(\.title2\.weight\(\.bold\)/);
   assert.match(nativ, /lineLimit\(f\.wartet \|\| schrift\.isAccessibilitySize \? nil : 1\)/);
   assert.match(lies('../Hubai/Bausteine.swift'), /Text\(verbatim: titel\)[^\n]*\n\s*\.lineLimit\(schrift\.isAccessibilitySize \? 2 : 1\)/);

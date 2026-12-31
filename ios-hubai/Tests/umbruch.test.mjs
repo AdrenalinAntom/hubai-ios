@@ -17,7 +17,7 @@ test('Nur die neue Blase schaltet Verlauf, Technik und Live um', () => {
   assert.ok(blase.includes('environment(\\.antwortUmbruch, true)'));
   assert.equal(chat.match(/@Environment\(\\\.antwortUmbruch\)/g)?.length, 2);
   assert.match(nativ, /live: true\)\.antwortBlase\(stil\)/);
-  assert.match(nativ, /antwortKern\(text, n, i\)\.antwortBlase\(stil\)/);
+  assert.match(nativ, /antwortKern\(text, n, i\)\.antwortBlase\(stil[,)]/);
   assert.match(nativ, /TechnikEinklapper.*AntwortInhalt/);
   assert.match(code, /if umbruch \{\s*umbrochen\s*\} else \{[\s\S]*ScrollView\(\.horizontal/);
   assert.match(chat, /if umbruch \{\s*AntwortTabelle\(kopf: kopf, zeilen: zeilen, stil: stil\)\s*\} else \{\s*bisher/);
@@ -56,7 +56,7 @@ test('Spalten aus allen Zeilen, eindeutige Titel und formatierte Werte in beiden
 for (const art of ['Code', 'Tabelle']) for (const live of [false, true]) {
   test(art + (live ? ' live' : ' im Verlauf') + ' bleibt in der Blase', () => {
     const aktiv = blase.includes('environment(\\.antwortUmbruch, true)') &&
-      nativ.includes((live ? 'live: true)' : 'antwortKern(text, n, i)') + '.antwortBlase(stil)');
+      nativ.includes(live ? 'live: true).antwortBlase(stil)' : 'antwortKern(text, n, i).antwortBlase(stil, ton:');
     for (const breite of [320,390,430]) for (const em of [8,25]) {
       const platz = breite - 32 - 2*zahl(blase,/horizontal, (\d+)/);
       const alt = art === 'Code' ? 120*em : breite - zahl(chat,/UIScreen.main.bounds.width - (\d+)/);

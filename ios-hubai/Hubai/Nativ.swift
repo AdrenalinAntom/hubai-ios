@@ -808,6 +808,7 @@ struct ChatNachricht: Identifiable, Equatable {
     var liveAuftrag = false             // dort erteilter Auftrag. Alles andere daraus ist nur mitgeschrieben, weder Frage noch Antwort
     var geteilt = false                 // Ergebnis zu einem geteilten Link: steht nur dazwischen, ist nie Hubais Antwort auf ihn
     var von: String? = nil              // im Projekt: wer sonst hier schreibt, etwa der Koordinator in einem Thread
+    var vonThread: String? = nil        // beim Koordinator: Diese Nachricht kommt von diesem Thread („Projekt/Thread“), Name und Bild stehen in HauptchatBild
     var threads: [ThreadZeile] = []     // im Projekt: gestartete Threads, stehen als „2 Threads“ über der Antwort
     var weiter: Double? = nil           // im Projekt: Hubai schlägt vor, das hier an ein anderes Projekt zu geben
     var reaktionen: [Reaktion] = []
@@ -1180,6 +1181,10 @@ final class ChatModell: ObservableObject {
     var neuesAussehen = false
     @Published var projekt: ProjektInfo?
     @Published private(set) var zeichen: Zeichen?   // kleines farbiges Symbol im Kopf, sobald hubai eins mitschickt
+    @Published private(set) var hauptchat = HauptchatBild.leer          // wer sich hier meldet, dazu die Leiste der Bereiche
+    @Published private(set) var fortschritte: [FortschrittBild] = []   // wie weit die Threads sind, kommt auch ohne neuen Verlauf
+    private var fortschrittMarke: String?   // nur was sich geändert hat, kommt neu
+    @Published private(set) var koepfe: [String: NachrichtKopf] = [:]   // je Nachricht aus einem Thread
     // Koordinator und Threads zeigen dieselbe Ansicht (Antonius 25.12.), nur mit diesen Angaben dazu.
     @Published private(set) var team: ProjektStand?
     private var teamAbfrage = Date.distantPast
@@ -1193,6 +1198,8 @@ final class ChatModell: ObservableObject {
     }
     @Published private(set) var dran: [ThreadZeile] = []   // Threads, in denen etwas auf ihn wartet
     @Published private(set) var aeltere = false     // davor gibt es noch mehr
+    private var reaktionSoll: [String: String?] = [:] // je Nachricht die zuletzt getippte, noch nicht gesendete Reaktion (nil nimmt sie weg)
+    private var reaktionLaeuft: Set<String> = []
     private var abNachricht: Int?                    // ab wo er schon nachgeladen hat
     private var ab = 0
     private var marke: String?                       // Stand laut hubai: Ist er gleich, kommt der Verlauf nicht noch einmal
@@ -1560,6 +1567,10 @@ final class ChatModell: ObservableObject {
         hinweis = nil
         if ziel.pid == nil || ziel.pid != projekt?.id { projekt = nil }
         if zeichen != nil { zeichen = nil }
+        if hauptchat != .leer { hauptchat = .leer }
+        if !koepfe.isEmpty { koepfe = [:] }
+        if !fortschritte.isEmpty { fortschritte = [] }
+        fortschrittMarke = nil
         team = nil; dran = []; aeltere = false; abNachricht = nil; ab = 0; marke = nil; lauf = nil; kontext = nil
         rueckweg = []; sprungNach = nil
         rueckgabe = nil
@@ -1581,6 +1592,7 @@ final class ChatModell: ObservableObject {
         if !takt { marke = nil }
         // „live“: Diese App zeigt die Live-Karte selbst. Ohne den Hinweis schickt hubai nur den Weg zu „Geräte live“ als Text.
         var frage: [String: Any] = neuesAussehen ? ["id": id, "live": 1] : ["id": id]
+        frage["reaktionen"] = 1 // Reaktionen gelten auf allen Geräten, dazu gehören Kennungen, die sich nie verschieben
         let ziel = universumZiel.flatMap { $0.stand == menueStand ? $0.id : nil }
         let anfrage = ziel.map { _ in UUID().uuidString }
         if let anfrage { frage["universum"] = anfrage }
@@ -1594,6 +1606,10 @@ final class ChatModell: ObservableObject {
         if imProjekt {
             if let marke { frage["marke"] = marke }
             if let abNachricht { frage["ab"] = abNachricht }
+            if neuesAussehen, ort.koordinator {
+                frage["fortschritt"] = 1
+                if let fortschrittMarke { frage["fortschritt_marke"] = fortschrittMarke }
+            }
         }
         do {
             let beginn = Date()
@@ -1601,6 +1617,10 @@ final class ChatModell: ObservableObject {
             let j = try await HubaiAPI.post("chat", frage)
             guard gen == generation, nummer == abruf else { return }
             teamAbfrage = beginn // Auch eine leere Änderungsantwort bestätigt den Stand.
+            if neuesAussehen, ort.koordinator, let neu = FortschrittBild.liste(j) {
+                fortschrittMarke = j["fortschritt_marke"] as? String
+                if neu != fortschritte { fortschritte = neu }
+            }
             if let gleich = j["gleich"] as? Bool, gleich, geladen {
                 universumEmpfangen(j, anfrage: anfrage, ziel: ziel, seit: versand,
                                     gleich: stimmt(j["gleich"], true), punkt: punkt)
@@ -1634,7 +1654,7 @@ final class ChatModell: ObservableObject {
                     ablauf: mitAblauf ? ChatSchritt.projektAblauf(n) : [], dauer: ChatNachricht.ganz(n["dauer"]), anhaenge: n["anhaenge"] as? [String] ?? [], sprache: n["sprache"] as? Bool ?? false, gestoppt: n["gestoppt"] as? Bool ?? false, abo: ChatAbo(n["abo"]), zeit: ChatZeit.gueltig(n["zeit"]), kennung: n["kennung"] as? String, live: live, schirm: LiveSchirm(n["schirm"]), laufId: n["laufId"] as? String,
                     teil: (n["teil"] as? String).flatMap { $0.isEmpty ? nil : $0 }, startFehler: n["startFehler"] as? Bool ?? false,
                     imGespraech: n["live"] as? Bool ?? false, liveAuftrag: n["liveAuftrag"] as? Bool ?? false,
-                    geteilt: n["geteilt"] as? Bool ?? false, von: n["von"] as? String,
+                    geteilt: n["geteilt"] as? Bool ?? false, von: n["von"] as? String, vonThread: n["vonThread"] as? String,
                     threads: threads, weiter: n["weiter"] as? Double, reaktionen: Reaktion.liste(n["reaktionen"]),
                     importStelle: (n["id"] as? String)?.hasPrefix("0-") == true && (n["zeit"] as? Double) != 0,
                     mitKennung: n["id"] is String, faden: n["faden"] as? String)
@@ -1642,8 +1662,12 @@ final class ChatModell: ObservableObject {
             angekommenErkennen(in: neu)
             kannReagieren = j["reagieren"] as? Bool == true
             if neuesAussehen {
-                let z = Zeichen(j["zeichen"], wege: Zeichen.wege(j["zeichen_pfade"]))
+                let wege = Zeichen.wege(j["zeichen_pfade"]), z = Zeichen(j["zeichen"], wege: wege)
                 if zeichen != z { zeichen = z }
+                let bild = ort.koordinator ? HauptchatBild(j, wege: wege) : .leer
+                if hauptchat != bild { hauptchat = bild }
+                let wer = bild.koepfe(neu.map { ($0.id, $0.vonThread) })
+                if koepfe != wer { koepfe = wer }
                 let info = ProjektInfo(j["projekt"])
                 if projekt != info { projekt = info }
             }
@@ -1743,13 +1767,25 @@ final class ChatModell: ObservableObject {
             nachrichten[i].reaktionen = l
         }
         setzen(meine)
-        do {
-            let j = try await HubaiAPI.post("chat-reaktion", ["id": chat, "nachricht": nachricht, "emoji": emoji ?? NSNull()])
-            if j["reaktionen"] != nil { setzen(Reaktion.liste(j["reaktionen"]), statt: meine) }
-        } catch {
-            setzen(vorher, statt: meine)
-            if gen == generation { marke = nil } // Vielleicht kam sie doch an: Der nächste Abruf holt den ganzen Stand.
-            if gen == generation { melden(HubaiAPI.ohneAntwort(error) ? "Reaktion nicht bestätigt, keine Verbindung." : error.localizedDescription) }
+        // Je Nachricht geht immer nur eine Reaktion hinaus. Tippt er schnell weiter, folgt danach nur die letzte,
+        // sonst könnte die erste die zweite überholen und auf dem Server stehen bleiben.
+        let stelle = chat + " " + nachricht
+        reaktionSoll.updateValue(emoji, forKey: stelle)
+        guard reaktionLaeuft.insert(stelle).inserted else { return }
+        defer { reaktionLaeuft.remove(stelle) }
+        var sicher = vorher
+        while let soll = reaktionSoll.removeValue(forKey: stelle) {
+            let gezeigt = sicher.filter(\.hubai) + (soll.map { [Reaktion(emoji: $0, hubai: false)] } ?? [])
+            do {
+                let j = try await HubaiAPI.post("chat-reaktion", ["id": chat, "nachricht": nachricht, "emoji": soll ?? NSNull()])
+                sicher = gezeigt
+                if j["reaktionen"] != nil { sicher = Reaktion.liste(j["reaktionen"]); setzen(sicher, statt: gezeigt) }
+                else if id == chat { marke = nil } // Ohne Bestätigung entscheidet der nächste ganze Stand.
+            } catch {
+                setzen(sicher, statt: gezeigt)
+                if id == chat { marke = nil } // Vielleicht kam sie doch an: Der nächste Abruf holt den ganzen Stand.
+                if id == chat, !gesperrt { melden(HubaiAPI.ohneAntwort(error) ? "Reaktion nicht bestätigt, keine Verbindung." : error.localizedDescription) }
+            }
         }
     }
 
@@ -2985,6 +3021,8 @@ struct ChatAnsicht: View {
     private var akzent: Color { stil.akzent }
     @Environment(\.dynamicTypeSize) private var schriftstufe
     @Environment(\.accessibilityVoiceOverEnabled) private var vorlesehilfe   // dann stehen die Knöpfe unter jeder Antwort
+    @State private var fortschrittAuf: Set<String> = []   // aufgeklappte Karten, bleiben beim Rollen offen
+    @State private var bereichAuf: BereichBild?     // Blatt eines Bereichs im Hauptchat
     @State private var eingabe = ""
     @State private var auswahl: [PhotosPickerItem] = []
     @State private var fotosAuf = false
@@ -4017,7 +4055,18 @@ struct ChatAnsicht: View {
             verlaufListe(leser).modifier(MedienVerlauf(stil: stil) { zumMedium(leser) })
                 .onChange(of: m.nachrichten) { ChatMedien.shared.nachgeladen($0) }
                 .onReceive(ChatMedien.shared.gewachsen) { _ in if amEnde { DispatchQueue.main.async { leser.scrollTo("ende", anchor: .bottom) } } }
-                .safeAreaInset(edge: .top, spacing: 0) { VStack(spacing: 0) { fragenLeiste(leser) } }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    VStack(spacing: 0) {
+                        if umgebung.neu, m.ort.koordinator, !m.hauptchat.bereiche.isEmpty { BereichsLeiste(bereiche: m.hauptchat.bereiche, stil: stil) { bereichAuf = $0 } }
+                        fragenLeiste(leser)
+                    }
+                }
+                .sheet(item: $bereichAuf) { auf in
+                    // Solange das Blatt offen ist, zeigt es den neuesten Stand.
+                    BereichBlatt(bereich: m.hauptchat.bereiche.first { $0.id == auf.id } ?? auf, stil: stil) { ziel in zumFaden(ziel, leser) }
+                }
+                // Gibt es den Bereich nicht mehr oder ist er privat geworden, bleiben seine Namen nicht stehen.
+                .onChange(of: m.hauptchat.bereiche) { da in if let auf = bereichAuf, !da.contains(where: { $0.id == auf.id }) { bereichAuf = nil } }
         }
     }
 
@@ -4079,7 +4128,9 @@ struct ChatAnsicht: View {
                     ForEach(Array(m.nachrichten.enumerated()), id: \.element.id) { i, n in
                         ForEach(live.filter { $0.nachricht == n.id }) { p in liveStelle(p, live, leser) }
                         nachricht(n, i).id(n.id).environment(\.medienBeitrag, n)
+                        if umgebung.neu, m.ort.koordinator { fortschrittKarten(bei: n.id) }
                     }
+                    if umgebung.neu, m.ort.koordinator { fortschrittKarten(bei: nil) }
                     ForEach(live.filter { $0.nachricht == nil }) { p in liveStelle(p, live, leser) }
                     ForEach(m.freigaben.filter(\.zeigen)) { f in freigabeKarte(f).id(f.id) }
                     if let n = m.ohneReaktion, !m.freigaben.contains(where: \.zeigen) {
@@ -4144,6 +4195,7 @@ struct ChatAnsicht: View {
                 if n > 0, let stelle = m.sprungNach {
                     m.sprungNach = nil
                     if m.nachrichten.contains(where: { $0.id == stelle }) { return zurStelle(stelle, leser, .center) }
+                    if let f = m.fortschritte.first(where: { "fortschritt-" + $0.id == stelle }) { return zumFortschritt(f, leser) }
                 }
                 if VerlaufFolgen.folgt(neu: umgebung.neu, amEnde: amEnde, vorher: vorher, jetzt: n, letzteId: m.nachrichten.last?.id, letzteWer: m.nachrichten.last?.wer, sendet: m.sendet) {
                     withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) }
@@ -4152,6 +4204,7 @@ struct ChatAnsicht: View {
             .onChange(of: m.laeuft) { _ in
                 if VerlaufFolgen.folgt(neu: umgebung.neu, amEnde: amEnde) { withAnimation(umgebung.neu ? nil : .easeOut(duration: 0.25)) { leser.scrollTo("ende", anchor: .bottom) } }
             }
+            .onChange(of: m.fortschritte) { _ in if amEnde { leser.scrollTo("ende", anchor: .bottom) } }
             .onChange(of: m.dran) { _ in if amEnde { leser.scrollTo("ende", anchor: .bottom) } }
             .onChange(of: m.schirm) { _ in if amEnde { leser.scrollTo("ende", anchor: .bottom) } }
             .onChange(of: offeneKarte) { id in zurKarte(id, leser) }
@@ -4178,6 +4231,7 @@ struct ChatAnsicht: View {
             }
             .onChange(of: m.id) { neueId in
                 schrittAuswahl = nil
+                bereichAuf = nil
                 if !m.ersteKarteBleibt(ChatMedien.shared.ort.ursprung, in: neueId) {
                     ChatMedien.shared.schliessen()
                 }
@@ -4277,7 +4331,9 @@ struct ChatAnsicht: View {
         else if n.wer == "system" {
             Text(ChatParser.inline(n.text)).font(.footnote).foregroundColor(stil.leise).multilineTextAlignment(.center).frame(maxWidth: .infinity)
         } else if n.wer == "threads" {
-            ThreadBogen(threads: n.threads, stil: stil) { threadsOeffnen(n.threads, in: n.id) }
+            // Wer eine Fortschrittskarte hat, steht nicht noch einmal in der Zeile darüber.
+            let ohne = umgebung.neu ? n.threads.filter { t in !m.fortschritte.contains { $0.faden.pid == nil && $0.faden.id == t.id } } : n.threads
+            if !ohne.isEmpty { ThreadBogen(threads: ohne, stil: stil) { threadsOeffnen(ohne, in: n.id) } }
         } else if n.wer == "fehler" {
             fehlerKarte(n, dran: n.id == m.letzteNachricht?.id && !m.laeuft)
         } else {
@@ -4433,8 +4489,10 @@ struct ChatAnsicht: View {
         let (text, extra) = ChatText.antwortMedien(n.text, neu: umgebung.neu)
         let letzte = n.id == m.zuletzt?.id
         let chat = m.id
+        let kopf = umgebung.neu ? m.koepfe[n.id] : nil
         return VStack(alignment: .leading, spacing: umgebung.neu ? 4 : 10) {
-            if let von = n.von { Text(von).font(.caption.weight(.medium)).foregroundColor(stil.leise) }
+            if kopf == nil, let von = n.von { Text(von).font(.caption.weight(.medium)).foregroundColor(stil.leise) }
+            if let kopf, kopf.zeigen, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { absender(kopf, in: n.id) }   // nur Bilder oder Dateien: Der Kopf steht darüber
             if !umgebung.neu && !n.schritte.isEmpty { FertigSchritte(schritte: n.schritte, dauer: n.dauer, akzent: akzent) }
             if umgebung.neu {
                 let schrittFehler = n.schritte.contains(where: { $0.fehler })
@@ -4450,7 +4508,7 @@ struct ChatAnsicht: View {
                 }
                 // Neues Aussehen: Antworttext in eigener, dezenter Fläche; reine Medien/Leertext bekommen keine leere Blase
                 if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    antwortKern(text, n, i).antwortBlase(stil)
+                    antwortKern(text, n, i).antwortBlase(stil, ton: kopf?.faden.zeichen) { if let kopf, kopf.zeigen { absender(kopf, in: n.id).padding(.top, -6) } }
                         .reaktionen(reaktionen(n), links: false, stil)
                         .onTapGesture { antippen(n) }
                         .environment(\.antwortTipp, { antippen(n) })
@@ -4476,7 +4534,42 @@ struct ChatAnsicht: View {
             if umgebung.neu, letzte, !m.laeuft, let zeit = n.weiter { weitergabeKnopf(zeit) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .contain).accessibilityLabel(n.von.map { "Antwort, " + $0 } ?? "Antwort von Hubai")
+        .accessibilityElement(children: .contain).accessibilityLabel((kopf?.faden.titel ?? n.von).map { "Antwort, " + $0 } ?? "Antwort von Hubai")
+    }
+
+    /// Welcher Thread sich meldet. Ein Tipp öffnet ihn, zurück führt der Pfeil wieder hierher.
+    private func absender(_ kopf: NachrichtKopf, in nachricht: String) -> some View {
+        AbsenderKopf(kopf: kopf, stil: stil) {
+            guard let pid = m.ort.pid, m.ort.koordinator else { return }
+            chatHier(kopf.faden.ort(in: pid), titel: kopf.faden.titel, stelle: nachricht)
+        }
+    }
+
+    /// Erst zur Nachricht darüber: Eine weit entfernte Karte ist noch nicht gezeichnet und hätte sonst kein Ziel.
+    private func zumFortschritt(_ f: FortschrittBild, _ leser: ScrollViewProxy) {
+        leser.scrollTo(m.nachrichten.first { $0.id == f.bei }?.id ?? "ende", anchor: .bottom)
+        zurStelle("fortschritt-" + f.id, leser, .center)
+    }
+
+    /// Wie weit die Threads sind, die an dieser Stelle gestartet wurden. Ohne passende Nachricht stehen sie am Ende.
+    private func fortschrittKarten(bei nachricht: String?) -> some View {
+        ForEach(m.fortschritte.filter { f in nachricht == nil ? !m.nachrichten.contains { $0.id == f.bei } : f.bei == nachricht }) { f in
+            FortschrittKarte(bild: f, stil: stil, auf: fortschrittAuf.contains(f.id)) {
+                withAnimation(stil.wenigBewegung || systemRuhe ? nil : .easeOut(duration: 0.2)) { if fortschrittAuf.remove(f.id) == nil { fortschrittAuf.insert(f.id) } }
+            } oeffnen: {
+                guard let pid = m.ort.pid else { return }
+                chatHier(f.faden.ort(in: pid), titel: f.faden.titel, stelle: "fortschritt-" + f.id)
+            }
+            .id("fortschritt-" + f.id)
+        }
+    }
+
+    /// Steht vom Thread schon etwas im Chat, führt ein Tipp im Blatt dorthin, zuerst zu einer offenen Frage. Sonst öffnet er sich.
+    private func zumFaden(_ ziel: BereichZiel, _ leser: ScrollViewProxy) {
+        let von = ziel.von.map { ort in m.nachrichten.filter { $0.vonThread == ort } } ?? []
+        if let n = von.last(where: { $0.faden == "offen" }) ?? von.last { zurStelle(n.id, leser, .center) }
+        else if let f = m.fortschritte.first(where: { $0.id == ziel.von }) { zumFortschritt(f, leser) }
+        else { chatHier(ziel.ort, titel: ziel.titel) }
     }
 
     /// Ziel und Wortlaut zeigt danach die Seite des Projekts, gesendet wird erst dort.
@@ -7529,10 +7622,11 @@ extension View {
     }
 
     /// Graue Fläche über die volle Breite. schmal: weniger Rand, für die eine Zeile, während Hubai arbeitet.
-    func antwortBlase(_ stil: ChatStil, schmal: Bool = false) -> some View {
+    /// ton: Zeichen des Threads, von dem die Nachricht kommt. Dann ist die ganze Fläche zart in seiner Farbe getönt.
+    func antwortBlase(_ stil: ChatStil, schmal: Bool = false, ton: Zeichen? = nil) -> some View {
         environment(\.antwortUmbruch, true)
             .padding(.horizontal, 16)
             .padding(.vertical, schmal ? 6 : 14)
-            .background(stil.form.fill(stil.fl))
+            .background(stil.form.fill(stil.getoent(ton)))
     }
 }

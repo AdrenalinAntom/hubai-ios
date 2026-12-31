@@ -467,17 +467,17 @@ test('Chatblasen neu: Form, keine leere Blase, alte Ansicht unverändert', () =>
   assert.match(du, /if !text\.isEmpty \|\| n\.sprache \{/, 'keine leere Blase bei reinen Medien');
   assert.match(du, /\.contextMenu \{[\s\S]*Kopieren[\s\S]*Bearbeiten[\s\S]*Text auswählen/);
   const an = swift.slice(swift.indexOf('private func hubaiAntwort'), swift.indexOf('/// Unter jeder Antwort'));
-  assert.match(an, /if !text\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\.isEmpty \{\s+antwortKern\(text, n, i\)\.antwortBlase\(stil\)/);
+  assert.match(an, /if !text\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\.isEmpty \{\s+antwortKern\(text, n, i\)\.antwortBlase\(stil[,)]/);
   assert.match(an, /\} else \{\s+antwortKern\(text, n, i\)\s+\}/, 'alte Ansicht ohne Blase');
   // Aktionszeile, Medien, Vorlesen, Status bleiben außerhalb der Blase
-  const nachBlase = an.slice(an.indexOf('.antwortBlase(stil)'));
+  const nachBlase = an.slice(an.indexOf('.antwortBlase(stil, ton:'));
   for (const w of ['BilderAnsicht', 'Gestoppt', 'VorleseLeiste', 'aktionsZeileNeu', 'aktionsZeile(n, letzte: letzte)']) assert.ok(nachBlase.includes(w), w);
-  assert.doesNotMatch(an.slice(0, an.indexOf('.antwortBlase(stil)')), /aktionsZeile/);
+  assert.doesNotMatch(an.slice(0, an.indexOf('.antwortBlase(stil, ton:')), /aktionsZeile/);
   const kern = swift.slice(swift.indexOf('private func antwortKern'), swift.indexOf('/// Unter jeder Antwort'));
   assert.equal(kern.match(/antwort: naechsteDu\(i\)/g).length, 4, 'Fragekarten, Technik-Aufklappen bleiben');
   assert.match(kern, /TechnikEinklapper/);
   const blase = swift.slice(swift.indexOf('func antwortBlase('));
-  assert.match(blase, /\.padding\(\.horizontal, 16\)\s+\.padding\(\.vertical, schmal \? 6 : 14\)\s+\.background\(stil\.form\.fill\(stil\.fl\)\)/);
+  assert.match(blase, /\.padding\(\.horizontal, 16\)\s+\.padding\(\.vertical, schmal \? 6 : 14\)\s+\.background\(stil\.form\.fill\(stil\.getoent\(ton\)\)\)/);
   assert.doesNotMatch(blase, /GeometryReader|Timer|onAppear|PreferenceKey/, 'keine Messung/Timer');
   const inhalt = readFileSync(new URL('../Hubai/ChatInhalt.swift', import.meta.url), 'utf8');
   assert.match(inhalt, /var form: RoundedRectangle \{ RoundedRectangle\(cornerRadius: eckig \? 8 : 24, style: \.continuous\) \}/);

@@ -14,6 +14,7 @@ const listen = teil('static func eintraege(_ j:', 'func threadStandLeeren()');
 
 test('Jeder Listenabruf aktualisiert nur seine eigenen Kugeln, ohne zusätzliche Abfragen', () => {
   assert.deepEqual([...listen.matchAll(/HubaiAPI\.post\("(\w+)"/g)].map(m => m[1]), ['chats', 'projekte']);
+  assert.match(listen, /post\("projekte", \["mitAutomationen": true\]\)/, 'sonst sagt hubai nicht, was zu den Automationen gehört');
   assert.equal((listen.match(/guard !Task\.isCancelled, nr == listenAbruf/g) || []).length, 2);
   assert.doesNotMatch(listen, /Task\.sleep|\.sucheAktualisieren\(|while |Timer\(/);
   assert.match(listen, /chatsMarken\.laeuft = false[^]*c\.marken\.laeuft = false[^]*trefferAktivitaet\(\)/);
@@ -85,6 +86,12 @@ test('Swift prüft befüllte Listen, Gruppen, Suche, Teilausfall, verspätete An
     '  HubaiAPI.vorAntwort = { HubaiAPI.daten = [:]; await l.laden() }',
     '  await l.trefferLaden(l.suchlauf, chats:true)',
     '  precondition(l.treffer?.first?.marken.laeuft == false && l.laeuft == ["a"])',
+    // Zeitpläne und Daueraufgaben: keine Zeile, keine Zahl oben, auch keine Kugel. Alles andere bleibt.
+    '  let uhr: [String:Any] = ["id":"z","name":"Zeitpläne","automationsverlauf":true,"marken":["fehler":2,"neu":1,"laeuft":true] as [String:Any]]',
+    '  func antwort(_ laufend: Int) -> [String:Any] { ["projekte":[p,kind,uhr],"marken_summe":["projekte":["frage":1,"neu":4,"fehler":2,"laeuft":laufend]]] }',
+    '  HubaiAPI.daten = ["chats":chats,"projekte":antwort(2)]; await l.laden(); l.suchen("Zeit")',
+    '  precondition(l.projekte.map(\\.id) == ["p","k"] && l.passendeProjekte.isEmpty && l.projekteMarken == Marken(frage: 1, neu: 3, laeuft: true))',
+    '  HubaiAPI.daten["projekte"] = antwort(1); await l.laden(); precondition(l.projekteMarken == Marken(frage: 1, neu: 3))',
     '} }',
   ].join('\n').replaceAll('@Published ', '');
   const r = swiftLauf({'Listen.swift': code, 'Projekte.swift': lies('Gemeinsam/ProjektInfo.swift').split('#if canImport')[0]});

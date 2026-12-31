@@ -27,7 +27,7 @@ test('Chat und Chatliste sagen im Funkloch ruhig, was los ist', () => {
   assert.match(chats, /await HubaiAPI\.post\("chats", \[:\]\)\s+guard !Task\.isCancelled, nr == listenAbruf else \{ return \}\s+if let j = chatAntwort,/);
   assert.match(chats, /if ladeFehler \{ ladeFehler = false \}\s+\} else \{[^]*if chats\.isEmpty, !ladeFehler \{ ladeFehler = true \}/);
   const projekte = teil(extras, 'let projektAntwort =', 'if !geladen { geladen = true }');
-  assert.match(projekte, /await HubaiAPI\.post\("projekte", \[:\]\)\s+guard !Task\.isCancelled, nr == listenAbruf else \{ return \}\s+if let j = projektAntwort,/);
+  assert.match(projekte, /await HubaiAPI\.post\("projekte", \["mitAutomationen": true\]\)\s+guard !Task\.isCancelled, nr == listenAbruf else \{ return \}\s+if let j = projektAntwort,/);
   assert.match(projekte, /if projekteFehler \{ projekteFehler = false \}\s+\} else \{[^]*if projekte\.isEmpty, !projekteFehler \{ projekteFehler = true \}/);
   assert.match(extras, /if gewartet >= \(ladeFehler \|\| projekteFehler \? 6 : laeuft \? 8 : 20\) \{\s+gewartet = 0\s+if let pid \{ await threadsLaden\(pid\) \} else \{ await laden\(\) \}\s+\}\s+do \{ try await Task\.sleep\(nanoseconds: 2_000_000_000\) \} catch \{ return \}/);
   assert.match(extras, /\.task\(id: phase == \.active\) \{ if neu, threads == nil, phase == \.active \{ await liste\.auffrischen\(nil\) \} \}/, 'Chats und Projekte nur solange die Liste zu sehen ist');

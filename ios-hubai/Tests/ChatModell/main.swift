@@ -735,7 +735,7 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
   s.antwort = nil; s.chat = thread(); await m.laden()
   p(m.antworten("Ja", frage: "n42", abgelehnt: { _ in false }), "Fragekarte im laufenden Thread: angenommen"); await warte(0.1)
   
-  let kartenPost = s.post.last { $0["_"] as? String == "chat-senden" }; p(kartenPost?["bezug"] as? String == "n42" && kartenPost?["text"] as? String == "Ja", "Die Antwort nennt ihre Frage")
+  let kartenPost = s.post.last { $0["_"] as? String == "chat-senden" }; p(kartenPost?["bezug"] as? String == "n42" && kartenPost?["text"] as? String == "Ja" && kartenPost?["reaktionen"] as? Int == 1 && s.fragen.last?["reaktionen"] as? Int == 1, "Die Antwort nennt ihre Frage, mit denselben Kennungen wie beim Laden")
   s.chat = thread(); m = ChatModell(id: "projekt:p1/t1", titel: "Küche"); m.neuesAussehen = true; await m.laden(); await m.stoppen(); p(s.post.last?["lauf"] as? Double == 77, "Stopp gilt genau diesem Lauf")
   // Thread aus dem Koordinator geöffnet: Zurück führt dorthin, ein neuer Thread bekommt seine Kennung erst beim Senden
   s.chat = j("{\"laeuft\":false,\"titel\":\"Wohnung\",\"marken\":{\"frage\":1,\"neu\":3,\"laeuft\":true},\"nachrichten\":[{\"id\":\"n2\",\"wer\":\"threads\",\"text\":\"\",\"threads\":[{\"tid\":\"t1\",\"titel\":\"Küche\",\"stand\":\"arbeitet\",\"fertig\":3,\"alle\":5},{\"tid\":\"t2\",\"titel\":\"Bad\",\"frage\":true},{\"titel\":\"kaputt\"}]},{\"id\":\"n1\",\"wer\":\"claude\",\"text\":\"Drei Threads laufen.\",\"zeit\":\(Int(jetzt - 60000))}]}")
@@ -793,11 +793,11 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
   p(s.post.last?["kontext"] as? String == "Kalender" && m.id == "B" && m.kontext == nil && vergessen == 1, "Kontext nur einmal, die Seite vergisst ihren Entwurf erst jetzt"); s.antwort = nil
   s.chat = j("{\"laeuft\":false,\"nachrichten\":[{\"id\":\"x\",\"wer\":\"claude\",\"text\":\"[[frage:Los?|Ja|Nein]]\",\"zeit\":\(Int(jetzt))}]}"); m = ChatModell(id: "C", titel: ""); m.neuesAussehen = true; await m.laden()
   _ = m.antworten("Ja", frage: "x", abgelehnt: { _ in false }); await warte(0.1)
-  let chatPost = s.post.last { $0["_"] as? String == "chat-senden" }; p(chatPost?["text"] as? String == "Ja" && chatPost?["bezug"] == nil && chatPost?["gesehen"] != nil, "Normaler Chat wie bisher")
+  let chatPost = s.post.last { $0["_"] as? String == "chat-senden" }; p(chatPost?["text"] as? String == "Ja" && chatPost?["bezug"] == nil && chatPost?["reaktionen"] == nil && chatPost?["gesehen"] != nil, "Normaler Chat wie bisher")
   // Reaktionen: sofort da, hubais Stand gilt, bei einem Fehler wieder wie vorher
   func mitReaktion(_ an: Bool = true) -> [String: Any] { j("{\"laeuft\":false,\(an ? "\"reagieren\":true," : "")\"nachrichten\":[{\"id\":\"r1\",\"wer\":\"du\",\"text\":\"Hallo\",\"zeit\":\(Int(jetzt)),\"reaktionen\":[{\"emoji\":\"👍\",\"von\":\"hubai\"},{\"von\":\"du\"}]},{\"id\":\"r2\",\"wer\":\"claude\",\"text\":\"Hi\",\"zeit\":\(Int(jetzt))},{\"wer\":\"claude\",\"text\":\"Ohne Kennung\",\"zeit\":\(Int(jetzt))}]}") }
   s.chat = mitReaktion(); m = await modell()
-  p(m.kannReagieren && m.nachrichten[0].reaktionen == [Reaktion(emoji: "👍", hubai: true)] && m.nachrichten[1].reaktionen.isEmpty, "Hubais Reaktion gelesen, Kaputtes fehlt")
+  p(m.kannReagieren && m.nachrichten[0].reaktionen == [Reaktion(emoji: "👍", hubai: true)] && m.nachrichten[1].reaktionen.isEmpty, "Hubais Reaktion gelesen, Kaputtes fehlt"); p(s.fragen.last?["reaktionen"] as? Int == 1, "Fragt nach Reaktionen")
   s.antwort = ["ok": true, "reaktionen": [["emoji": "❤️", "von": "du"]]]; s.dauert = 0.1
   let setzt = Task { await m.reagieren("r2", "❤️") }; await warte(0.03)
   p(m.nachrichten[1].reaktionen == [Reaktion(emoji: "❤️", hubai: false)], "Seine Reaktion steht sofort da"); await setzt.value
@@ -805,6 +805,15 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
   s.antwort = ["ok": true, "reaktionen": [Any]()]; await m.reagieren("r2", nil); p(s.post.last?["emoji"] is NSNull && m.nachrichten[1].reaktionen.isEmpty, "Noch ein Tipp nimmt sie weg")
   s.wirft = netz(-1001); await m.reagieren("r1", "😂"); p(s.post.count == 3 && m.nachrichten[0].reaktionen == [Reaktion(emoji: "👍", hubai: true)], "Nicht angekommen: wieder wie vorher, nie von selbst noch einmal")
   s.wirft = nil; s.dauert = 0; await m.reagieren(m.nachrichten[2].id, "👍"); p(s.post.count == 3, "Ohne Kennung vom Server keine Reaktion")
+  // Schnelle Tipps überholen sich nicht: Es geht immer nur eine hinaus, danach nur noch die letzte
+  s.chat = mitReaktion(); m = await modell(); s.antwort = ["ok": true]; s.dauert = 0.1
+  let t1 = Task { await m.reagieren("r2", "❤️") }; await warte(0.03); await m.reagieren("r2", "😂"); await m.reagieren("r2", "👍")
+  p(s.post.count == 1 && m.nachrichten[1].reaktionen == [Reaktion(emoji: "👍", hubai: false)], "Der letzte Tipp steht sofort da, gesendet ist erst der erste"); await t1.value
+  p(s.post.map { $0["emoji"] as? String } == ["❤️", "👍"] && m.nachrichten[1].reaktionen == [Reaktion(emoji: "👍", hubai: false)], "Danach geht nur die letzte hinaus und bleibt stehen")
+  let t2 = Task { await m.reagieren("r2", "😂") }; await warte(0.03); await m.reagieren("r2", nil); await t2.value
+  p(s.post.count == 4 && s.post[3]["emoji"] is NSNull && m.nachrichten[1].reaktionen.isEmpty, "Wegnehmen gleich nach dem Tippen kommt als Letztes an")
+  let t3 = Task { await m.reagieren("r2", "❤️") }; await warte(0.03); s.wirft = netz(-1001); await m.reagieren("r2", "👍"); await t3.value
+  p(s.post.count == 6 && m.nachrichten[1].reaktionen != [Reaktion(emoji: "👍", hubai: false)], "Kam die letzte nicht an, bleibt sie auch nicht stehen"); s.wirft = nil; s.dauert = 0
   s.chat = mitReaktion(false); m = await modell(); await m.reagieren("r2", "👍"); p(!m.kannReagieren && s.post.isEmpty, "Kann hubai es noch nicht, geht nichts hinaus"); s.antwort = nil
   // Geteiltes aus einer anderen App zieht mit in einen anderen Chat. hubai hebt es auf, bis die Nachricht damit angekommen ist
   var weggelegt: [[String]] = []; let yt = "https://youtu.be/x", ton = "Eingang/a.opus"
@@ -839,6 +848,21 @@ func j(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: D
   s.antwort = ["ok": true, "id": "B", "kennung": kD]; await m.diktatSenden(kD, yt + "\nFass das zusammen"); p(weggelegt == [["g1"]] && m.geteilt == ["g2"] && s.post.last?["geteiltes"] as? [String] == ["g1"], "Aufnahme angekommen: erledigt"); s.antwort = nil
   m = neu(); let kX = m.diktatBeginnen(yt, getippt: yt, anhaenge: [ton], sekunden: 1, entwurf: feld)!; m.diktatZurueck(kX, grund: "Nichts verstanden.")
   p(m.geteilt == ["g1"] && weggelegt.isEmpty && m.rueckgabe?.geteilt.links == [yt] && m.rueckgabe?.text == "" && m.rueckgabe?.sprache == false, "Nichts verstanden: alles zurück, auch der Link")
+  // Hauptchat: Wer sich meldet, kommt mit dem Verlauf an und bleibt nie im nächsten Chat hängen
+  let bildH: [String: Any] = ["id": "haus", "farbe": ["#112233", "#445566"]]
+  let hauptH: [String: Any] = ["id": "projekt:p1", "laeuft": false, "zeichen_pfade": ["haus": "M1 2"], "absender": ["b1/t1": ["tid": "t1", "pid": "b1", "bereich": "App", "titel": "Musik", "zeichen": bildH, "stand": "neu"] as [String: Any]], "bereiche": [["pid": "b1", "name": "App", "zeichen": bildH, "threads": [["tid": "t1", "titel": "Musik", "zeichen": bildH, "stand": "neu", "neu": true] as [String: Any]]] as [String: Any]],
+    "nachrichten": [["id": "n1", "wer": "claude", "text": "Eins", "zeit": jetzt, "vonThread": "b1/t1"], ["id": "n2", "wer": "claude", "text": "Zwei", "zeit": jetzt + 1, "vonThread": "b1/t1"], ["id": "n3", "wer": "claude", "text": "Selbst", "zeit": jetzt + 2]] as [[String: Any]]]
+  s.chat = hauptH; m = ChatModell(id: "projekt:p1", titel: "Spiel"); m.neuesAussehen = true; await m.laden()
+  p(m.koepfe["n1"]?.zeigen == true && m.koepfe["n1"]?.stand == .neu && m.koepfe["n2"]?.zeigen == false && m.koepfe["n3"] == nil && m.hauptchat.bereiche.first?.threads.count == 1, "Hauptchat: Absender, Folge und Leiste kommen an")
+  p(m.nachrichten.count == 3 && m.nachrichten[0].vonThread == "b1/t1", "Hauptchat: Herkunft an der Nachricht")
+  // Wie weit die Threads sind, kommt auch ohne neuen Verlauf an. Fehlt die Angabe, bleibt stehen, was da ist.
+  let weitH: (Int) -> [String: Any] = { n in ["ort": "b1/t1", "tid": "t1", "pid": "b1", "bereich": "App", "titel": "Musik", "zeichen": bildH, "stand": "laeuft", "fertig": n, "alle": 3, "bei": "n1"] }
+  s.chat = hauptH.merging(["fortschritte": [weitH(1)], "fortschritt_pfade": ["haus": "M1 2"]]) { $1 }; await m.laden(); p(m.fortschritte.map(\.fertig) == [1] && m.fortschritte.first?.bei == "n1", "Fortschritt kommt an")
+  let verlaufH = m.nachrichten; s.chat = ["gleich": true, "marke": "x", "fortschritte": [weitH(2)]]; await m.laden(); p(m.fortschritte.map(\.fertig) == [2] && m.nachrichten == verlaufH, "Fortschritt ohne neuen Verlauf")
+  s.chat = ["gleich": true, "marke": "x", "fortschritte": [weitH(3)], "fortschritt_marke": "f3"]; await m.laden(); await m.laden(); p(s.fragen.last?["fortschritt_marke"] as? String == "f3" && s.fragen.last?["fortschritt"] as? Int == 1, "schickt die Marke des Fortschritts mit")
+  s.chat = ["gleich": true, "marke": "x"]; await m.laden(); p(m.fortschritte.count == 1, "ohne Angabe bleibt der Fortschritt"); s.chat = ["gleich": true, "marke": "x", "fortschritte": [[String: Any]]()]; await m.laden(); p(m.fortschritte.isEmpty, "Leer räumt auf")
+  s.chat = hauptH.merging(["fortschritte": [weitH(1)]]) { $1 }; await m.laden(); p(m.fortschritte.count == 1, "Fortschritt wieder da"); s.chat = hauptH
+  m.wechseln("projekt:p1/t1"); p(m.koepfe.isEmpty && m.hauptchat == .leer && m.fortschritte.isEmpty, "Hauptchat: beim Wechsel sofort weg"); await m.laden(); p(m.hauptchat == .leer && m.koepfe.isEmpty, "Im Thread gibt es keine Leiste")
   print(gut, "ok,", schlecht, "Fehler"); exit(0)
 }
 Task { @MainActor in await lauf() }

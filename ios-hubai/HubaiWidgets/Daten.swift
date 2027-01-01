@@ -495,10 +495,11 @@ enum Zeit {
     }
     static func grad(_ t: Double) -> String { String(format: "%.1f°", t).replacingOccurrences(of: ".", with: ",") }
     static func betrag(_ d: Double?) -> String { euro.string(from: NSNumber(value: d ?? 0)) ?? "–" }
-    static func tagName(_ d: Date) -> String {
+    /// Vom Zeitpunkt des Eintrags aus: iOS zeichnet Widgets im Voraus, kurz vor Mitternacht wäre „jetzt“ noch der alte Tag.
+    static func tagName(_ d: Date, ab jetzt: Date) -> String {
         let k = Calendar.current
-        if k.isDateInToday(d) { return "Heute" }
-        if k.isDateInTomorrow(d) { return "Morgen" }
+        if k.isDate(d, inSameDayAs: jetzt) { return "Heute" }
+        if let morgen = k.date(byAdding: .day, value: 1, to: jetzt), k.isDate(d, inSameDayAs: morgen) { return "Morgen" }
         return wtKurz.string(from: d)
     }
 }

@@ -154,6 +154,15 @@ test('Widgets: mehrere Tipps stellen sich an, ein Doppeltipp zählt nur bei Heiz
   assert.match(d, /max\(einkauf_anzahl \?\? 0, einkauf\?\.count \?\? 0\)/);
 });
 
+test('Widgets: „Heute“ zählt ab dem Eintrag, nicht ab dem Zeichnen, und wechselt um Mitternacht', () => {
+  // iOS zeichnet alle Einträge im Voraus. isDateInToday sähe dabei für den Eintrag nach Mitternacht noch den alten Tag.
+  const alles = ['Daten', 'Widgets', 'Fragen'].map(x => lesen(`HubaiWidgets/${x}.swift`)).join('\n');
+  assert.doesNotMatch(alles, /isDateIn(Today|Tomorrow|Yesterday)/);
+  const w = lesen('HubaiWidgets/Widgets.swift');
+  assert.match(teil(w, 'struct DatenProvider', '// MARK: Bausteine'), /mitternacht = k\.date\(byAdding: \.day, value: 1, to: k\.startOfDay\(for: jetzt\)\)[\s\S]*zeiten\.append\(mitternacht\)[\s\S]*\.filter \{ \$0 < ende \}/);
+  assert.equal(w.match(/Zeit\.tagName\(/g).length, w.match(/Zeit\.tagName\([^()]+, ab: (?:\$0|e\.date|jetzt)\)/g).length);
+});
+
 test('Teilen: gesendet wird erst im Chat, ein zweiter Versuch legt nichts doppelt ab', () => {
   const t = lesen('HubaiTeilen/TeilenController.swift');
   assert.doesNotMatch(t, /"chat-senden"|"projekt-senden"/);

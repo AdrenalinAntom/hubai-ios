@@ -32,7 +32,11 @@ struct DatenProvider<K: WidgetConfigurationIntent>: AppIntentTimelineProvider {
                             policy: .after(jetzt.addingTimeInterval(900)))
         }
         let ende = stand.addingTimeInterval(3600)
-        var l = (0..<4).map { jetzt.addingTimeInterval(Double($0) * 900) }
+        // Dazu genau Mitternacht, damit „Heute“ und das Datum pünktlich wechseln
+        let k = Calendar.current, mitternacht = k.date(byAdding: .day, value: 1, to: k.startOfDay(for: jetzt)) ?? ende
+        var zeiten: [Date] = (0..<4).map { jetzt.addingTimeInterval(Double($0) * 900) }
+        if !zeiten.contains(mitternacht) { zeiten.append(mitternacht) }
+        var l = zeiten.sorted()
             .filter { $0 < ende }
             .map { HEintrag(date: $0, d: d, k: configuration) }
         l.append(HEintrag(date: ende, d: leer, k: configuration))
@@ -153,13 +157,14 @@ struct Kopf: View {
 
 struct TerminZeile: View {
     let t: WTermin
-    var tag: Bool = false
+    /// Nur gesetzt, wenn der Tag dabeistehen soll: der Zeitpunkt, von dem aus „Heute“ und „Morgen“ zählen
+    var tagAb: Date? = nil
     var body: some View {
         HStack(spacing: 7) {
             RoundedRectangle(cornerRadius: 2).fill(t.tint).frame(width: 4)
             VStack(alignment: .leading, spacing: 1) {
                 Text(t.titel).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                Text((tag ? Zeit.tagName(t.beginn) + " · " : "") + t.spanne).font(.system(size: 11)).foregroundStyle(Color.leise).lineLimit(1)
+                Text((tagAb.map { Zeit.tagName(t.beginn, ab: $0) + " · " } ?? "") + t.spanne).font(.system(size: 11)).foregroundStyle(Color.leise).lineLimit(1)
             }
             Spacer(minLength: 0)
         }
@@ -255,7 +260,7 @@ struct KalenderAnsicht: View {
             case .accessoryRectangular:
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 3) {
-                        Text(kommende.first.map { Zeit.tagName($0.beginn) + " · " + $0.uhrzeit } ?? "Kalender")
+                        Text(kommende.first.map { Zeit.tagName($0.beginn, ab: e.date) + " · " + $0.uhrzeit } ?? "Kalender")
                             .font(.system(size: 12, weight: .semibold)).opacity(0.8)
                             .lineLimit(1).minimumScaleFactor(0.8)
                         Spacer(minLength: 0)
@@ -302,7 +307,7 @@ struct KalenderAnsicht: View {
                 Leer(text: e.k.ansicht == .heute ? "Heute frei" : "Keine Termine")
             } else {
                 ForEach(Array(l.prefix(anzahl).enumerated()), id: \.offset) { _, t in
-                    TerminZeile(t: t, tag: e.k.ansicht == .naechste && !t.amTag(e.date))
+                    TerminZeile(t: t, tagAb: e.k.ansicht == .naechste && !t.amTag(e.date) ? e.date : nil)
                 }
                 Spacer(minLength: 0)
             }
@@ -315,7 +320,7 @@ struct KalenderAnsicht: View {
                          akzent: farben.aktiv(e.d) ? farben.blau(e.d) : nil)
             if familie == .systemMedium {
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(kommende.prefix(3).enumerated()), id: \.offset) { _, t in TerminZeile(t: t, tag: !t.amTag(e.date)) }
+                    ForEach(Array(kommende.prefix(3).enumerated()), id: \.offset) { _, t in TerminZeile(t: t, tagAb: t.amTag(e.date) ? nil : e.date) }
                     if kommende.isEmpty { Leer(text: "Keine Termine") }
                     Spacer(minLength: 0)
                 }
@@ -355,7 +360,7 @@ struct MonatsGitter: View {
     }
     @ViewBuilder func zelle(_ t: Date?, _ g: CGFloat) -> some View {
         if let t {
-            let heute = Calendar.current.isDateInToday(t)
+            let heute = Calendar.current.isDate(t, inSameDayAs: datum)
             let belegt = termine.contains { $0.amTag(t) }
             VStack(spacing: 0) {
                 Text("\(Calendar.current.component(.day, from: t))")
@@ -393,7 +398,7 @@ struct AufgabenAnsicht: View {
     var eintraege: [(String, String, String)] {
         switch e.k.liste {
         case .heute: return (e.d.aufgaben?.heute ?? []).map { ($0.id, $0.titel, $0.uhr ?? "") }
-        case .alle: return (e.d.aufgaben?.naechste ?? []).map { x in (x.id, x.titel, AufgabenAnsicht.wann(x)) }
+        case .alle: return (e.d.aufgaben?.naechste ?? []).map { x in (x.id, x.titel, AufgabenAnsicht.wann(x, ab: e.date)) }
         case .einkaufen: return (e.d.einkauf ?? []).map { ($0.id, $0.titel, $0.menge ?? "") }
         }
     }
@@ -405,9 +410,9 @@ struct AufgabenAnsicht: View {
         case .einkaufen: return e.d.zahlEinkauf
         }
     }
-    static func wann(_ x: WAufgabe) -> String {
+    static func wann(_ x: WAufgabe, ab jetzt: Date) -> String {
         guard let f = x.faellig, let d = Zeit.datum(f) else { return "" }
-        return Zeit.tagName(d)
+        return Zeit.tagName(d, ab: jetzt)
     }
     var titel: String { e.k.liste == .einkaufen ? "Einkauf" : (e.k.liste == .heute ? "Heute" : "Aufgaben") }
     var symbol: String { e.k.liste == .einkaufen ? "cart.fill" : "checkmark.circle.fill" }

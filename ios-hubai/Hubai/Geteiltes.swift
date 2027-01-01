@@ -169,7 +169,7 @@ struct GeteiltZeile: View {
     private var kachel: some View {
         ZStack {
             stil.rand
-            if let bild { HubaiBild(pfad: bild, kompakteVorschau: true) }
+            if let bild { HubaiBild(pfad: bild, fuellen: true) }
             else { Image(systemName: zeile.symbol).font(.system(size: 17, weight: .medium)).foregroundColor(stil.text) }
         }
         .frame(width: min(hoehe - 16, 56), height: min(hoehe - 16, 56)) // sonst bliebe bei großer Schrift kaum Platz für den Titel

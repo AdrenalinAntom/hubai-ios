@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 const swift = readFileSync(new URL('../Hubai/ChatInhalt.swift', import.meta.url), 'utf8');
 const bilder = swift.split('struct BilderAnsicht: View {')[1].split('struct BildMenue:')[0];
 const neu = bilder.split('} else if pfade.count <= 3')[0];
-const vorschau = swift.split('else if kompakteVorschau {')[1]?.split('} else {')[0] ?? '';
+const geladen = swift.split('if let platz = hoechstens {')[1].split('} else if kompakteVorschau {')[0];
 const galerie = swift.split('struct BildVollbild: View {')[1].split('struct ZoomBild:')[0];
 const nativ = readFileSync(new URL('../Hubai/Nativ.swift', import.meta.url), 'utf8');
 
@@ -92,48 +92,28 @@ test('Nur die neue Darstellung nutzt die kompakten Bilder, unabhängig von Schri
   assert.match(bilder, /if stil\.neu \{\s+kompakt\s+\} else if pfade.count <= 3/);
   assert.match(bilder, /einzeln\(p, i, fuellen: false\).frame\(maxHeight: 460\)/);
   assert.match(bilder, /overlay\(einzeln\(p, i, fuellen: true\)\)/);
-  assert.doesNotMatch(neu + vorschau, /stil\.(faktor|eckig)|scaledToFill|clipShape|clipped|ScrollView/);
+  assert.doesNotMatch(neu + geladen, /stil\.(faktor|eckig|fl2|rand)|\.background\(|scaledToFill|clipped|ScrollView/); // ganz zu sehen, ohne Fläche drumherum
 });
 
 test('Platz, Tipp und Menü hängen am selben Feld, unabhängig vom Ladezustand', () => {
-  assert.match(neu, /ForEach\(Array\(pfade.enumerated\(\)\), id: \\.offset\) \{ i, p in\s+HubaiBild\(pfad: p, kompakteVorschau: true\)/);
-  assert.match(neu, /HubaiBild\(pfad: p, kompakteVorschau: true\)\s+\.id\(p\)\s+\.frame\(width: seite, height: seite\)\s+\.background\([^\n]*stil\.fl2\)\)[^]*\.contentShape\(Rectangle\(\)\)\s+\.modifier\(BildDruck\([^\n]*aktionen.vollbild\(pfade, i\) \}\)\)\s+\.contextMenu/);
+  assert.match(neu, /if pfade\.count == 1 \{\s+chatBild\(pfade\[0\], 0, CGSize\(width: 220, height: 220\)\)/);
+  assert.match(neu, /ForEach\(Array\(pfade\.enumerated\(\)\), id: \\\.offset\) \{ i, p in\s+chatBild\(p, i, CGSize\(width: seite, height: seite\)\)/);
+  assert.match(neu, /HubaiBild\(pfad: p, hoechstens: platz\)\s+\.id\(p\)[^]*\.contentShape\(Rectangle\(\)\)\s+\.modifier\(BildDruck\([^\n]*aktionen\.vollbild\(pfade, i\) \}\)\)\s+\.contextMenu/);
   assert.match(neu, /contextMenu \{ BildMenue\(pfad: p, aktionen: aktionen\) \} preview: \{\s+HubaiBild\(pfad: p\)/);
   assert.doesNotMatch(bilder, /BildLader|HubaiAPI|\.onAppear/);
 });
 
 test('Geometriemodell für gesendete Bilder und Antworten', () => {
-  const [, einzeln, raster] = neu.match(/let seite: CGFloat = pfade.count == 1 \? (\d+) : (\d+)/) ?? [];
-  const [, spalten] = neu.match(/let spalten = pfade.count == 1 \? 1 : (\d+)/) ?? [];
-  const [, abstand] = neu.match(/GridItem\(\.fixed\(seite\), spacing: (\d+)\), count: spalten/) ?? [];
-  assert.deepEqual([einzeln, raster, spalten, abstand], ['148', '88', '2', '8']);
-  assert.match(neu, /LazyVGrid\(columns: raster, spacing: 8\)/);
-  assert.match(neu, /\.frame\(width: CGFloat\(spalten\) \* seite \+ CGFloat\(spalten - 1\) \* 8\)/);
-  assert.match(vorschau, /Image\(uiImage: b\).resizable\(\).aspectRatio\(b.size, contentMode: .fit\)\s+\.frame\(maxWidth: b.size.width, maxHeight: b.size.height\)/);
-  for (const breite of [320, 375, 390, 430]) {
-    // Listenrand 2×16, eigene Nachricht 48 oder Antwort 24 + 2×14.
-    for (const platz of [breite - 32 - 48, breite - 32 - 52, breite - 32]) {
-      for (const n of [1, 2, 3, 4, 10]) {
-        const s = Number(n === 1 ? einzeln : raster);
-        const cols = n === 1 ? 1 : Number(spalten);
-        const feldBreite = cols * s + (cols - 1) * Number(abstand);
-        const feldHoehe = Math.ceil(n / cols) * (s + Number(abstand)) - Number(abstand);
-        assert.ok(s >= 44 && feldBreite <= platz);
-        for (let i = 0; i < n; i++) {
-          const x = i % cols * (s + Number(abstand));
-          const y = Math.floor(i / cols) * (s + Number(abstand));
-          assert.ok(x + s <= feldBreite && y + s <= feldHoehe);
-          for (const [w, h] of [[600, 1600], [1600, 600], [2200, 80], [8, 5], [800, 800]]) {
-            const f = Math.min(1, s / w, s / h);
-            const links = x + (s - w * f) / 2, oben = y + (s - h * f) / 2;
-            for (const dx of [0, w]) for (const dy of [0, h]) {
-              assert.ok(links + dx * f >= x && links + dx * f <= x + s);
-              assert.ok(oben + dy * f >= y && oben + dy * f <= y + s);
-            }
-            if (Math.max(w, h) <= s) assert.equal(f, 1);
-          }
-        }
-      }
-    }
-  }
+  const einzeln = Number(neu.match(/CGSize\(width: (\d+), height: \1\)/)?.[1]), seite = Number(neu.match(/let seite: CGFloat = (\d+)/)?.[1]);
+  const [, abstand, spalten] = neu.match(/GridItem\(\.fixed\(seite\), spacing: (\d+), alignment: \.topLeading\), count: (\d+)/) ?? [];
+  assert.deepEqual([einzeln, seite, spalten, abstand], [220, 108, '2', '8']);
+  assert.match(neu, /\.frame\(width: 2 \* seite \+ 8\)/);
+  assert.match(geladen, /let g = HubaiBild\.passend\(b\.size, in: platz\)\s+Image\(uiImage: b\)\.resizable\(\)\.frame\(width: g\.width, height: g\.height\)/);
+  assert.match(geladen, /\.frame\(minWidth: 44, minHeight: 44\)/);
+  // Beim Laden steht der größte Platz da, danach wird es höchstens kleiner: Nichts rutscht unten aus dem Blick.
+  assert.match(swift, /ProgressView\(\) \}\s+\}\s+\.frame\(width: platz\.width, height: platz\.height\)/);
+  assert.match(swift, /let f = min\(1, platz\.width \/ bild\.width, platz\.height \/ bild\.height\)/);
+  // Listenrand 2×16, eigene Nachricht 48 oder Antwort 24 + 2×14, auch auf dem schmalsten iPhone.
+  for (const breite of [320, 375, 390, 430]) for (const platz of [breite - 32 - 48, breite - 32 - 52])
+    assert.ok(einzeln <= platz && Number(spalten) * seite + Number(abstand) <= platz);
 });

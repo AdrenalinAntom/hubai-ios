@@ -478,11 +478,20 @@ struct HubaiBild: View {
     let pfad: String
     var fuellen = false
     var kompakteVorschau = false
+    /// Im Chat: eigenes Seitenverhältnis, höchstens so groß, ohne Fläche drumherum (W-16).
+    var hoechstens: CGSize? = nil
 
     var body: some View {
         // Auch bei gleicher Position im Raster gehört der Ladezustand nur zu diesem Pfad.
-        ChatBildInhalt(pfad: pfad, fuellen: fuellen, kompakteVorschau: kompakteVorschau)
+        ChatBildInhalt(pfad: pfad, fuellen: fuellen, kompakteVorschau: kompakteVorschau, hoechstens: hoechstens)
             .id(Data(pfad.utf8))
+    }
+
+    /// Ganzes Bild in `platz`, nie abgeschnitten und nie vergrößert.
+    static func passend(_ bild: CGSize, in platz: CGSize) -> CGSize {
+        guard bild.width > 0, bild.height > 0 else { return platz }
+        let f = min(1, platz.width / bild.width, platz.height / bild.height)
+        return CGSize(width: max(1, bild.width * f), height: max(1, bild.height * f))
     }
 }
 
@@ -490,6 +499,7 @@ private struct ChatBildInhalt: View {
     let pfad: String
     let fuellen: Bool
     let kompakteVorschau: Bool
+    let hoechstens: CGSize?
     @State private var bild: UIImage?
     @State private var fehler = false
     @State private var hakt = false
@@ -501,12 +511,27 @@ private struct ChatBildInhalt: View {
             if let b = sichtbar {
                 if fuellen {
                     Image(uiImage: b).resizable().scaledToFill()
+                } else if let platz = hoechstens {
+                    let g = HubaiBild.passend(b.size, in: platz)
+                    Image(uiImage: b).resizable().frame(width: g.width, height: g.height)
+                        .clipShape(RoundedRectangle(cornerRadius: min(12, min(g.width, g.height) / 4), style: .continuous))
+                        // Auch ein sehr schmales Bild bleibt gut zu treffen.
+                        .frame(minWidth: 44, minHeight: 44)
                 } else if kompakteVorschau {
                     Image(uiImage: b).resizable().aspectRatio(b.size, contentMode: .fit)
                         .frame(maxWidth: b.size.width, maxHeight: b.size.height)
                 } else {
                     Image(uiImage: b).resizable().aspectRatio(b.size, contentMode: .fit)
                 }
+            } else if let platz = hoechstens {
+                // Beim Laden gleich der größte Platz: Das Bild schiebt später nichts aus dem Blick.
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(uiColor: .tertiarySystemFill))
+                    if fehler {
+                        Image(systemName: "exclamationmark.triangle").font(.title2).foregroundColor(.secondary)
+                    } else { ProgressView() }
+                }
+                .frame(width: platz.width, height: platz.height)
             } else {
                 ZStack {
                     // Die kompakte Kachel hat schon ihre eigene Fläche.
@@ -1120,28 +1145,34 @@ struct BilderAnsicht: View {
     let stil: ChatStil
     let aktionen: ChatAktionen
 
-    private var kompakt: some View {
-        let seite: CGFloat = pfade.count == 1 ? 148 : 88
-        let spalten = pfade.count == 1 ? 1 : 2
-        let raster = Array(repeating: GridItem(.fixed(seite), spacing: 8), count: spalten)
-        return LazyVGrid(columns: raster, spacing: 8) {
-            ForEach(Array(pfade.enumerated()), id: \.offset) { i, p in
-                HubaiBild(pfad: p, kompakteVorschau: true)
-                    .id(p)
-                    .frame(width: seite, height: seite)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(stil.fl2))
-                    .accessibilityLabel("Bild \(i + 1) von \(pfade.count)")
-                    .accessibilityHint("Öffnet das Bild im Vollbild")
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityAction { aktionen.vollbild(pfade, i) }
-                    .contentShape(Rectangle())
-                    .modifier(BildDruck(ruhig: stil.wenigBewegung, tippen: { UIImpactFeedbackGenerator(style: .light).impactOccurred(); aktionen.vollbild(pfade, i) }))
-                    .contextMenu { BildMenue(pfad: p, aktionen: aktionen) } preview: {
-                        HubaiBild(pfad: p).frame(width: UIScreen.main.bounds.width - 32)
-                    }
+    /// Antonius 25.12.: Bilder im eigenen Format, ohne graue Fläche.
+    @ViewBuilder private var kompakt: some View {
+        if pfade.count == 1 {
+            chatBild(pfade[0], 0, CGSize(width: 220, height: 220))
+        } else {
+            let seite: CGFloat = 108
+            let raster = Array(repeating: GridItem(.fixed(seite), spacing: 8, alignment: .topLeading), count: 2)
+            LazyVGrid(columns: raster, alignment: .leading, spacing: 8) {
+                ForEach(Array(pfade.enumerated()), id: \.offset) { i, p in
+                    chatBild(p, i, CGSize(width: seite, height: seite))
+                }
             }
+            .frame(width: 2 * seite + 8)
         }
-        .frame(width: CGFloat(spalten) * seite + CGFloat(spalten - 1) * 8)
+    }
+
+    private func chatBild(_ p: String, _ i: Int, _ platz: CGSize) -> some View {
+        HubaiBild(pfad: p, hoechstens: platz)
+            .id(p)
+            .accessibilityLabel("Bild \(i + 1) von \(pfade.count)")
+            .accessibilityHint("Öffnet das Bild im Vollbild")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { aktionen.vollbild(pfade, i) }
+            .contentShape(Rectangle())
+            .modifier(BildDruck(ruhig: stil.wenigBewegung, tippen: { UIImpactFeedbackGenerator(style: .light).impactOccurred(); aktionen.vollbild(pfade, i) }))
+            .contextMenu { BildMenue(pfad: p, aktionen: aktionen) } preview: {
+                HubaiBild(pfad: p).frame(width: UIScreen.main.bounds.width - 32)
+            }
     }
 
     var body: some View {

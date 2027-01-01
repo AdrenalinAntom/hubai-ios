@@ -49,7 +49,7 @@ test('Kein Bild ohne Zuschauer', () => {
 });
 
 test('„Stopp“ in der großen Ansicht hält auch die Karte im Chat an', () => {
-  assert.match(web, /if \(t === 'stopp'\) \{ stoppMerken\(id\); k\.gestoppt\?\.\(karteZu\(id\)\);/);
+  assert.match(web, /if \(t === 'stopp'\) \{ gestoppt = true; stoppMerken\(id\); k\.gestoppt\?\.\(karteZu\(id\)\);/);
   assert.match(app, /case "live-stopp":[\s\S]{0,200}?LiveGeraet\.von\(g\)\.stopp\(\) \}\s+antwort\(id, \[:\]\)/);
 });
 

@@ -2952,6 +2952,40 @@ private struct AnhangVideo: Transferable {
     }
 }
 
+/// Angehängtes Video über dem Textfeld: Standbild im eigenen Format mit Abspielzeichen. Ohne Standbild steht der Name da.
+private struct VideoVorschau: View {
+    let pfad: String
+    let platz: CGSize
+    @State private var bild: UIImage?
+
+    var body: some View {
+        let b = bild ?? StandBild.sofort(pfad)
+        let g: CGSize = b.map { HubaiBild.passend($0.size, in: platz) } ?? platz
+        ZStack {
+            if let b { Image(uiImage: b).resizable() } else { Color(uiColor: .tertiarySystemFill) }
+            VStack(spacing: 1) {
+                Image(systemName: "play.fill").font(.system(size: 9, weight: .bold)).foregroundColor(.white)
+                    .frame(width: 20, height: 20).background(Circle().fill(Color.black.opacity(0.55)))
+                if b == nil { Text(verbatim: (pfad as NSString).lastPathComponent).font(.caption2).lineLimit(1).truncationMode(.middle).padding(.horizontal, 4) }
+            }
+        }
+        .frame(width: g.width, height: g.height)
+        .clipShape(RoundedRectangle(cornerRadius: min(12, min(g.width, g.height) / 4), style: .continuous))
+        .task { if let neu = await StandBild.holen(pfad), !Task.isCancelled { bild = neu } }
+    }
+}
+
+/// Tippfläche zum Entfernen: Die ersten `ueber` Punkte liegen über dem Bild und gelten nur in der oberen Hälfte.
+private struct EntfernenFlaeche: Shape {
+    let ueber: CGFloat
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.addRect(CGRect(x: rect.minX + ueber, y: rect.minY, width: rect.width - ueber, height: rect.height))
+        if ueber > 0 { p.addRect(CGRect(x: rect.minX, y: rect.minY, width: ueber, height: rect.height / 2)) }
+        return p
+    }
+}
+
 // Ein fester Platz pro Auswahl, unabhängig von der Dauer des Hochladens.
 private struct AnhangEntwurf: Identifiable {
     var id = UUID()
@@ -5657,13 +5691,16 @@ struct ChatAnsicht: View {
         if let p = teil.pfad {
             let name = (p as NSString).lastPathComponent
             let ordner = (p as NSString).deletingLastPathComponent
-            anhangPaar(name, "öffnen", hoehe, abstand, ordner: ordner, oeffnen: {
+            let medium = ChatParser.istBild(p) || ChatParser.istVideo(p)
+            anhangPaar(name, "öffnen", hoehe, abstand, ordner: ordner, medium: medium, oeffnen: {
                 entwurfsDateiOeffnen(teil)
             }, entfernen: {
                 entwurfsDateiEntfernen(teil)
             }) {
                 if ChatParser.istBild(p) {
-                    HubaiBild(pfad: p, kompakteVorschau: true)
+                    HubaiBild(pfad: p, hoechstens: anhangPlatz(hoehe))
+                } else if medium {
+                    VideoVorschau(pfad: p, platz: anhangPlatz(hoehe)).id(Data(p.utf8))
                 } else {
                     let sf = DateiHelfer.symbol(p)
                     ViewThatFits(in: .vertical) {
@@ -5686,7 +5723,7 @@ struct ChatAnsicht: View {
             let name = teil.datei?.lastPathComponent ?? "Medium"
             let aktion = teil.neuWaehlen ? "neu auswählen" : teil.fehler != nil ? "erneut hochladen" :
                 (teil.bild == nil ? "wird geladen" : "wird hochgeladen, vergrößern")
-            anhangPaar(name, aktion, hoehe, abstand, nummer: nummer, mitDetails: teil.datei != nil, gesperrt: teil.neuWaehlen, oeffnen: {
+            anhangPaar(name, aktion, hoehe, abstand, nummer: nummer, mitDetails: teil.datei != nil, gesperrt: teil.neuWaehlen, medium: teil.bild != nil, oeffnen: {
                 guard let i = anhangEntwuerfe.firstIndex(where: { $0.id == teil.id && $0.pfad == nil }),
                       !anhangEntwuerfe[i].neuWaehlen,
                       anhangEntwuerfe[i].fehler == teil.fehler else { return }
@@ -5704,8 +5741,11 @@ struct ChatAnsicht: View {
                 anhangEntwuerfe.removeAll { $0.id == teil.id }
             }) {
                 ZStack {
-                    stil.fl2
-                    if let bild = teil.bild { Image(uiImage: bild).resizable().scaledToFit() }
+                    if let bild = teil.bild {
+                        let g = HubaiBild.passend(bild.size, in: anhangPlatz(hoehe))
+                        Image(uiImage: bild).resizable().frame(width: g.width, height: g.height)
+                            .clipShape(RoundedRectangle(cornerRadius: min(12, min(g.width, g.height) / 4), style: .continuous))
+                    } else { stil.fl2 }
                     VStack(spacing: 1) {
                         if teil.fehler != nil {
                             HStack(spacing: 2) {
@@ -5718,7 +5758,7 @@ struct ChatAnsicht: View {
                         } else {
                             ProgressView().padding(5).background(.thinMaterial, in: Circle())
                         }
-                        if teil.datei != nil {
+                        if teil.datei != nil, teil.bild == nil {
                             Text(name).font(.caption2).lineLimit(1).truncationMode(.middle)
                         }
                     }
@@ -5728,16 +5768,25 @@ struct ChatAnsicht: View {
     }
 
     private func anhangPaar<Inhalt: View>(_ name: String, _ aktion: String, _ hoehe: CGFloat, _ abstand: CGFloat,
-                                          ordner: String = "", nummer: Int? = nil, mitDetails: Bool = true, gesperrt: Bool = false,
+                                          ordner: String = "", nummer: Int? = nil, mitDetails: Bool = true, gesperrt: Bool = false, medium: Bool = false,
                                           oeffnen: @escaping () -> Void, entfernen: @escaping () -> Void,
                                           @ViewBuilder inhalt: () -> Inhalt) -> some View {
         let platz = nummer.map { "Anhang \($0), " } ?? ""
         let bezeichnung = platz + (ordner.isEmpty ? name : "\(name), Ordner \(ordner)")
-        return HStack(spacing: abstand) {
+        let ecke: CGFloat = medium ? 0 : 12
+        // Bilder und Videos stehen im eigenen Format, das x klein und rund an der Ecke oben rechts (Antonius 25.12.).
+        // Seine Tippfläche liegt neben dem Bild und reicht nur oben an der Ecke 10 Punkte hinein. Sonst öffnet jeder Tipp auf das Bild.
+        return HStack(spacing: medium ? -10 : abstand) {
             Button(action: oeffnen) {
-                inhalt().frame(width: 64, height: hoehe)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .contentShape(Rectangle())
+                Group {
+                    if medium {
+                        inhalt().frame(minWidth: 54, minHeight: hoehe, maxHeight: hoehe, alignment: .topTrailing)
+                    } else {
+                        inhalt().frame(width: 64, height: hoehe)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: ecke))
+                .contentShape(Rectangle())
             }
             .accessibilityLabel("\(bezeichnung), \(aktion)")
             .disabled(gesperrt)
@@ -5749,15 +5798,26 @@ struct ChatAnsicht: View {
                 }
             }
             Button(role: .destructive, action: entfernen) {
-                Image(systemName: "xmark.circle.fill").font(.system(size: 22)).foregroundColor(stil.leise)
-                    .frame(width: 48, height: hoehe)
-                    .contentShape(Rectangle())
+                entfernenZeichen(medium)
+                    .frame(width: 48, height: hoehe, alignment: medium ? .topLeading : .center)
+                    .contentShape(EntfernenFlaeche(ueber: medium ? 10 : 0))
             }
             .accessibilityLabel("\(bezeichnung) entfernen")
         }
         .buttonStyle(.plain)
-        .background(RoundedRectangle(cornerRadius: 12).fill(stil.fl2))
+        .background(RoundedRectangle(cornerRadius: 12).fill(medium ? Color.clear : stil.fl2))
     }
+
+    @ViewBuilder private func entfernenZeichen(_ medium: Bool) -> some View {
+        if medium {
+            Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundColor(.white)
+                .frame(width: 20, height: 20).background(Circle().fill(Color.black.opacity(0.7)))
+        } else {
+            Image(systemName: "xmark.circle.fill").font(.system(size: 22)).foregroundColor(stil.leise)
+        }
+    }
+
+    private func anhangPlatz(_ hoehe: CGFloat) -> CGSize { CGSize(width: 82, height: hoehe) }
 
     private func entwurfsDateiOeffnen(_ teil: AnhangEntwurf) {
         guard let p = teil.pfad, anhangEntwuerfe.contains(where: {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 
 const swift = readFileSync(new URL('../Hubai/Nativ.swift', import.meta.url), 'utf8');
 const neu = swift.slice(swift.indexOf('private var anhangStreifen:'), swift.indexOf('private var alterAnhangStreifen:'));
@@ -76,8 +76,8 @@ test('Alle Tasten sind in beiden Achsen erreichbar und getrennt', () => {
   const abstand = horizontal ? 8 : zahl(/let abstand: CGFloat = (\d+)/);
   const h = horizontal ? 64 : zahl(/let hoehe: CGFloat = (\d+)/);
   const extra = zahl(/\.frame\(height: anzahl > spalten.count \? hoehe \+ (\d+) : hoehe\)/);
-  const vorschau = horizontal ? 64 : zahl(/\.frame\(width: (\d+), height: hoehe\)/);
-  const entfernen = horizontal ? 20 : zahl(/\.frame\(width: (\d+), height: hoehe\)\s*\.contentShape\(Rectangle\(\)\)\s*\}\s*\.accessibilityLabel\(".*entfernen/);
+  const vorschau = horizontal ? 64 : zahl(/inhalt\(\)\.frame\(width: (\d+), height: hoehe\)/);
+  const entfernen = horizontal ? 20 : zahl(/\.frame\(width: (\d+), height: hoehe, alignment: medium \? \.topLeading : \.center\)\s*\.contentShape\(EntfernenFlaeche\(ueber: medium \? 10 : 0\)\)\s*\}\s*\.accessibilityLabel\(".*entfernen/);
   const rand = Number(swift.match(/padding\(\.horizontal, umgebung.neu \? (\d+) : 12\)/)?.[1]) + 10;
   for (const [breite, hoch, tastatur] of [[320,568,216],[390,844,336]]) {
     for (const unten of [0,tastatur]) for (const schrift of [22,56]) {
@@ -107,6 +107,34 @@ test('Alle Tasten sind in beiden Achsen erreichbar und getrennt', () => {
   }
 });
 
+test('Bilder und Videos im eigenen Format mit dem x an der Ecke: Ein Tipp auf die Bildmitte öffnet immer', () => {
+  const ueber = zahl(/HStack\(spacing: medium \? -(\d+) : abstand\)/), feld = zahl(/inhalt\(\)\.frame\(minWidth: (\d+), minHeight: hoehe, maxHeight: hoehe, alignment: \.topTrailing\)/);
+  const breit = zahl(/func anhangPlatz\(_ hoehe: CGFloat\) -> CGSize \{ CGSize\(width: (\d+), height: hoehe\) \}/), hoch = zahl(/let hoehe: CGFloat = (\d+)/);
+  assert.ok(feld - ueber >= 44, 'Öffnen bleibt auch neben einem schmalen Bild gut zu treffen');
+  assert.ok(breit - ueber + 48 <= 64 + 8 + 48, 'nie breiter als eine Dateikachel');
+  for (const [w, h] of [[1170, 2532], [1080, 1920], [3024, 4032], [2000, 2000], [4032, 3024], [1920, 1080], [3000, 500]]) {
+    const b = w * Math.min(1, breit / w, hoch / h); // rechtsbündig im Feld, dahinter beginnt das x
+    assert.ok(b / 2 > ueber, w + 'x' + h + ' Bildmitte gehört zum x');
+  }
+  assert.match(neu, /let medium = ChatParser\.istBild\(p\) \|\| ChatParser\.istVideo\(p\)/);
+  assert.match(swift, /x: rect\.minX, y: rect\.minY, width: ueber, height: rect\.height \/ 2/); // in der unteren Hälfte gehört das ganze Bild zum Öffnen
+  assert.match(neu, /medium: teil\.bild != nil/);
+  assert.match(neu, /fill\(medium \? Color\.clear : stil\.fl2\)/);
+  assert.match(swift, /struct VideoVorschau: View[\s\S]*?if b == nil \{ Text[\s\S]*?StandBild\.holen\(pfad\), !Task\.isCancelled/);
+});
+
+test('Kein Typname steht zweimal in derselben Datei oder offen in zwei Dateien', () => {
+  const offen = new Map();
+  for (const datei of readdirSync(new URL('../Hubai/', import.meta.url)).filter((d) => d.endsWith('.swift'))) {
+    const hier = new Set();
+    for (const [, privat, name] of readFileSync(new URL('../Hubai/' + datei, import.meta.url), 'utf8').matchAll(/^(?:@\w+(?:\([^)\n]*\))? +)*((?:file)?private )?(?:final )?(?:struct|class|enum|actor|protocol) (\w+)/gm)) {
+      assert.ok(!hier.has(name), datei + ': ' + name); hier.add(name);
+      if (!privat) { assert.ok(!offen.has(name), name + ' in ' + offen.get(name) + ' und ' + datei); offen.set(name, datei); }
+    }
+  }
+  assert.ok(offen.size > 50);
+});
+
 test('Gemischte Zustände verwenden aktuelle Identität und getrennte Aktionen', () => {
   assert.match(neu, /if let p = teil.pfad/);
   assert.match(neu, /anhangEntwuerfe.firstIndex.*\.id == teil.id.*\.pfad == nil/);
@@ -117,11 +145,11 @@ test('Gemischte Zustände verwenden aktuelle Identität und getrennte Aktionen',
   assert.match(neu, /anhangEntwuerfe\.contains\(where: \{\s*\$0\.id == teil\.id && \$0\.pfad\?\.utf8\.elementsEqual\(p\.utf8\) == true\s*\}\) else \{ return \}/);
   assert.match(neu, /bilder\.firstIndex\(where: \{ \$0\.id == teil\.id \}\) \{\s*vollbild = VollbildAuswahl\(pfade: bilder\.compactMap\(\\\.pfad\), start: i\)/);
   assert.match(neu, /umgebung.oeffnen\(HubaiAPI.dateiURL\(p\)\)/);
-  assert.match(neu, /Image\(uiImage: bild\).resizable\(\).scaledToFit\(\)/);
-  assert.match(neu, /HubaiBild\(pfad: p, kompakteVorschau: true\)/);
-  assert.match(neu, /HStack\(spacing: abstand\)\s*\{\s*Button\(action: oeffnen\)/);
+  assert.match(neu, /let g = HubaiBild\.passend\(bild\.size, in: anhangPlatz\(hoehe\)\)\s+Image\(uiImage: bild\)\.resizable\(\)\.frame\(width: g\.width, height: g\.height\)/);
+  assert.match(neu, /HubaiBild\(pfad: p, hoechstens: anhangPlatz\(hoehe\)\)/);
+  assert.match(neu, /HStack\(spacing: medium \? -10 : abstand\)\s*\{\s*Button\(action: oeffnen\)/);
   assert.match(neu, /Button\(role: .destructive, action: entfernen\)/);
-  assert.equal(neu.match(/\.contentShape\(Rectangle\(\)\)/g)?.length, 2);
+  assert.equal(neu.match(/\.contentShape\((?:Rectangle\(\)|EntfernenFlaeche\(ueber: medium \? 10 : 0\))\)/g)?.length, 2);
   assert.match(neu, /erneut hochladen/);
   assert.match(neu, /lastPathComponent/);
   assert.match(neu, /ViewThatFits\(in: .vertical\)/);

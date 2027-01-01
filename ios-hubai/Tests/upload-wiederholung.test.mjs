@@ -27,7 +27,7 @@ test('Bei einem Konflikt bleibt Entfernen möglich, die Kachel bietet keine Endl
   assert.match(n,/fehler\.code == 409 \{[^}]*anhangEntwuerfe\[i\]\.neuWaehlen = true/)
   assert.match(n,/teil\.neuWaehlen \? "" : hinweis/)
   assert.match(kachel,/let aktion = teil\.neuWaehlen \? "neu auswählen"/)
-  assert.match(kachel,/gesperrt: teil\.neuWaehlen, oeffnen:[\s\S]*?!anhangEntwuerfe\[i\]\.neuWaehlen,/)
+  assert.match(kachel,/gesperrt: teil\.neuWaehlen, medium: teil\.bild != nil, oeffnen:[\s\S]*?!anhangEntwuerfe\[i\]\.neuWaehlen,/)
   assert.match(kachel,/teil\.neuWaehlen \? "exclamationmark\.triangle\.fill" : "arrow\.clockwise\.circle\.fill"/)
   assert.match(kachel,/\.disabled\(gesperrt\)[\s\S]*?Button\(role: \.destructive, action: entfernen\)/)
   assert.doesNotMatch(kachel.split('Button(role: .destructive, action: entfernen)')[1],/\.disabled\(/)

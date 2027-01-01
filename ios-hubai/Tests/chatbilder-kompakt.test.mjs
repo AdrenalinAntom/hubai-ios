@@ -109,7 +109,7 @@ test('Geometriemodell für gesendete Bilder und Antworten', () => {
   assert.deepEqual([einzeln, seite, spalten, abstand], [220, 108, '2', '8']);
   assert.match(neu, /\.frame\(width: 2 \* seite \+ 8\)/);
   assert.match(geladen, /let g = HubaiBild\.passend\(b\.size, in: platz\)\s+Image\(uiImage: b\)\.resizable\(\)\.frame\(width: g\.width, height: g\.height\)/);
-  assert.match(geladen, /\.frame\(minWidth: 44, minHeight: 44\)/);
+  assert.match(neu, /\.id\(p\)\s+\/\/[^\n]+\s+\.frame\(minWidth: 44, minHeight: 44\)[^]*?\.contentShape\(Rectangle\(\)\)/);
   // Beim Laden steht der größte Platz da, danach wird es höchstens kleiner: Nichts rutscht unten aus dem Blick.
   assert.match(swift, /ProgressView\(\) \}\s+\}\s+\.frame\(width: platz\.width, height: platz\.height\)/);
   assert.match(swift, /let f = min\(1, platz\.width \/ bild\.width, platz\.height \/ bild\.height\)/);

@@ -515,8 +515,6 @@ private struct ChatBildInhalt: View {
                     let g = HubaiBild.passend(b.size, in: platz)
                     Image(uiImage: b).resizable().frame(width: g.width, height: g.height)
                         .clipShape(RoundedRectangle(cornerRadius: min(12, min(g.width, g.height) / 4), style: .continuous))
-                        // Auch ein sehr schmales Bild bleibt gut zu treffen.
-                        .frame(minWidth: 44, minHeight: 44)
                 } else if kompakteVorschau {
                     Image(uiImage: b).resizable().aspectRatio(b.size, contentMode: .fit)
                         .frame(maxWidth: b.size.width, maxHeight: b.size.height)
@@ -1164,6 +1162,8 @@ struct BilderAnsicht: View {
     private func chatBild(_ p: String, _ i: Int, _ platz: CGSize) -> some View {
         HubaiBild(pfad: p, hoechstens: platz)
             .id(p)
+            // Auch ein sehr schmales Bild bleibt gut zu treffen.
+            .frame(minWidth: 44, minHeight: 44)
             .accessibilityLabel("Bild \(i + 1) von \(pfade.count)")
             .accessibilityHint("Öffnet das Bild im Vollbild")
             .accessibilityAddTraits(.isButton)

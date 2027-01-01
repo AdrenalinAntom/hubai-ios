@@ -68,6 +68,7 @@ enum ModellBild {
 
     /// Große Dateien und alles im Datensparmodus lädt erst das Antippen.
     @MainActor static func holen(_ u: URL, hell: Bool) async -> UIImage? {
+        guard Modell3D.endungen.contains(u.pathExtension.lowercased()) else { return nil }
         var r = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
         r.setValue("1", forHTTPHeaderField: "x-zentrale")
         r.allowsConstrainedNetworkAccess = false

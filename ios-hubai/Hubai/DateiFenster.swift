@@ -86,9 +86,16 @@ enum DateiArt: Equatable {
         if ChatParser.videoEndung.contains(e) { return .video }
         if ["mp3", "m4a", "wav", "aac", "flac", "caf", "aif", "aiff"].contains(e) { return .ton }
         // QuickLook rät bei reinem Text die Schrift und zeigt Umlaute dann manchmal falsch.
-        if ["txt", "md", "log", "json", "srt", "vtt", "yml", "yaml", "xml", "ini", "js", "mjs", "py", "sh", "sql", "swift"].contains(e) { return .text }
-        if Modell3D.endungen.contains(e) { return .modell }
+        if ["txt", "md", "log", "json", "srt", "vtt", "yml", "yaml", "xml", "ini", "js", "mjs", "cjs", "ts", "py", "sh", "sql", "swift", "ino", "c", "h", "cpp", "css", "patch", "diff", "tsv", "jsonl"].contains(e) { return .text }
+        if Modell3D.endungen.contains(e) || Modell3D.vonHubai.contains(e) { return .modell }
         return .andere
+    }
+    /// Was das iPhone nicht selbst zeigen kann, kommt von hubai fertig zum Ansehen: Modelle als STL, alles andere als Bild.
+    static func ansicht(_ name: String) -> String? {
+        let e = (name as NSString).pathExtension.lowercased()
+        if Modell3D.vonHubai.contains(e) { return "modell" }
+        if ChatParser.nurVonHubai(name) || ["webm", "avi", "mkv", "3gp", "mpg", "mpeg", "wmv", "gpx", "kml", "geojson", "ttf", "otf", "dxf", "odt", "ods", "odp", "odg", "vsd", "vsdx", "zip"].contains(e) { return "bild&gross=1" }
+        return nil
     }
     var spielt: Bool { self == .video || self == .ton }
 }
@@ -155,6 +162,8 @@ final class DateiModell: ObservableObject {
     private var aufgabe: URLSessionDownloadTask?
     private var takt: Timer?
     private var datei: URL?
+    private var zumAnsehen: URL?                     // die Fassung von hubai, geteilt wird immer das Original
+    private var ohneAnsicht = false                  // hubai konnte keine machen, dann zeigt iOS das Original
     private var ganz = false                         // ging das Abspielen vom Server nicht, lädt der nächste Versuch erst alles
     private var stelle: CMTime?
     private var abgerissen = 0                       // so oft brach das Abspielen mittendrin ab
@@ -195,9 +204,13 @@ final class DateiModell: ObservableObject {
             if let self, self.versuch == nr, self.zustand == .laedt { self.zaeh = true }
         }
         if art.spielt && !ganz { return abspielen(url) }
-        holen { [weak self] ergebnis in
+        let ansicht = ohneAnsicht ? nil : DateiArt.ansicht(name)
+        holen(ansicht) { [weak self] ergebnis in
             guard let self, self.versuch == nr else { return }
             switch ergebnis {
+            case .failure(let e) where ansicht != nil && !e.netz:
+                self.ohneAnsicht = true
+                self.laden()
             case .success(let f):
                 if self.art.spielt { self.abspielen(f) }
                 else if self.art == .text, let t = Self.text(f) { self.zustand = .text(t) }
@@ -245,7 +258,9 @@ final class DateiModell: ObservableObject {
         medienWeg()
         tonGeben()
         if let datei { Self.weg(datei) }
+        if let zumAnsehen { Self.weg(zumAnsehen) }
         datei = nil
+        zumAnsehen = nil
     }
 
     private func scheitern(_ e: DateiFehler) {
@@ -261,16 +276,19 @@ final class DateiModell: ObservableObject {
 
     // MARK: Ganze Datei
 
-    private func holen(_ fertig: @escaping (Result<URL, DateiFehler>) -> Void) {
-        if let datei { return fertig(.success(datei)) }
+    private func holen(_ ansicht: String? = nil, _ fertig: @escaping (Result<URL, DateiFehler>) -> Void) {
+        if let datei = ansicht == nil ? datei : zumAnsehen { return fertig(.success(datei)) }
         aufgabe?.cancel()
         geladen = 0
         gesamt = 0
-        let nr = UUID(), name = self.name
+        let nr = UUID(), name = ansicht.map { self.name + ($0 == "modell" ? ".stl" : ".png") } ?? self.name
+        let quelle = ansicht.map { HubaiAPI.ansichtURL(url, $0) } ?? url
         lauf = nr
-        let a = URLSession.shared.downloadTask(with: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)) { [weak self] tmp, antwort, fehler in
+        var r = URLRequest(url: quelle, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: ansicht == nil ? 60 : 150)
+        r.setValue("1", forHTTPHeaderField: "x-zentrale")
+        let a = URLSession.shared.downloadTask(with: r) { [weak self] tmp, antwort, fehler in
             // Die geladene Datei gibt es nur, solange dieser Aufruf läuft.
-            let ergebnis = Self.ablegen(tmp, antwort, fehler, name: name)
+            let ergebnis = Self.ablegen(tmp, antwort, fehler, name: name, alsPNG: ansicht?.hasPrefix("bild") == true)
             DispatchQueue.main.async {
                 guard let self, self.lauf == nr else {
                     if case .success(let f) = ergebnis { Self.weg(f) }
@@ -279,7 +297,7 @@ final class DateiModell: ObservableObject {
                 self.aufgabe = nil
                 self.takt?.invalidate()
                 self.takt = nil
-                if case .success(let f) = ergebnis { self.datei = f }
+                if case .success(let f) = ergebnis { if ansicht == nil { self.datei = f } else { self.zumAnsehen = f } }
                 fertig(ergebnis)
             }
         }
@@ -293,13 +311,21 @@ final class DateiModell: ObservableObject {
         a.resume()
     }
 
-    private static func ablegen(_ tmp: URL?, _ antwort: URLResponse?, _ fehler: Error?, name: String) -> Result<URL, DateiFehler> {
+    private static func ablegen(_ tmp: URL?, _ antwort: URLResponse?, _ fehler: Error?, name: String, alsPNG: Bool = false) -> Result<URL, DateiFehler> {
         if let e = DateiFehler.aus(antwort, fehler) { return .failure(e) }
         guard let tmp else { return .failure(DateiFehler(text: "Die Datei ließ sich nicht laden.")) }
         let ordner = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let ziel = ordner.appendingPathComponent(name)
         do {
             try FileManager.default.createDirectory(at: ordner, withIntermediateDirectories: true)
+            if alsPNG { // hubai schickt WebP
+                guard let png = (try? Data(contentsOf: tmp)).flatMap({ UIImage(data: $0) })?.pngData() else {
+                    try? FileManager.default.removeItem(at: ordner)
+                    return .failure(DateiFehler(text: "Die Vorschau ließ sich nicht zeigen."))
+                }
+                try png.write(to: ziel)
+                return .success(ziel)
+            }
             try FileManager.default.moveItem(at: tmp, to: ziel)
             return .success(ziel)
         } catch {

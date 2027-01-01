@@ -104,6 +104,16 @@ enum HubaiAPI {
         let teile = pfad.split(separator: "/").map { String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))) ?? String($0) }
         return URL(string: basis.absoluteString + "/z/datei/" + teile.joined(separator: "/"))!
     }
+
+    // MARK: Vorschaubilder (W-154): hubai macht zu jeder Datei, die man sich ansehen kann, ein Bild. Dieselbe Liste steht in vorschaubild.mjs.
+    private static let mitVorschau = Set(("png jpg jpeg gif webp svg svgz heic heif avif bmp tif tiff ico psd tga mp4 mov m4v webm avi mkv 3gp mpg mpeg wmv mp3 m4a wav aac flac ogg oga opus caf aif aiff "
+        + "stl 3mf obj glb gltf ply step stp iges igs txt md log csv tsv json jsonl srt vtt yml yaml xml ini js mjs cjs ts py sh sql swift ino c h cpp css patch diff gpx kml geojson zip ttf otf "
+        + "pages numbers key pdf html htm doc docx xls xlsx ppt pptx rtf odt ods odp odg dxf vsd vsdx").split(separator: " ").map(String.init))
+    static func hatVorschau(_ pfad: String) -> Bool { mitVorschau.contains((pfad as NSString).pathExtension.lowercased()) }
+    static func ansichtURL(_ datei: URL, _ ansicht: String) -> URL { URL(string: datei.absoluteString + "?ansicht=" + ansicht) ?? datei }
+    static func vorschauURL(_ pfad: String) -> URL { ansichtURL(dateiURL(pfad), "bild") }
+    /// Zum Zeigen im Chat und im Vollbild. Was iOS nicht selbst als Bild liest (SVG, PSD …), kommt fertig gezeichnet von hubai.
+    static func bildURL(_ pfad: String) -> URL { ChatParser.nurVonHubai(pfad) ? ansichtURL(dateiURL(pfad), "bild&gross=1") : dateiURL(pfad) }
 }
 
 // MARK: - Leiste unten (echtes iOS-Bauteil, Entwurf N1)
@@ -3274,7 +3284,7 @@ struct ChatAnsicht: View {
     }
     @ViewBuilder private func geteilteZeile(_ teil: AnhangEntwurf) -> some View {
         if let p = teil.pfad {
-            GeteiltZeile(zeile: .datei(p, anhangInfos[Data(p.utf8)]), bild: ChatParser.istBild(p) ? p : nil, hoehe: zeilenHoehe, stil: stil,
+            GeteiltZeile(zeile: .datei(p, anhangInfos[Data(p.utf8)]), bild: ChatParser.istBild(p) ? p : nil, datei: p, hoehe: zeilenHoehe, stil: stil,
                          oeffnen: { entwurfsDateiOeffnen(teil) }, entfernen: { entwurfsDateiEntfernen(teil) })
         } else { // hier dazu ausgesucht, lädt noch hoch
             anhangKachel(teil, 48, 8).frame(maxWidth: .infinity, minHeight: zeilenHoehe, maxHeight: zeilenHoehe, alignment: .leading)
@@ -5703,7 +5713,7 @@ struct ChatAnsicht: View {
                     VideoVorschau(pfad: p, platz: anhangPlatz(hoehe)).id(Data(p.utf8))
                 } else {
                     let sf = DateiHelfer.symbol(p)
-                    ViewThatFits(in: .vertical) {
+                    KleineVorschau(pfad: p) { ViewThatFits(in: .vertical) {
                         VStack(spacing: 2) {
                             if ordner.isEmpty { Image(systemName: sf.0).foregroundColor(sf.1) }
                             Text(name).font(.caption2).lineLimit(1).truncationMode(.middle)
@@ -5714,7 +5724,7 @@ struct ChatAnsicht: View {
                         }
                         .padding(.horizontal, 2)
                         Image(systemName: sf.0).font(.system(size: 24)).foregroundColor(sf.1)
-                    }
+                    } }
                     .frame(maxWidth: .infinity, maxHeight: .infinity).background(stil.fl2)
                 }
             }
@@ -5872,10 +5882,10 @@ struct ChatAnsicht: View {
             HubaiBild(pfad: p, fuellen: true)
         } else {
             let sf = DateiHelfer.symbol(p)
-            VStack(spacing: 2) {
+            KleineVorschau(pfad: p) { VStack(spacing: 2) {
                 Image(systemName: sf.0).font(.title3).foregroundColor(sf.1)
                 Text((p as NSString).pathExtension.uppercased()).font(.caption2.weight(.semibold)).foregroundColor(stil.leise)
-            }
+            } }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(stil.fl2)
         }

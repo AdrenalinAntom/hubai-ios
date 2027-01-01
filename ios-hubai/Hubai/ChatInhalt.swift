@@ -121,10 +121,12 @@ enum ChatBlock: Identifiable {
 
 enum ChatParser {
     static let karten = try! NSRegularExpression(pattern: "\\[\\[([a-z]+):([^\\]\\n]*)\\]\\]", options: [])
-    static let bildEndung: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic"]
+    static let vonHubai: Set<String> = ["svg", "svgz", "avif", "bmp", "tif", "tiff", "ico", "psd", "tga"]
+    static let bildEndung: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "svg", "svgz", "avif", "bmp", "tif", "tiff", "ico", "psd", "tga"]
     static let videoEndung: Set<String> = ["mp4", "mov", "m4v"]
 
     static func istBild(_ p: String) -> Bool { bildEndung.contains((p as NSString).pathExtension.lowercased()) }
+    static func nurVonHubai(_ p: String) -> Bool { vonHubai.contains((p as NSString).pathExtension.lowercased()) }
     static func istVideo(_ p: String) -> Bool { videoEndung.contains((p as NSString).pathExtension.lowercased()) }
 
     // Markdown-Code vor der Suche nach Karten und lokalen Medien abtrennen.
@@ -505,7 +507,7 @@ private struct ChatBildInhalt: View {
     @State private var hakt = false
 
     var body: some View {
-        let u = HubaiAPI.dateiURL(pfad)
+        let u = HubaiAPI.bildURL(pfad)
         let sichtbar = bild ?? BildLader.shared.sofort(u)
         Group {
             if let b = sichtbar {
@@ -1217,9 +1219,9 @@ struct BildMenue: View {
     var body: some View {
         let u = HubaiAPI.dateiURL(pfad)
         Button { aktionen.teilen(u, (pfad as NSString).lastPathComponent) } label: { Label("Teilen …", systemImage: "square.and.arrow.up") }
-        Button { Task { await DateiHelfer.inFotos(u, melden: aktionen.melden) } } label: { Label("In Fotos sichern", systemImage: "square.and.arrow.down") }
+        Button { Task { await DateiHelfer.inFotos(HubaiAPI.bildURL(pfad), melden: aktionen.melden) } } label: { Label("In Fotos sichern", systemImage: "square.and.arrow.down") }
         Button {
-            BildLader.shared.laden(u) { b in if let b = b { UIPasteboard.general.image = b; aktionen.melden("Bild kopiert") } else { aktionen.melden("Laden ging nicht") } }
+            BildLader.shared.laden(HubaiAPI.bildURL(pfad)) { b in if let b = b { UIPasteboard.general.image = b; aktionen.melden("Bild kopiert") } else { aktionen.melden("Laden ging nicht") } }
         } label: { Label("Bild kopieren", systemImage: "doc.on.doc") }
         Button { UIPasteboard.general.url = u; aktionen.melden("Link kopiert") } label: { Label("Link kopieren", systemImage: "link") }
         Divider()
@@ -1231,14 +1233,19 @@ struct BildMenue: View {
 enum DateiHelfer {
     @MainActor
     static func inFotos(_ u: URL, melden: @escaping (String) -> Void) async {
-        guard let d = await BildLader.daten(u) else { return melden("Laden ging nicht") }
+        guard var d = await BildLader.daten(u) else { return melden("Laden ging nicht") }
+        if u.query != nil { // von hubai gezeichnet, für die Fotos-App als PNG
+            guard let png = UIImage(data: d)?.pngData() else { return melden("Laden ging nicht") }
+            d = png
+        }
+        let inhalt = d
         let st = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard st == .authorized || st == .limited else { return melden("Fotos-Zugriff ist aus (Einstellungen → Hubai)") }
         let video = ChatParser.istVideo(u.path)
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 let r = PHAssetCreationRequest.forAsset()
-                r.addResource(with: video ? .video : .photo, data: d, options: nil)
+                r.addResource(with: video ? .video : .photo, data: inhalt, options: nil)
             }
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             melden("In Fotos gesichert")
@@ -1262,7 +1269,7 @@ enum DateiHelfer {
         case "zip", "rar", "7z": return ("doc.zipper", Color.gray)
         case "mp3", "m4a", "wav", "aac": return ("waveform", Color(red: 0.96, green: 0.65, blue: 0.14))
         case "mp4", "mov", "m4v": return ("film.fill", Color(red: 0.72, green: 0.58, blue: 1))
-        case "3mf", "stl", "obj", "step", "stp": return ("cube.fill", Color(red: 0.36, green: 0.56, blue: 0.82))
+        case "3mf", "stl", "obj", "step", "stp", "glb", "gltf", "ply", "iges", "igs": return ("cube.fill", Color(red: 0.36, green: 0.56, blue: 0.82))
         default: return ("doc.fill", Color(red: 0.6, green: 0.64, blue: 0.7))
         }
     }
@@ -1290,6 +1297,28 @@ enum DateiHelfer {
 }
 
 // MARK: Datei-Karte (C5)
+
+/// Das Bild einer Datei in einer kleinen Kachel. Bis es da ist, oder wenn es keins gibt, steht dort das Symbol.
+struct KleineVorschau<Symbol: View>: View {
+    let pfad: String
+    @ViewBuilder let symbol: () -> Symbol
+    @State private var bild: UIImage?
+
+    var body: some View {
+        let u = HubaiAPI.vorschauURL(pfad), da = HubaiAPI.hatVorschau(pfad)
+        ZStack {
+            if let b = bild ?? (da ? BildLader.shared.sofort(u) : nil) {
+                // Das Bild füllt die Kachel von oben, ohne sie größer zu machen.
+                Color.clear.overlay(alignment: .top) { Image(uiImage: b).resizable().scaledToFill() }.clipped()
+            } else { symbol() }
+        }
+        .task(id: pfad) {
+            bild = nil
+            guard da, let b = await BildLader.shared.geduldig(u, hakt: { _ in }), !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) { bild = b }
+        }
+    }
+}
 
 // Nur eine Momentaufnahme der Beschriftung. Lokale Dateipfade gehören nicht ins Blatt.
 struct DateiDetails: Identifiable {
@@ -1338,6 +1367,10 @@ struct DateiKarte: View {
     var nachricht = ""
     @State private var info: (url: URL, groesse: String)?
     @State private var details: DateiDetails?
+    @State private var bild: UIImage?
+    @State private var ohneBild = false
+    @ScaledMetric(relativeTo: .body) private var bildHoehe: CGFloat = 170
+    private var mitBild: Bool { stil.neu && !ohneBild && HubaiAPI.hatVorschau(pfad) && !DateiArt.von(pfad).spielt }
 
     var body: some View {
         let u = HubaiAPI.dateiURL(pfad)
@@ -1352,16 +1385,10 @@ struct DateiKarte: View {
                 MedienKarte(pfad: pfad, nachricht: nachricht, name: name, zeile: zeile, stil: stil) { menue(u, ordner) }
             } else {
                 Button { aktionen.oeffnen(u) } label: {
+                    VStack(spacing: 0) {
+                    if mitBild { grossesBild(sf) }
                     HStack(spacing: 12) {
-                        if stil.neu, DateiArt.von(pfad) == .modell {
-                            ModellVorschau(url: u, symbol: sf).id(u)
-                        } else {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 9, style: .continuous).fill(sf.1.opacity(0.16))
-                                Image(systemName: sf.0).font(.system(size: 20, weight: .semibold)).foregroundColor(sf.1)
-                            }
-                            .frame(width: 42, height: 48)
-                        }
+                        if !mitBild { zeichen(u, sf) }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(name).font(.subheadline.weight(.semibold)).foregroundColor(stil.text).lineLimit(2).multilineTextAlignment(.leading)
                                 .truncationMode(stil.neu ? .middle : .tail)
@@ -1375,7 +1402,9 @@ struct DateiKarte: View {
                         Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundColor(stil.leise.opacity(0.7))
                     }
                     .padding(10)
+                    }
                     .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(stil.fl))
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(stil.rand, lineWidth: 0.5))
                 }
                 .weicherDruck(stil)
@@ -1383,12 +1412,48 @@ struct DateiKarte: View {
             }
         }
         .sheet(item: $details) { DateiDetailsBlatt(details: $0) }
+        .task(id: pfad) { @MainActor in
+            guard mitBild, bild == nil else { return }
+            // Ohne Vorschau wird daraus wieder die flache Karte mit dem Symbol.
+            guard let b = await BildLader.shared.geduldig(HubaiAPI.vorschauURL(pfad), hakt: { if $0 { ohneBild = true } }), !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) { bild = b }
+        }
         .task(id: u) { @MainActor in
             guard !Task.isCancelled else { return }
             info = nil
             let wert = await DateiHelfer.groesse(u)
             guard !Task.isCancelled else { return }
             info = wert.map { (url: u, groesse: $0) }
+        }
+    }
+
+    /// Modelle ganz, Seiten und Tabellen von oben. Der Platz steht von Anfang an fest, damit nichts verrutscht.
+    private func grossesBild(_ sf: (String, Color)) -> some View {
+        let ganz = DateiArt.von(pfad) == .modell
+        return ZStack {
+            stil.fl2
+            if let b = bild ?? BildLader.shared.sofort(HubaiAPI.vorschauURL(pfad)) {
+                if ganz { Image(uiImage: b).resizable().scaledToFit().padding(8) }
+                else { Color.clear.overlay(alignment: .topLeading) { Image(uiImage: b).resizable().scaledToFill() } }
+            } else {
+                Image(systemName: sf.0).font(.system(size: 30, weight: .semibold)).foregroundColor(sf.1)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: min(bildHoehe, 240))
+        .clipped()
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private func zeichen(_ u: URL, _ sf: (String, Color)) -> some View {
+        if stil.neu, DateiArt.von(pfad) == .modell {
+            ModellVorschau(url: u, symbol: sf).id(u)
+        } else {
+            ZStack {
+                RoundedRectangle(cornerRadius: 9, style: .continuous).fill(sf.1.opacity(0.16))
+                Image(systemName: sf.0).font(.system(size: 20, weight: .semibold)).foregroundColor(sf.1)
+            }
+            .frame(width: 42, height: 48)
         }
     }
 
@@ -2236,7 +2301,7 @@ struct BildVollbild: View {
             Color.black.opacity(1.0 - min(0.6, Double(abs(versatz)) / 500.0)).ignoresSafeArea()
             TabView(selection: $seite) {
                 ForEach(Array(auswahl.pfade.enumerated()), id: \.offset) { i, p in
-                    ZoomBild(url: HubaiAPI.dateiURL(p), aktiv: i == seite, weich: neu && !still, zoom: { if i == seite && gezoomt != $0 { gezoomt = $0 } }).tag(i).ignoresSafeArea()
+                    ZoomBild(url: HubaiAPI.bildURL(p), aktiv: i == seite, weich: neu && !still, zoom: { if i == seite && gezoomt != $0 { gezoomt = $0 } }).tag(i).ignoresSafeArea()
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
@@ -2305,7 +2370,7 @@ struct BildVollbild: View {
                 }
                 HStack(spacing: 4) {
                     leistenKnopf("square.and.arrow.up", "Teilen") { aktionen.teilen(HubaiAPI.dateiURL(p), (p as NSString).lastPathComponent) }
-                    leistenKnopf("square.and.arrow.down", "Sichern") { Task { await DateiHelfer.inFotos(HubaiAPI.dateiURL(p), melden: aktionen.melden) } }
+                    leistenKnopf("square.and.arrow.down", "Sichern") { Task { await DateiHelfer.inFotos(HubaiAPI.bildURL(p), melden: aktionen.melden) } }
                     leistenKnopf("bubble.left", "Hubai fragen") { schliessen(); aktionen.fragen(p) }
                     leistenKnopf("folder", "Ordner") { schliessen(); aktionen.gehe(["b": "dateien", "ordner": (p as NSString).deletingLastPathComponent]) }
                 }

@@ -11,6 +11,8 @@ struct Modell3D {
     var ecken: Int { werte.count / 6 }
 
     static let endungen: Set<String> = ["3mf", "stl"]
+    /// Diese macht hubai vorher zu STL.
+    static let vonHubai: Set<String> = ["obj", "glb", "gltf", "ply", "step", "stp", "iges", "igs"]
     /// Mehr Dreiecke würden den Speicher des iPhones sprengen.
     static let hoechstens = 1_000_000
 

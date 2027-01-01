@@ -38,7 +38,7 @@ test('Jede Bildkachel hat eine benannte Vollbildaktion für ihre eigene Position
 test('Schon der erste Aufbau der Galerie verwendet das angetippte Bild und seine Datei', () => {
   assert.match(galerie, /_seite = State\(initialValue: auswahl\.start\)/);
   assert.doesNotMatch(galerie, /var seite = 0|onAppear.*seite =/);
-  assert.match(galerie, /TabView\(selection: \$seite\)[\s\S]*ZoomBild\(url: HubaiAPI.dateiURL\(p\), aktiv: i == seite, [^\n]+\).tag\(i\)/);
+  assert.match(galerie, /TabView\(selection: \$seite\)[\s\S]*ZoomBild\(url: HubaiAPI.bildURL\(p\), aktiv: i == seite, [^\n]+\).tag\(i\)/);
   assert.match(galerie, /let p = auswahl\.pfade\[seite\]/);
   assert.match(galerie, /Menu \{ BildMenue\(pfad: p,/);
   assert.match(nativ, /galerie\(v\).id\(v.id\)/);

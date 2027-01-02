@@ -153,7 +153,7 @@ test('Nur die Statuszeile öffnet die laufenden Aufgaben und schützt Entwurf, A
   const weg = teil(chat, 'private func arbeitsSeite(', '@discardableResult');
   assert.match(weg, /guard menuePasst\(stand\), !m\.loescht, !m\.laedtHoch, m\.rueckgabe == nil,[^]*!schickenAuf, !sprachmodus, !fotosAuf, !dateienAuf, !kameraAuf, auswahl\.isEmpty,\s+!druck\.aktiv, !mikroBeruehrt, !vorschlagSendet else \{ return \}\s+aktionen\.gehe\(ziel\)/);
   assert.match(chat, /a\.gehe = \{ z in\s+guard !wechselGesperrt else \{[^]*?return\s+\}[^]*?seiteOeffnen\(z\)/);
-  assert.match(chat, /private var wechselGesperrt: Bool \{\s+umgebung\.neu && \(m\.sendet \|\| entwurfAktiv\) \|\| mic\.hoert \|\| mic\.prueft \|\| !mic\.fassungen\.isEmpty/);
+  assert.match(chat, /private var wechselGesperrt: Bool \{\s+umgebung\.neu && \(m\.sendet \|\| entwurfAktiv\) \|\| mic\.hoert \|\| mic\.prueft\s+\}/);
   assert.match(chat, /func seiteOeffnen[^\n]+\s+guard !m\.ungeklaert else \{[^\n]+return \}\s+umgebung\.gehe\(z\)/);
   assert.match(app, /u\.gehe = \{[^]*?JSONSerialization\.data\(withJSONObject: z\)[^]*?self\.dismiss\(animated: true\) \{ self\.uebergabe\("leiste", t\) \}/);
 });

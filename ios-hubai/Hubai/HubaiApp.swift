@@ -1843,7 +1843,7 @@ private struct DiktatAbschnitt {
         } else {
             // Bei einer kürzeren Rohfassung müssen die Wörter des bisherigen
             // Texts noch vorhanden sein. App-Namen und Satzzeichen dürfen die
-            // Schreibweise wechseln. Ziffernänderungen sieht die DiktatAnzeige.
+            // Schreibweise wechseln. Nachgebesserte Ziffern gelten.
             func anzahl(_ s: String) -> Int { s.split(whereSeparator: { $0.isWhitespace }).count }
             func verbunden(_ s: String) -> String {
                 s.lowercased().replacingOccurrences(of: #"\bhub\s+ai\b"#, with: "hubai", options: .regularExpression)

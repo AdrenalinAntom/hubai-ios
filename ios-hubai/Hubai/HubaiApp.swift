@@ -1926,15 +1926,12 @@ private struct DiktatAbschnitt {
         return worte(hubai) == worte(einfach)
     }
 
-    /// Für den Vergleich der beiden iPhone-Sätze: zeichengleich. Anders sein darf nur der erste Buchstabe in Groß und Klein,
-    /// wenn dort ein gewöhnliches Wort ab drei Buchstaben steht, und ein Punkt oder Komma am Ende, nach einer Zahl auch das nicht.
-    /// 10 mW ist nicht 10 MW, Test.txt nicht test.txt, eine Frage kein Auftrag.
+    /// Für den Vergleich der beiden iPhone-Sätze: zeichengleich. Anders sein darf nur ein Punkt oder Komma am Ende,
+    /// nach einer Zahl auch das nicht. 10 mW ist nicht 10 MW, Makefile nicht makefile, eine Frage kein Auftrag.
     private static func genau(_ s: String) -> String {
         let t = s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         let ende = t.last.map { ".,".contains($0) } == true && t.dropLast().last?.isLetter == true
-        let satz = String(ende ? t.dropLast() : t[...]), erstes = satz.prefix { $0 != " " }
-        guard erstes.count >= 3, erstes.allSatisfy({ $0.isLetter }), erstes.dropFirst().allSatisfy({ $0.isLowercase }) else { return satz }
-        return satz.prefix(1).lowercased() + satz.dropFirst()
+        return ende ? String(t.dropLast()) : t
     }
 
     private static func woerter(_ s: String) -> [Substring] {

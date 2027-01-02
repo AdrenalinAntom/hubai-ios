@@ -181,9 +181,8 @@ const nurAus = (neu, davor) => { const b = woerter(neu); return gemeinsam(woerte
 const ganzeFassung = (neu, alt) => { const a = woerter(alt), b = woerter(neu); return b.length >= a.length && gemeinsam(a, b) >= a.length * 3 / 4; };
 
 // DiktatAbschnitt: was das iPhone in einem Erkennungsauftrag meldet
-// Zeichengleich. Anders sein darf nur der erste Buchstabe eines gewöhnlichen Worts ab drei Buchstaben und ein Punkt oder Komma am Ende, nicht nach einer Zahl
-const genau = s => s.trim().split(/\s+/u).join(' ').replace(/(?<=\p{L}\p{M}*)[.,]$/u, '')
-  .replace(/^\p{L}(?=\p{Ll}{2,}(?: |$))/u, b => b.toLowerCase());
+// Zeichengleich. Anders sein darf nur ein Punkt oder Komma am Ende, nicht nach einer Zahl
+const genau = s => s.trim().split(/\s+/u).join(' ').replace(/(?<=\p{L}\p{M}*)[.,]$/u, '');
 // Hat hubai genau den einfachen Text gehört, Wort für Wort? ohneWort: Sekunden Sprache, zu denen es kein Wort hat.
 const worte = s => s.toLowerCase().trim().split(/\s+/u).map(w => w.replace(/[.,!?]+$/, '') || w).join(' ');
 export const nurEinmal = (hubai, einfach, ohneWort) => Number.isFinite(ohneWort) && ohneWort >= 0 && ohneWort <= 0.3 && worte(hubai) === worte(einfach);

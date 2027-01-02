@@ -24,7 +24,8 @@ const aehnlich = (name, a, b, hubai = b) => {
 aehnlich('Verbessert nach der Pause', A, V);
 aehnlich('Mit Fortsetzung', A, V + dazu);
 einmal('Gleicher Wortlaut', kurz, kurz);
-einmal('Gleich bis auf den ersten Buchstaben und den letzten Punkt', A, A.replace('Und', 'und') + '.');
+einmal('Gleich bis auf den letzten Punkt', A, A + '.');
+aehnlich('Erster Buchstabe anders', A, A.replace('Und', 'und'));
 aehnlich('Satzzeichen mittendrin anders', A, A.replace('gleiche nur', 'gleiche. Nur'));
 einmal('hubai setzt andere Satzzeichen', kurz, kurz, 'Bitte heute, die blaue Datei öffnen!');
 aehnlich('Kurz mit langer Fortsetzung', kurz, `${kurz}. ${A}`);
@@ -53,7 +54,7 @@ beide('hubai schreibt ein anderes Zeichen', 'Gib bitte heute genau 15 % Rabatt',
 // Groß und Klein und Satzzeichen ändern den Sinn
 aehnlich('Milliwatt und Megawatt', 'Stell bitte die Leistung auf 10 mW ein', 'Stell bitte die Leistung auf 10 MW ein');
 aehnlich('Dateiname', 'Öffne bitte für mich die Datei README.md jetzt', 'Öffne bitte für mich die Datei readme.md jetzt');
-for (const [a, b] of [['mW für den Test einstellen und dann warten', 'MW für den Test einstellen und dann warten'], ['Test.txt bitte heute noch an das Team schicken', 'test.txt bitte heute noch an das Team schicken']])
+for (const [a, b] of [['mW für den Test einstellen und dann warten', 'MW für den Test einstellen und dann warten'], ['mbar für den Test einstellen und dann warten', 'Mbar für den Test einstellen und dann warten'], ['Makefile bitte heute noch für das Team öffnen', 'makefile bitte heute noch für das Team öffnen'], ['Test.txt bitte heute noch an das Team schicken', 'test.txt bitte heute noch an das Team schicken']])
   for (const [x, y] of [[a, b], [b, a]]) { aehnlich('Am Anfang ' + x.split(' ')[0], x, y); p(`Nach der Pause ${x.split(' ')[0]}`, [['Stell bitte die Leistung auf 10', 0.2, 2], [x, 3, 5], [y, 6, 9]], 'Stell bitte die Leistung auf 10 ' + y, `Stell bitte die Leistung auf 10 ${x} ${y}`); }
 aehnlich('Frage und Auftrag', 'Du schickst die Mail heute noch ab?', 'Du schickst die Mail heute noch ab!');
 aehnlich('Frage und Aussage', 'Du schickst die Mail heute noch ab?', 'Du schickst die Mail heute noch ab.');

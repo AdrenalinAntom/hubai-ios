@@ -1827,24 +1827,52 @@ private struct DiktatAbschnitt {
     private var aktuell = ""
     private var ende: TimeInterval = 0
     private var grenze: TimeInterval = 0
+    private var beginn: TimeInterval = 0   // des laufenden Satzes
+    private var anfang: TimeInterval = 0   // des ganzen Texts
     private var text: String { davor.isEmpty ? aktuell : davor + " " + aktuell }
 
     mutating func uebernehmen(_ roh: String, ab: TimeInterval, bis: TimeInterval) -> String {
+        func anzahl(_ s: String) -> Int { s.split(whereSeparator: { $0.isWhitespace }).count }
         let neu = roh.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !neu.isEmpty else { return text }
         if ende > 0 && ab > ende && bis > ab {
             davor = text
             grenze = ende
+            beginn = ab
         } else if !davor.isEmpty && ab <= grenze {
             // Ältere Teilfassung oder wieder die ganze Aufnahme. Nie die erste Hälfte doppeln.
-            guard Self.vollstaendig(neu, fuer: text) else { return text }
-            davor = ""
-            grenze = 0
+            if Self.vollstaendig(neu, fuer: text) || Self.ganzeFassung(neu, von: text)
+                || (Self.waechst(aktuell, zu: neu) && String(Self.zeichen(neu)).contains(String(Self.zeichen(davor)))) {
+                davor = ""
+                grenze = 0
+                beginn = ab
+            } else if Self.nurAus(neu, davor) || Self.stehtIn(neu, davor) {
+                return text
+            } else if bis > ab ? ab <= anfang + 0.3 : !Self.beginntWie(neu, aktuell) && Self.beginntWie(neu, davor) {
+                // Wieder von vorn, aber zusammengezogen („Hausmeister“, „1200“). Nur wenn auch der laufende Satz darin steht.
+                guard Self.waechst(aktuell, zu: neu) else { return text }
+                davor = ""
+                grenze = 0
+                beginn = ab
+            } else if !Self.waechst(aktuell, zu: neu) {
+                // Ohne brauchbare Zeiten: nachgebessert, oder nach der nächsten Pause beginnt noch ein Satz.
+                if Self.fremd(neu, zu: aktuell) {
+                    davor = text
+                    beginn = ab
+                } else if anzahl(neu) < anzahl(aktuell) {
+                    return text
+                }
+            }
+        } else if !(bis > ab && (ab <= beginn + 0.3 || bis <= ende)) && !Self.stehtIn(neu, aktuell) && Self.fremd(neu, zu: aktuell) {
+            // Nach einer Pause kommt teils nur das Neue, ohne oder mit überlappenden Zeiten. Der Satz davor bleibt.
+            // Beginnt es nach seinen Zeiten an derselben Stelle, ist es eine Korrektur. Endet es nicht später, ist es nicht neu.
+            davor = text
+            grenze = max(ende, ab)
+            beginn = ab
         } else {
             // Bei einer kürzeren Rohfassung müssen die Wörter des bisherigen
             // Texts noch vorhanden sein. App-Namen und Satzzeichen dürfen die
             // Schreibweise wechseln. Nachgebesserte Ziffern gelten.
-            func anzahl(_ s: String) -> Int { s.split(whereSeparator: { $0.isWhitespace }).count }
             func verbunden(_ s: String) -> String {
                 s.lowercased().replacingOccurrences(of: #"\bhub\s+ai\b"#, with: "hubai", options: .regularExpression)
                     .replacingOccurrences(of: #"\btest\s+flight\b"#, with: "testflight", options: .regularExpression)
@@ -1861,17 +1889,104 @@ private struct DiktatAbschnitt {
                 if anzahl(jetzt) < anzahl(alt) && Self.vollstaendig(alt, fuer: jetzt) { return text }
             }
         }
+        if aktuell.isEmpty { beginn = ab }
+        if davor.isEmpty { anfang = ab }
         aktuell = neu
         ende = max(ende, bis)
         return text
     }
 
+    private static func woerter(_ s: String) -> [Substring] {
+        s.lowercased().split { !$0.isLetter && !$0.isNumber }
+    }
+
+    /// Wie viele Teile (Wörter oder Zeichen) beide in derselben Reihenfolge haben.
+    private static func gemeinsam<T: Equatable>(_ a: [T], _ b: [T]) -> Int {
+        var zeile = [Int](repeating: 0, count: b.count + 1)
+        for x in a {
+            var schraeg = 0
+            for (j, y) in b.enumerated() {
+                let oben = zeile[j + 1]
+                zeile[j + 1] = x == y ? schraeg + 1 : max(oben, zeile[j])
+                schraeg = oben
+            }
+        }
+        return zeile[b.count]
+    }
+
+    /// Nur Buchstaben und Ziffern, damit „Haus Meister“ und „Hausmeister“ gleich sind.
+    private static func zeichen(_ s: String) -> [Character] { woerter(s).flatMap { Array($0) } }
+
+    /// Derselbe Satz, nur anders gehört oder geschrieben.
+    private static func aehnlich(_ a: String, _ b: String) -> Bool {
+        let x = zeichen(a), y = zeichen(b)
+        let kurz = min(x.count, y.count), lang = max(x.count, y.count)
+        guard kurz > 0 else { return true }
+        let anfang = zip(x, y).prefix { $0 == $1 }.count
+        return anfang * 2 >= kurz || gemeinsam(x, y) * 5 >= lang * 3
+    }
+
+    /// Fängt `neu` mit `satz` an, auch anders gehört oder geschrieben?
+    private static func beginntWie(_ neu: String, _ satz: String) -> Bool {
+        let a = woerter(satz), b = woerter(neu)
+        let x = zeichen(satz), y = Array(zeichen(neu).prefix(x.count))
+        return zip(x, y).prefix { $0 == $1 }.count * 2 >= x.count || gemeinsam(x, y) * 10 >= x.count * 7
+            || (a.first == b.first && zahlenform(a, b))
+    }
+
+    /// Eine verspätete Teilfassung: Mindestens sieben Zehntel davon stehen dort am Stück.
+    private static func stehtIn(_ neu: String, _ alt: String) -> Bool {
+        let x = zeichen(neu), y = zeichen(alt)
+        var zeile = [Int](repeating: 0, count: y.count + 1), laengste = 0
+        for a in x {
+            for j in stride(from: y.count, to: 0, by: -1) {
+                zeile[j] = a == y[j - 1] ? zeile[j - 1] + 1 : 0
+                laengste = max(laengste, zeile[j])
+            }
+        }
+        return laengste * 10 >= x.count * 7
+    }
+
+    private static func zahlwort(_ w: Substring) -> Bool {
+        ["null", "eins", "zwei", "zwo", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun", "elf", "zwölf"].contains(String(w))
+            || ["zehn", "zig", "ßig", "hundert", "tausend", "million", "millionen"].contains { w.hasSuffix($0) }
+    }
+
+    /// Aus „zwölf Uhr dreißig“ wird „12:30“: In beiden steht eine Zahl, mindestens einmal in Ziffern.
+    private static func zahlenform(_ a: [Substring], _ b: [Substring]) -> Bool {
+        func ziffern(_ l: [Substring]) -> Bool { l.contains { $0.contains(where: \.isNumber) } }
+        func zahl(_ l: [Substring]) -> Bool { ziffern(l) || l.contains(where: zahlwort) }
+        return (ziffern(a) || ziffern(b)) && zahl(a) && zahl(b)
+    }
+
+    /// Ein neuer Satz statt einer Korrektur: höchstens ein Viertel der bisherigen Wörter kommt wieder vor, und es ist
+    /// auch nicht derselbe Satz in anderer Schreibweise. Im Zweifel und bei ein oder zwei Wörtern gilt es als Korrektur.
+    private static func fremd(_ neu: String, zu alt: String) -> Bool {
+        let a = woerter(alt), b = woerter(neu)
+        return a.count >= 3 && !b.isEmpty && gemeinsam(a, b) * 4 <= a.count && !zahlenform(a, b) && !aehnlich(alt, neu)
+    }
+
+    /// Der laufende Satz geht weiter: Mindestens die Hälfte seiner Wörter steht noch da.
+    private static func waechst(_ alt: String, zu neu: String) -> Bool {
+        let a = woerter(alt), b = woerter(neu)
+        return b.count >= a.count && gemeinsam(a, b) * 2 >= a.count
+    }
+
+    /// Eine ältere Teilfassung: fast nur Wörter, die davor schon stehen.
+    private static func nurAus(_ neu: String, _ davor: String) -> Bool {
+        let b = woerter(neu)
+        return gemeinsam(woerter(davor), b) * 4 >= b.count * 3
+    }
+
+    /// Wieder die ganze Aufnahme, nur mit einzelnen nachgebesserten Wörtern.
+    private static func ganzeFassung(_ neu: String, von alt: String) -> Bool {
+        let a = woerter(alt), b = woerter(neu)
+        return b.count >= a.count && gemeinsam(a, b) * 4 >= a.count * 3
+    }
+
     /// Die zweite Erkennung darf Wörter ergänzen und anders formatieren.
     /// Bei einer Lücke oder widersprüchlichem Wortlaut bleibt das Diktat erhalten.
     static func vollstaendig(_ vorschlag: String, fuer original: String) -> Bool {
-        func woerter(_ s: String) -> [Substring] {
-            s.lowercased().split { !$0.isLetter && !$0.isNumber }
-        }
         var rest = woerter(vorschlag).makeIterator()
         for gesucht in woerter(original) {
             var fund = false

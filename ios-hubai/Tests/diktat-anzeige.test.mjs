@@ -204,6 +204,9 @@ extension ChatMikro {
             // Ohne Abschlusstext ist offen, ob das Ende fehlt: nicht ungesehen senden.
             let (text, grund) = ChatMikro.lauf(["Ich komme"], vorschau: [], ende: ["text":""], pfeil: pfeil)
             precondition(text == "Ich komme" && grund != nil)
+            // Ganz ohne Text kein Hinweis auf Text im Feld, dann heißt es „nichts verstanden“.
+            let leer = ChatMikro.lauf([], vorschau: [], ende: ["text":""], pfeil: pfeil)
+            precondition(leer.0.isEmpty && leer.1 == nil)
         }
         print("Diktat ok")
     }

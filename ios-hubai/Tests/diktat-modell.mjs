@@ -141,12 +141,53 @@ const vollstaendig = (vorschlag, original) => {
   return woerter(original).every(wort => (ab = rest.indexOf(wort, ab) + 1) > 0);
 };
 
+const gemeinsam = (a, b) => {
+  const t = Array.from({ length: a.length + 1 }, () => Array(b.length + 1).fill(0));
+  a.forEach((x, i) => b.forEach((y, j) => { t[i + 1][j + 1] = x === y ? t[i][j] + 1 : Math.max(t[i][j + 1], t[i + 1][j]); }));
+  return t[a.length][b.length];
+};
+const buchstaben = s => zeichen(woerter(s).join(''));
+const aehnlich = (a, b) => {
+  const x = buchstaben(a), y = buchstaben(b), kurz = Math.min(x.length, y.length);
+  if (!kurz) return true;
+  let anfang = 0;
+  while (anfang < kurz && x[anfang] === y[anfang]) anfang++;
+  return anfang >= kurz / 2 || gemeinsam(x, y) >= Math.max(x.length, y.length) * 3 / 5;
+};
+const ziffern = l => l.some(w => /\p{N}/u.test(w));
+const mitZahl = l => ziffern(l) || l.some(w => /^(null|eins|zwei|zwo|drei|vier|fünf|sechs|sieben|acht|neun|elf|zwölf)$|(zehn|zig|ßig|hundert|tausend|million|millionen)$/u.test(w));
+const zahlenform = (a, b) => (ziffern(a) || ziffern(b)) && mitZahl(a) && mitZahl(b);
+const beginntWie = (neu, satz) => {
+  const a = woerter(satz), b = woerter(neu), x = buchstaben(satz), y = buchstaben(neu).slice(0, x.length);
+  let gleich = 0;
+  while (gleich < y.length && x[gleich] === y[gleich]) gleich++;
+  return gleich >= x.length / 2 || gemeinsam(x, y) >= x.length * 7 / 10 || (a[0] === b[0] && zahlenform(a, b));
+};
+const stehtIn = (neu, alt) => {
+  const x = buchstaben(neu), y = buchstaben(alt);
+  let zeile = [], laengste = 0;
+  for (const a of x) {
+    zeile = y.map((b, j) => a === b ? (j ? zeile[j - 1] ?? 0 : 0) + 1 : 0);
+    laengste = Math.max(laengste, ...zeile);
+  }
+  return laengste * 10 >= x.length * 7;
+};
+const fremd = (neu, alt) => {
+  const a = woerter(alt), b = woerter(neu);
+  return a.length >= 3 && b.length > 0 && gemeinsam(a, b) <= a.length / 4 && !zahlenform(a, b) && !aehnlich(alt, neu);
+};
+const waechst = (alt, neu) => { const a = woerter(alt), b = woerter(neu); return b.length >= a.length && gemeinsam(a, b) >= a.length / 2; };
+const nurAus = (neu, davor) => { const b = woerter(neu); return gemeinsam(woerter(davor), b) >= b.length * 3 / 4; };
+const ganzeFassung = (neu, alt) => { const a = woerter(alt), b = woerter(neu); return b.length >= a.length && gemeinsam(a, b) >= a.length * 3 / 4; };
+
 // DiktatAbschnitt: was das iPhone in einem Erkennungsauftrag meldet
 export class Abschnitt {
   davor = '';
   aktuell = '';
   ende = 0;
   grenze = 0;
+  beginn = 0;
+  anfang = 0;
   get text() { return this.davor ? this.davor + ' ' + this.aktuell : this.aktuell; }
   uebernehmen(roh, ab, bis) {
     const neu = roh.trim(), zahl = s => s.split(/\s+/u).filter(Boolean).length;
@@ -154,16 +195,38 @@ export class Abschnitt {
     if (this.ende > 0 && ab > this.ende && bis > ab) {
       this.davor = this.text;
       this.grenze = this.ende;
+      this.beginn = ab;
     } else if (this.davor && ab <= this.grenze) {
-      if (!vollstaendig(neu, this.text)) return this.text;
-      this.davor = '';
-      this.grenze = 0;
+      if (vollstaendig(neu, this.text) || ganzeFassung(neu, this.text)
+        || (waechst(this.aktuell, neu) && buchstaben(neu).join('').includes(buchstaben(this.davor).join('')))) {
+        this.davor = '';
+        this.grenze = 0;
+        this.beginn = ab;
+      } else if (nurAus(neu, this.davor) || stehtIn(neu, this.davor)) return this.text;
+      else if (bis > ab ? ab <= this.anfang + 0.3 : !beginntWie(neu, this.aktuell) && beginntWie(neu, this.davor)) {
+        if (!waechst(this.aktuell, neu)) return this.text;
+        this.davor = '';
+        this.grenze = 0;
+        this.beginn = ab;
+      }
+      else if (!waechst(this.aktuell, neu)) {
+        if (fremd(neu, this.aktuell)) {
+          this.davor = this.text;
+          this.beginn = ab;
+        } else if (zahl(neu) < zahl(this.aktuell)) return this.text;
+      }
+    } else if (!(bis > ab && (ab <= this.beginn + 0.3 || bis <= this.ende)) && !stehtIn(neu, this.aktuell) && fremd(neu, this.aktuell)) {
+      this.davor = this.text;
+      this.grenze = Math.max(this.ende, ab);
+      this.beginn = ab;
     } else {
       const verbunden = s => s.toLowerCase().replace(/(?<![\p{L}\p{N}_])hub\s+ai(?![\p{L}\p{N}_])/gu,'hubai').replace(/(?<![\p{L}\p{N}_])test\s+flight(?![\p{L}\p{N}_])/gu,'testflight');
       const vergleich = s => verbunden(s).replace(/\p{Nd}+/gu,'0');
       if (zahl(neu) < zahl(this.aktuell) && !vollstaendig(vergleich(neu),vergleich(this.aktuell))) return this.text;
       if (zahl(neu) === zahl(this.aktuell) && zahl(verbunden(neu)) < zahl(verbunden(this.aktuell)) && vollstaendig(verbunden(this.aktuell),verbunden(neu))) return this.text;
     }
+    if (!this.aktuell) this.beginn = ab;
+    if (!this.davor) this.anfang = ab;
     this.aktuell = neu;
     this.ende = Math.max(this.ende, bis);
     return this.text;

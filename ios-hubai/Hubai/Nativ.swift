@@ -6133,7 +6133,7 @@ private struct FeldEnde: UIViewRepresentable {
 /// Sprache.gesamt() liefert für dieselbe Aufnahme jeweils den gesamten Text.
 /// Keine Abschnittsgrenzen aus den Wörtern ableiten und keine Fassungen addieren.
 /// Die Erkennung bessert Wörter laufend nach. Das gehört dazu und hält nichts auf (Antonius 02.01.): Es gilt der Abschluss.
-/// Ob darin Wörter fehlen, hat Sprache schon je Abschnitt geprüft (DiktatAbschnitt.vollstaendig).
+/// Ob darin Wörter fehlen, prüft Sprache je Abschnitt (DiktatAbschnitt).
 private struct DiktatAnzeige {
     private var stand = ""
     private var pruefung = false
@@ -6176,7 +6176,8 @@ private struct DiktatAnzeige {
         return stand
     }
 
-    var hinweis: String? { unklar ? "Das Ende fehlt vielleicht. Dein Text steht im Feld." : nil }
+    /// Ohne ein einziges Wort sagt der Aufrufer, dass er nichts verstanden hat.
+    var hinweis: String? { unklar && !stand.isEmpty ? "Das Ende fehlt vielleicht. Dein Text steht im Feld." : nil }
 }
 
 @MainActor

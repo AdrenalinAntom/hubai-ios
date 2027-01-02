@@ -161,7 +161,8 @@ test('Nur Stopp, der Pfeil und ausdrückliches Verwerfen beenden ein Diktat in d
 });
 
 test('Die Erkennung in HubaiApp.swift rechnet so wie das Modell', () => {
-  assert.match(abschnittQuelle, /if ende > 0 && ab > ende && bis > ab \{\s+davor = text\s+grenze = ende\s+\} else if !davor\.isEmpty && ab <= grenze \{[\s\S]*?guard Self\.vollstaendig\(neu, fuer: text\) else \{ return text \}\s+davor = ""\s+grenze = 0\s+\} else \{[\s\S]+guard Self\.vollstaendig\(vergleich\(neu\), fuer: vergleich\(aktuell\)\)[\s\S]*Self\.vollstaendig\(alt, fuer: jetzt\) \{ return text \}\s+\}\s+\}\s+aktuell = neu\s+ende = max\(ende, bis\)\s+return text/);
+  // Die Rechnung selbst vergleicht der Swift-Test unten mit dem Modell.
+  assert.match(abschnittQuelle, /if ende > 0 && ab > ende && bis > ab \{\s+davor = text\s+grenze = ende\s+beginn = ab\s+\} else if !davor\.isEmpty && ab <= grenze \{[\s\S]+?if Self\.vollstaendig\(neu, fuer: text\) \|\| Self\.ganzeFassung\(neu, von: text\)[\s\S]+\} else if [^\n]+ && Self\.fremd\(neu, zu: aktuell\) \{[\s\S]+aktuell = neu\s+ende = max\(ende, bis\)\s+return text/);
   const auftrag = block(sprache, 'private func neueAufgabe()');
   assert.match(auftrag, /!self\.fertigGemeldet else \{ return \}\s+if let nr = auslauf[\s\S]+guard !self\.schliesst else \{ return \}/);
   assert.match(auftrag, /ab: transkript\.segments\.first\?\.timestamp \?\? 0,\s+bis: transkript\.segments\.last\.map \{ \$0\.timestamp \+ \$0\.duration \} \?\? 0\)/);
@@ -197,7 +198,47 @@ test('Live-Korrektur von App-Namen lässt den Satz und die Verneinung stehen', (
   assert.equal(a.uebernehmen("Bitte Hubai nicht löschen", 0, 3), "Bitte Hubai nicht löschen");
   assert.equal(a.uebernehmen("Bitte Hubai löschen", 0, 3), "Bitte Hubai nicht löschen");
 });
+const korrekturen = [
+  ['ein tausend zweihundert', '1200 € an Max'], ['drei Komma fünf', '3,5'], ['zwölf Uhr dreißig', '12:30'], ['0 1 7 6', '0176'],
+  ['DE 12 34 56 78', 'DE12345678'], ['Haus Meister Dienst anrufen', 'Hausmeisterdienst anrufen'], ['Hast du das gemacht', 'Hat er dass gemach'],
+  ['Ich komme', 'Wir kommen'], ['Ich habe eine frage', 'Ich habe keine Frage mehr'], ['Guten Morgn zusammen', 'Guten Morgen zusammen'],
+  ['Überweise zehn Euro', 'Überweise hundert Euro'], ['Öffne Test Flut', 'Öffne TestFlight']
+];
+const zweiteSaetze = [
+  ['Das ist gut', 'Aber das müssen wir morgen noch einmal prüfen'], ['Ich komme heute nicht', 'Und ich komme morgen auch nicht'],
+  ['Schreib dem Max', 'Und sag dem Max er soll morgen kommen'], ['Ich komme heute nicht', 'Morgen komme ich nicht so spät']
+];
+const ganze = [
+  ['Bitte Hub AI öffnen', 'Danach das Licht aus', 'Bitte Hubai öffnen, danach das Licht aus.'],
+  ['Überweise ein tausend zweihundert Euro', 'Und ruf Max an', 'Überweise 1200 € und ruf Max an'],
+  ['Der Haus Meister kommt', 'Mach bitte die Tür auf', 'Der Hausmeister kommt. Mach bitte die Tür auf.'],
+  ['Der Haus Meister kommt', 'Und mach bitte auf', 'Der Hausmeister kommt und mach bitte auf']
+];
+// Je Satz [erst gehört, nachgebessert]. Daraus alle Paare, drei Arten von Zeiten und jede Reihenfolge, in der nichts gemeldet
+// wird, bevor er es gesagt hat: erst der erste Satz, die ganze Aufnahme nach Beginn des zweiten, Verspätetes beliebig.
+const saetze = [
+  ['Bitte Hub AI öffnen', 'Bitte Hubai öffnen'], ['Überweise ein tausend zweihundert Euro', 'Überweise 1200 €'], ['Der Haus Meister kommt', 'Der Hausmeister kommt'],
+  ['Danach das Licht aus', 'Danach das Licht aus.'], ['Und ruf Max an', 'Und ruf Max an.'], ['Ich komme heute nicht', 'Ich komme heute nicht.'],
+  ['Und ich komme morgen auch nicht', 'Und ich komm morgen auch nicht'], ['Termin um zwölf Uhr dreißig', 'Termin um 12:30'], ['Das ist gut', 'Das ist gut.']
+];
+const reihen = (() => {
+  const alle = l => l.length < 2 ? [l] : l.flatMap((x, i) => alle([...l.slice(0, i), ...l.slice(i + 1)]).map(r => [x, ...r]));
+  const anzahl = s => s.split(' ').length, aus = [];
+  for (const a of saetze) for (const b of saetze) {
+    if (a === b) continue;
+    const teil = s => s.split(' ').slice(0, 3).join(' ');
+    for (const [za, zb, zg] of [[[0, 0], [0, 0], [0, 0]], [[0.3, 3], [4, 6], [0.3, 6]], [[0.3, 4], [3.8, 6], [0.3, 6]]]) {
+      const teile = [[a[0], ...za], [a[1], ...za], [teil(b[0]), ...zb], [b[0], ...zb], [a[1] + ' ' + b[1], ...zg]];
+      for (const meldungen of alle(teile)) if (meldungen[0] === teile[0] && meldungen.indexOf(teile[4]) > Math.min(meldungen.indexOf(teile[2]), meldungen.indexOf(teile[3]))) aus.push({ meldungen, hoechstens: Math.max(anzahl(a[0]), anzahl(a[1])) + Math.max(anzahl(b[0]), anzahl(b[1])) });
+    }
+  }
+  return aus;
+})();
 const folgen = [
+  ...ganze.flatMap(([a, b, g]) => [[[a, 0, 0], [b, 0, 0], [g, 0, 0]], [[a, 0.3, 3], [b, 4, 6], [g, 0.3, 6]]]),
+  ...reihen.filter((_, i) => i % 29 === 0).map(f => f.meldungen),
+  ...korrekturen.flatMap(([a, b]) => [[[a, 0, 0], [b, 0, 0]], [[a, 0.3, 3], [b, 0.3, 4]]]),
+  ...zweiteSaetze.map(([a, b]) => [[a, 0, 0], ...b.split(' ').map((_, i, w) => [w.slice(0, i + 1).join(' '), 0, 0])]),
   [["Bitte Hub AI morgen per E-Mail informieren",0,3],["Bitte Hubai per E Mail informieren",0,3]],
   [["Bitte Hub AI morgen öffnen",0,3],["Bitte Hub Ei öffnen",0,3]],
   [["Test Flight heute öffnen",0,3],["Test Flut öffnen",0,3]],
@@ -218,6 +259,8 @@ const folgen = [
   [[A, 0.2, 4], [B, 4.5, 6], [`${A} ${B} C1`, 0.2, 7]],
   [[A, 0, 0], ['B1 B2', 0, 0]],
   [['A1 A2', 0, 2], ['B1 B2', 4, 6], ['A1 X2 B1 B2 C1 C2', 0, 9], ['a1, a2. B1 B2 C1', 0, 9]],
+  ...[['Ich komme heute nicht', 'Und dann fahren wir heim', 'Morgen ruft Max an']].map(saetze => [...saetze.flatMap(s => s.split(' ').map((_, i, w) => [w.slice(0, i + 1).join(' '), 0, 0])),
+    ['Ich komme heute', 0, 0], [saetze.join(' ') + ' zurück', 0, 0]]),
   [['', 0, 0], [' Ä1  Ä2 ', 0, 1], ['ä1 Ä2 3', 0, 2], ['4', 3, 4], ['Ä1', 0, 1]],
 ];
 const gewuerfelt = (() => {
@@ -270,10 +313,8 @@ struct Meldung: Decodable {
   assert.equal(r.code, 0, r.aus.slice(-3000)); assert.match(r.aus, /DiktatAbschnitt ok/);
 });
 
-// Ab hier: Verluste in der Erkennung selbst. Sie ist für diesen Auftrag gesperrt (5c26627578), darum halten die Tests nur fest,
-// was heute fehlt. Wird sie nach einer Freigabe berichtigt, schlagen sie an, und ihre Erwartungen gehören umgedreht.
-
-test('Befund 1, nur gemeldet: Liefert das iPhone nach einer Pause nur das Neue ohne klar spätere Zeit, verschwindet der Text davor', () => {
+test('Nach einer Pause bleibt der Satz davor stehen, auch ohne oder mit überlappenden Zeiten', () => {
+  const A = 'Ich komme heute', B = 'Morgen ruft Max'; // echte Wörter: „A1“ und „B1“ gälten als Zahlen
   const nachPause = (zeitA, zeitB, hubai) => {
     const d = diktat();
     d.e.ton.push(A);
@@ -286,23 +327,81 @@ test('Befund 1, nur gemeldet: Liefert das iPhone nach einer Pause nur das Neue o
     d.e.hubai(0, hubai);
     return [imFeld, d.c.eingabe];
   };
-  assert.deepEqual(nachPause([0.2, 4], [4.5, 6], null), [`${A} ${B}`, `${A} ${B}`], 'klar getrennte Zeiten: alles da');
-  for (const [zeitA, zeitB] of [[[0, 0], [0, 0]], [[0.2, 4], [3.9, 6]]]) {   // ohne Zeitangaben, dann knapp überlappend
-    assert.deepEqual(nachPause(zeitA, zeitB, null), [B, B], 'ohne Verbindung fehlt A für immer');
-    assert.deepEqual(nachPause(zeitA, zeitB, `${A} B1 X2 B3`), [B, B], 'mit Verbindung auch, sobald hubai ein Wort anders hört (Befund 4)');
-    assert.deepEqual(nachPause(zeitA, zeitB), [B, `${A} ${B}`], 'nur wenn hubai jedes Wort gleich hört, kommt A am Ende zurück');
+  for (const [zeitA, zeitB] of [[[0.2, 4], [4.5, 6]], [[0, 0], [0, 0]], [[0.2, 4], [3.9, 6]]]) {
+    for (const hubai of [null, `${A} Morgen ruf Max`, undefined]) assert.deepEqual(nachPause(zeitA, zeitB, hubai), [`${A} ${B}`, `${A} ${B}`]);
   }
 });
 
-test('Befund 2, nur gemeldet: Ändert das iPhone nach einer Pause ein früheres Wort, fehlt alles, was er danach sagt', () => {
+test('Wort für Wort ohne Zeiten: Jeder Satz nach einer Pause kommt dazu, nichts steht doppelt', () => {
+  const a = new Abschnitt(), saetze = ['Ich komme heute nicht', 'Und dann fahren wir heim', 'Morgen ruft Max an'];
+  let bisher = '';
+  for (const satz of saetze) {
+    const w = satz.split(' ');
+    w.forEach((_, i) => {
+      const teil = w.slice(0, i + 1).join(' ');
+      assert.equal(a.uebernehmen(teil, 0, 0), (bisher + ' ' + teil).trim());
+    });
+    bisher = (bisher + ' ' + satz).trim();
+  }
+  assert.equal(a.uebernehmen('Ich komme heute', 0, 0), bisher, 'eine alte Teilfassung ändert nichts');
+  assert.equal(a.uebernehmen(bisher + ' zurück', 0, 0), bisher + ' zurück', 'die ganze Aufnahme ersetzt alles');
+});
+
+test('Korrekturen hängen nichts doppelt an, ohne und mit Zeiten', () => {
+  for (const [alt, neu] of korrekturen) for (const [ab, bis] of [[0, 0], [0.3, 3]]) {
+    const a = new Abschnitt();
+    a.uebernehmen(alt, ab, bis);
+    assert.doesNotMatch(a.uebernehmen(neu, ab, bis + (bis && 1)), new RegExp('^' + alt + ' .*' + neu), alt);
+  }
+  // Nach Zeiten an derselben Stelle: immer eine Korrektur, auch wenn kein Wort gleich bleibt.
+  const a = new Abschnitt();
+  a.uebernehmen('Hallo wie geht', 0.3, 2);
+  assert.equal(a.uebernehmen('Morgen ruft Max an', 0.3, 3), 'Morgen ruft Max an');
+});
+
+test('Ein zweiter Satz mit denselben Wörtern wächst Wort für Wort weiter', () => {
+  for (const [alt, satz] of zweiteSaetze) {
+    const a = new Abschnitt(), w = satz.split(' ');
+    a.uebernehmen(alt, 0, 0);
+    w.forEach((_, i) => a.uebernehmen(w.slice(0, i + 1).join(' '), 0, 0));
+    assert.equal(a.text, alt + ' ' + satz);
+  }
+});
+
+test('Kommt danach die ganze Aufnahme zusammengezogen, steht nichts doppelt', () => {
+  for (const [a, b, ganz] of ganze) for (const zeiten of [[[0, 0], [0, 0], [0, 0]], [[0.3, 3], [4, 6], [0.3, 6]]]) {
+    const d = new Abschnitt();
+    d.uebernehmen(a, ...zeiten[0]);
+    d.uebernehmen(b, ...zeiten[1]);
+    assert.equal(d.text, `${a} ${b}`);
+    assert.equal(d.uebernehmen(ganz, ...zeiten[2]), ganz);
+  }
+});
+
+test('Satzpaare in jeder Reihenfolge ergeben nie mehr Wörter, als gesagt wurden', () => {
+  const schlecht = [];
+  for (const folge of reihen) {
+    const d = new Abschnitt();
+    for (const m of folge.meldungen) {
+      const text = d.uebernehmen(...m);
+      if (text.split(' ').length > folge.hoechstens) { schlecht.push([text, ...folge.meldungen]); break; }
+    }
+  }
+  assert.equal(schlecht.length, 0, `${schlecht.length} von ${reihen.length}: ` + JSON.stringify(schlecht.slice(0, 8), null, 1));
+});
+
+test('Ändert das iPhone nach einer Pause ein früheres Wort, geht es trotzdem weiter', () => {
   const d = diktat();
   d.e.iphone('A1 A2', 0, 2);
   d.e.iphone('B1 B2', 4, 6);
   assert.equal(d.c.feld, 'A1 A2 B1 B2');
   d.e.iphone('A1 X2 B1 B2 C1 C2', 0, 9);
   d.e.iphone('A1 X2 B1 B2 C1 C2 D1 D2', 0, 12);
-  assert.equal(d.c.feld, 'A1 A2 B1 B2', 'C und D meldet das iPhone, sie werden aber abgewiesen');
+  assert.equal(d.c.feld, 'A1 X2 B1 B2 C1 C2 D1 D2');
 });
+
+// Ab hier: Verluste in der Erkennung, die es noch gibt. Die Tests halten fest, was heute fehlt.
+// Wird das berichtigt, schlagen sie an, und ihre Erwartungen gehören umgedreht.
 
 test('Befund 3, nur gemeldet: Erkennt das iPhone bis zu einer Pause nichts, wird auch die Aufnahme davon weggeworfen', () => {
   const d = diktat();

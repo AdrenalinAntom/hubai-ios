@@ -1900,6 +1900,20 @@ private struct DiktatAbschnitt {
         s.lowercased().split { !$0.isLetter && !$0.isNumber }
     }
 
+    /// Nur zum Messen doppelter Aufnahmen: die Anzahl der Buchstaben. Kommt das erste Wort in der Mitte noch einmal, je Hälfte.
+    /// Gezählt wird beim Abschicken der Aufnahme, also vorläufig. Eine Regel über den endgültigen Text darf sich nicht darauf stützen.
+    static func buchstaben(_ s: String) -> String? {
+        let w = woerter(s), alle = w.reduce(0) { $0 + $1.count }
+        guard alle > 0 else { return nil }
+        var vorn = 0
+        for i in w.indices {
+            let kurz = min(vorn, alle - vorn), lang = max(vorn, alle - vorn)
+            if i >= 3, w[i] == w[0], kurz * 10 >= lang * 9 { return "\(vorn),\(alle - vorn)" }
+            vorn += w[i].count
+        }
+        return "\(alle)"
+    }
+
     /// Wie viele Teile (Wörter oder Zeichen) beide in derselben Reihenfolge haben.
     private static func gemeinsam<T: Equatable>(_ a: [T], _ b: [T]) -> Int {
         var zeile = [Int](repeating: 0, count: b.count + 1)
@@ -2750,10 +2764,11 @@ final class Sprache {
         offen += 1
         // Gemessen am 10.12. auf hubai: 15 s Sprache brauchen 3,6 s, 30 s brauchen 7 s, 60 s brauchen 12 s. Ohne Netz kommt der Fehler sofort.
         warten = max(warten, min(40, 6 + sek * 0.35))
+        let buchstaben = !pauseBeendet && roh.indices.contains(nr) ? DiktatAbschnitt.buchstaben(roh[nr]) : nil
         let netz = Task {
             var t: String? = nil
             if let v = v { t = await v.value }
-            if !Task.isCancelled, (t ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { t = await HubaiAPI.erkennen(wav, zeit: min(60, 10 + sek * 0.5)) }
+            if !Task.isCancelled, (t ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { t = await HubaiAPI.erkennen(wav, zeit: min(60, 10 + sek * 0.5), buchstaben: buchstaben) }
             let ergebnis = t
             DispatchQueue.main.async { self.hubaiAntwort(l, nr, ergebnis) }
         }

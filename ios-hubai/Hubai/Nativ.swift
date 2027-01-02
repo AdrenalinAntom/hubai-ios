@@ -75,11 +75,12 @@ enum HubaiAPI {
 
     /// Genaue Spracherkennung auf hubai (Antonius 10.12.): Aufnahme als WAV (16 kHz mono), Antwort ist der Text.
     /// nil, wenn hubai nicht rechtzeitig antwortet; dann gilt der Text vom iPhone.
-    static func erkennen(_ wav: Data, zeit: TimeInterval) async -> String? {
+    static func erkennen(_ wav: Data, zeit: TimeInterval, buchstaben: String? = nil) async -> String? {
         var r = URLRequest(url: basis.appendingPathComponent("z/erkennen"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: zeit)
         r.httpMethod = "POST"
         r.setValue("1", forHTTPHeaderField: "x-zentrale")
         r.setValue("audio/wav", forHTTPHeaderField: "content-type")
+        if let buchstaben { r.setValue(buchstaben, forHTTPHeaderField: "x-diktat-vorlaeufig") }   // nur die Anzahl, nie der Text
         r.httpBody = wav
         guard let (d, antwort) = try? await URLSession.shared.data(for: r),
               let h = antwort as? HTTPURLResponse, h.statusCode == 200,

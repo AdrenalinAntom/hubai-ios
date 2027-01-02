@@ -65,6 +65,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         if let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
             try? FileManager.default.removeItem(at: cache.appendingPathComponent("letzter-bildschirm.png"))
         }
+        Absturz.shared.starten()
         Werbeblock.shared.vorbereiten()
         UNUserNotificationCenter.current().delegate = self
         // Standort-Bereich: iOS weckt die App beim Kommen/Gehen (auch wenn sie zu ist), der Empfänger muss dann bereitstehen
@@ -105,6 +106,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         WidgetCenter.shared.reloadAllTimelines()
         Weckwort.shared.starten()
         Task { await FrageVersand.aufraeumen() }
+        Task { await Absturz.shared.senden() }
     }
 
     // MARK: Push

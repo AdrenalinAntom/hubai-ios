@@ -162,6 +162,14 @@ jobs:
             "${AUTH[@]}" | tail -60
           test ${PIPESTATUS[0]} -eq 0
           rm -f "$KEY"
+      # Ohne diese Tabellen sind Absturzberichte nur Zahlen. Der Code dazu ist ohnehin öffentlich.
+      - name: Namen zu den Programmstellen aufheben
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: dSYMs-${{ steps.archiv.outputs.nummer }}
+          path: ${{ runner.temp }}/Hubai.xcarchive/dSYMs
+          retention-days: 90
 
   # Die bestehende interne Gruppe bekommt alle Builds. Keine neuen Tester einladen.
   intern:

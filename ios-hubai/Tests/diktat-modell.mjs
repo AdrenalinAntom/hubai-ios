@@ -181,14 +181,35 @@ const nurAus = (neu, davor) => { const b = woerter(neu); return gemeinsam(woerte
 const ganzeFassung = (neu, alt) => { const a = woerter(alt), b = woerter(neu); return b.length >= a.length && gemeinsam(a, b) >= a.length * 3 / 4; };
 
 // DiktatAbschnitt: was das iPhone in einem Erkennungsauftrag meldet
+// Zeichengleich. Anders sein darf nur der erste Buchstabe eines gewöhnlichen Worts ab drei Buchstaben und ein Punkt oder Komma am Ende, nicht nach einer Zahl
+const genau = s => s.trim().split(/\s+/u).join(' ').replace(/(?<=\p{L}\p{M}*)[.,]$/u, '')
+  .replace(/^\p{L}(?=\p{Ll}{2,}(?: |$))/u, b => b.toLowerCase());
+// Hat hubai genau den einfachen Text gehört, Wort für Wort? ohneWort: Sekunden Sprache, zu denen es kein Wort hat.
+const worte = s => s.toLowerCase().trim().split(/\s+/u).map(w => w.replace(/[.,!?]+$/, '') || w).join(' ');
+export const nurEinmal = (hubai, einfach, ohneWort) => Number.isFinite(ohneWort) && ohneWort >= 0 && ohneWort <= 0.3 && worte(hubai) === worte(einfach);
 export class Abschnitt {
-  davor = '';
+  #davor = '';
+  saetze = [];        // aus denen davor besteht
+  get davor() { return this.#davor; }
+  set davor(s) { this.#davor = s; if (s) this.saetze.push(this.aktuell); else this.saetze = []; }
   aktuell = '';
   ende = 0;
   grenze = 0;
   beginn = 0;
   anfang = 0;
   get text() { return this.davor ? this.davor + ' ' + this.aktuell : this.aktuell; }
+  // Der Text ohne einen Satz, der gleich danach wortgleich noch einmal kommt. null: keine Wiederholung oder mehrere.
+  get einfach() {
+    if (!this.saetze.length) return null;
+    let liste = [], doppelt = 0;
+    for (const satz of [...this.saetze, this.aktuell]) {
+      const lang = woerter(satz).length >= 6;
+      if (lang && genau(liste.join(' ')) === genau(satz)) { liste = []; doppelt++; }
+      else if (lang && liste.length && genau(liste.at(-1)) === genau(satz)) { liste.pop(); doppelt++; }
+      liste.push(satz);
+    }
+    return doppelt === 1 ? liste.join(' ') : null;
+  }
   uebernehmen(roh, ab, bis) {
     const neu = roh.trim(), zahl = s => s.split(/\s+/u).filter(Boolean).length;
     if (!neu) return this.text;
@@ -237,6 +258,9 @@ export class Abschnitt {
 export class Erkennung {
   roh = [];           // Text vom iPhone je Abschnitt
   genau = {};         // Text von hubai je Abschnitt
+  vorschlaege = {};
+  ohneWort = {};      // Sekunden Sprache, zu denen hubai kein Wort hat
+  einfach = {};       // roh ohne Sätze, die vielleicht nur noch einmal gemeldet wurden
   teil = '';          // Text vom iPhone im laufenden Auftrag
   ton = [];           // was der Rekorder seit dem letzten Schnitt aufgenommen hat
   anHubai = [];       // was auf der Aufnahme ist, die hubai je Abschnitt bekommt
@@ -258,7 +282,8 @@ export class Erkennung {
     const nr = this.stoppNr;
     if (nr !== null) {
       this.roh[nr] = this.teil;
-      if (this.genau[nr] && !vollstaendig(this.genau[nr], this.teil)) delete this.genau[nr];
+      this.einfach[nr] = this.auftrag.einfach;
+      this.abgleichen(nr);
     }
     this.melden(this.gesamt, false);
   }
@@ -269,6 +294,13 @@ export class Erkennung {
     this.abgeben();
     this.auftrag = new Abschnitt();
   }
+  abgleichen(nr) {
+    const t = this.vorschlaege[nr], e = this.einfach[nr];
+    if (!t) return;
+    if (vollstaendig(t, this.roh[nr])) this.genau[nr] = t;
+    else if (e && nurEinmal(t, e, this.ohneWort[nr])) this.genau[nr] = e;
+    else delete this.genau[nr];
+  }
   abgeben() {
     const ton = this.schneiden();
     if (this.stoppNr !== null) return;
@@ -276,14 +308,15 @@ export class Erkennung {
     this.teil = '';
     if (!t) return;
     this.roh.push(t);
+    this.einfach[this.roh.length - 1] = this.auftrag.einfach;
     if (ton) this.fragen(ton);
   }
   schneiden() { return this.ton.splice(0).join(' '); }
   fragen(ton) { this.offen++; this.anHubai[this.roh.length - 1] = ton; }
   // hubai antwortet. Ohne Angabe hat es jedes Wort der Aufnahme gehört, null heißt: keine Verbindung.
-  hubai(nr, text = this.anHubai[nr]) {
+  hubai(nr, text = this.anHubai[nr], ohneWort) {
     this.offen--;
-    if (text && vollstaendig(text, this.roh[nr])) this.genau[nr] = text;
+    if (text) { this.ohneWort[nr] = ohneWort; this.vorschlaege[nr] = text; this.abgleichen(nr); }
     if (this.fertig) return;
     if (!this.schliesst) this.melden(this.gesamt, false);
     else if (this.offen <= 0) this.fertigMelden();
@@ -295,6 +328,7 @@ export class Erkennung {
     if (!ton) return;
     this.roh.push(this.teil);
     this.stoppNr = this.roh.length - 1;
+    this.einfach[this.stoppNr] = this.auftrag.einfach;
     this.fragen(ton);
   }
   // Das iPhone ist fertig, oder 1,5 Sekunden nach Stopp

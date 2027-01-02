@@ -1823,7 +1823,10 @@ final class SprachAufnahme {
 /// neue Zeitfenster, teils wieder den gesamten Text. Nur getrennte Zeiten verbinden.
 private struct DiktatAbschnitt {
     var mitVergleich = false
-    private var davor = ""
+    private var davor = "" {
+        didSet { if davor.isEmpty { saetze = [] } else { saetze.append(aktuell) } }
+    }
+    private var saetze: [String] = []   // aus denen davor besteht
     private var aktuell = ""
     private var ende: TimeInterval = 0
     private var grenze: TimeInterval = 0
@@ -1894,6 +1897,44 @@ private struct DiktatAbschnitt {
         aktuell = neu
         ende = max(ende, bis)
         return text
+    }
+
+    /// Der Text ohne einen Satz, der gleich danach wortgleich noch einmal kommt. So geht höchstens eine Wiederholung verloren, nie ein Wort.
+    /// Ähnliche Sätze bleiben beide: Am Text lässt sich eine Verbesserung nicht von einem zweiten Auftrag unterscheiden.
+    /// Das iPhone meldet nach einer Pause manchmal dasselbe noch einmal, oder er hat es zweimal gesagt. Das entscheidet hubai am Ton (nurEinmal).
+    /// nil: keine Wiederholung oder mehrere. Dann bleibt alles stehen.
+    var einfach: String? {
+        guard !saetze.isEmpty else { return nil }
+        var liste: [String] = [], doppelt = 0
+        for satz in saetze + [aktuell] {
+            let neu = Self.genau(satz), lang = Self.woerter(satz).count >= 6
+            if lang, Self.genau(liste.joined(separator: " ")) == neu { liste = []; doppelt += 1 }
+            else if lang, let letzter = liste.last, Self.genau(letzter) == neu { liste.removeLast(); doppelt += 1 }
+            liste.append(satz)
+        }
+        return doppelt == 1 ? liste.joined(separator: " ") : nil
+    }
+
+    /// Hat hubai am Ton dieses Abschnitts genau den einfachen Text gehört, Wort für Wort? Jedes Wort mehr, weniger oder anders heißt nein.
+    /// Satzzeichen hinter Wörtern zählen hier nicht, hubai setzt sie anders als das iPhone. Stehen bleibt ohnehin der iPhone-Text.
+    /// ohneWort: Sekunden Sprache, zu denen hubai kein Wort hat. Lässt hubai einen gesprochenen Satz aus, sind das viele.
+    static func nurEinmal(_ hubai: String, einfach: String, ohneWort: Double?) -> Bool {
+        guard let ohneWort, ohneWort >= 0, ohneWort <= 0.3 else { return false }
+        func worte(_ s: String) -> [Substring] {
+            s.lowercased().split(whereSeparator: { $0.isWhitespace }).map { w in w.lastIndex { !".,!?".contains($0) }.map { w[...$0] } ?? w }
+        }
+        return worte(hubai) == worte(einfach)
+    }
+
+    /// Für den Vergleich der beiden iPhone-Sätze: zeichengleich. Anders sein darf nur der erste Buchstabe in Groß und Klein,
+    /// wenn dort ein gewöhnliches Wort ab drei Buchstaben steht, und ein Punkt oder Komma am Ende, nach einer Zahl auch das nicht.
+    /// 10 mW ist nicht 10 MW, Test.txt nicht test.txt, eine Frage kein Auftrag.
+    private static func genau(_ s: String) -> String {
+        let t = s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        let ende = t.last.map { ".,".contains($0) } == true && t.dropLast().last?.isLetter == true
+        let satz = String(ende ? t.dropLast() : t[...]), erstes = satz.prefix { $0 != " " }
+        guard erstes.count >= 3, erstes.allSatisfy({ $0.isLetter }), erstes.dropFirst().allSatisfy({ $0.isLowercase }) else { return satz }
+        return satz.prefix(1).lowercased() + satz.dropFirst()
     }
 
     private static func woerter(_ s: String) -> [Substring] {
@@ -2264,6 +2305,9 @@ final class Sprache {
     // Vorläufige Apple-Texte können sich noch verändern. Die Serverfassung
     // deshalb erst bei jedem Abgleich bewerten, nie wegen einer Vorschau löschen.
     private var vorschlaege: [Int: String] = [:]
+    private var einfach: [Int: String] = [:]   // roh ohne Sätze, die vielleicht nur noch einmal gemeldet wurden
+    private var ohneWort: [Int: Double] = [:]   // Sekunden Sprache, zu denen hubai kein Wort hat
+    private var teilEinfach: String?            // dasselbe für teilText
     private func abgleichen(_ nr: Int) {
         guard let t = vorschlaege[nr], roh.indices.contains(nr) else { return }
         let woerterHubai = t.split(separator: " ").count
@@ -2272,6 +2316,8 @@ final class Sprache {
         let passt = pauseBeendet ? (woerterIphone < 8 || woerterHubai * 5 >= woerterIphone * 2)
             : DiktatAbschnitt.vollstaendig(t, fuer: roh[nr])
         genau[nr] = !echoVerdacht && passt ? t : nil
+        // Steht am iPhone etwas doppelt und hat hubai es nur einmal gehört, gilt der iPhone-Text ohne die Wiederholung.
+        if !pauseBeendet, !passt, let e = einfach[nr], DiktatAbschnitt.nurEinmal(t, einfach: e, ohneWort: ohneWort[nr]) { genau[nr] = e }
     }
     // Bis zur ersten iPhone-Mitschrift bleibt der Abschnitt auf dem Gerät.
     // Verwerfen löscht ihn, beim Abschließen zählt auch verspäteter Ton.
@@ -2561,6 +2607,9 @@ final class Sprache {
         nachpruefung = nil
         abschlussUnklar = false
         vorschlaege.removeAll()
+        einfach.removeAll()
+        ohneWort.removeAll()
+        teilEinfach = nil
         for auftrag in nachlaeufe.values { auftrag.cancel() }
         nachlaeufe.removeAll()
         auslaeufe.removeAll()
@@ -2653,6 +2702,7 @@ final class Sprache {
                             bis: transkript.segments.last.map { $0.timestamp + $0.duration } ?? 0)
                         if !neu.isEmpty {
                             self.roh[nr] = neu
+                            self.einfach[nr] = diktat.einfach
                             if !self.nutzerStop && self.wartenderTon.enthaelt(nr) { self.tonPruefen(nr) }
                             self.abgleichen(nr)
                             self.text = self.gesamt()
@@ -2686,9 +2736,11 @@ final class Sprache {
                         self.teilText = diktat.uebernehmen(transkript.formattedString,
                             ab: transkript.segments.first?.timestamp ?? 0,
                             bis: transkript.segments.last.map { $0.timestamp + $0.duration } ?? 0)
+                        self.teilEinfach = diktat.einfach
                     }
                     if let nr = self.stoppNr, nr < self.roh.count {
                         self.roh[nr] = self.teilText
+                        self.einfach[nr] = self.teilEinfach
                         // Beim Stoppen kann die Serverantwort vor den letzten Wörtern eintreffen.
                         if !self.pauseBeendet { self.abgleichen(nr) }
                     }
@@ -2746,6 +2798,8 @@ final class Sprache {
         let nachpruefen = unklar && nachSchnitt && wav != nil
         guard !t.isEmpty || geplanterWechsel || nachpruefen else { return }
         roh.append(t)
+        einfach[roh.count - 1] = teilEinfach
+        teilEinfach = nil
         if vorlauf > 0 { unterbrochenNr.insert(roh.count - 1) }
         if let wav {
             let nr = roh.count - 1
@@ -2766,11 +2820,15 @@ final class Sprache {
         warten = max(warten, min(40, 6 + sek * 0.35))
         let buchstaben = !pauseBeendet && roh.indices.contains(nr) ? DiktatAbschnitt.buchstaben(roh[nr]) : nil
         let netz = Task {
-            var t: String? = nil
+            var t: String? = nil, ohne: Double? = nil
             if let v = v { t = await v.value }
-            if !Task.isCancelled, (t ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { t = await HubaiAPI.erkennen(wav, zeit: min(60, 10 + sek * 0.5), buchstaben: buchstaben) }
-            let ergebnis = t
-            DispatchQueue.main.async { self.hubaiAntwort(l, nr, ergebnis) }
+            if !Task.isCancelled, (t ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let antwort = await HubaiAPI.erkennen(wav, zeit: min(60, 10 + sek * 0.5), buchstaben: buchstaben)
+                t = antwort?.text
+                ohne = antwort?.ohneWort
+            }
+            let ergebnis = t, sekunden = ohne
+            DispatchQueue.main.async { self.hubaiAntwort(l, nr, ergebnis, ohneWort: sekunden) }
         }
         netzAbbruch[nr] = { netz.cancel() }
     }
@@ -2791,7 +2849,7 @@ final class Sprache {
         } else if still >= 0.5, stoppNr == nil, vorab.map({ $0.zeit < letzteSprache }) ?? true, let wav = aufnahme.kopie() {
             vorab?.aufgabe.cancel()
             let sek = Double(wav.count) / 32000
-            vorab = (zeit: Date(), aufgabe: Task<String?, Never> { await HubaiAPI.erkennen(wav, zeit: min(60, 10 + sek * 0.5)) })
+            vorab = (zeit: Date(), aufgabe: Task<String?, Never> { await HubaiAPI.erkennen(wav, zeit: min(60, 10 + sek * 0.5))?.text })
         }
     }
     /// Hubai spricht und das Mikrofon hört mit. Wörter aus Hubais eigenem Text sind Echo. Zwei fremde Wörter (über zwei
@@ -2873,11 +2931,12 @@ final class Sprache {
         offen -= 1
         if schliesst && offen == 0 { fertigMelden() }
     }
-    private func hubaiAntwort(_ l: Int, _ nr: Int, _ t: String?) {
+    private func hubaiAntwort(_ l: Int, _ nr: Int, _ t: String?, ohneWort ohne: Double? = nil) {
         guard l == lauf, !fertigGemeldet else { return }
         netzAbbruch[nr] = nil
         offen -= 1
         if let t = t?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty, nr < roh.count {
+            ohneWort[nr] = ohne
             vorschlaege[nr] = t
             abgleichen(nr)
         }
@@ -2997,6 +3056,7 @@ final class Sprache {
         if stoppNr == nil, let wav = aufnahme.schneiden(kurzBehalten: nachSchnitt) {
             roh.append(teilText)
             stoppNr = roh.count - 1
+            einfach[roh.count - 1] = teilEinfach
             if nachSchnitt, teilText.isEmpty, wav.count > 44, wav.dropFirst(44).allSatisfy({ $0 == 0 }) {
                 // Keine Sprache seit dem Wechsel. Keine leere Datei übertragen.
                 vorabWeg()
